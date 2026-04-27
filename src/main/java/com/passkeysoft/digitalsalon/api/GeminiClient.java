@@ -1,0 +1,1296 @@
+package com.passkeysoft.digitalsalon.api;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.passkeysoft.digitalsalon.dto.AIRequest;
+import com.passkeysoft.digitalsalon.dto.AIResponse;
+import com.passkeysoft.digitalsalon.dto.AiResponsePart;
+import com.passkeysoft.digitalsalon.dto.Exchange;
+import com.passkeysoft.digitalsalon.dto.FileReferencePart;
+import com.passkeysoft.digitalsalon.dto.GenerationConfig;
+import com.passkeysoft.digitalsalon.dto.InstructionPart;
+import com.passkeysoft.digitalsalon.dto.Part;
+import com.passkeysoft.digitalsalon.dto.TextPart;
+import com.passkeysoft.digitalsalon.dto.ToolCallPart;
+import com.passkeysoft.digitalsalon.dto.ToolDefinition;
+import com.passkeysoft.digitalsalon.api.MimeTypeDetector;
+import com.passkeysoft.digitalsalon.dto.ToolResultPart;
+
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.SequencedSet;
+
+/**
+ * AIClient implementation for the Google Gemini generateContent API.
+ *
+ * <p>GeminiClient is the most complex of the three provider clients because
+ * Gemini is the most demanding and least fault-tolerant provider.</p>
+ *
+ * <h2>Model version branching</h2>
+ * <p>Gemini 2.5 and Gemini 3.x have meaningful API differences, gated by
+ * {@link #isGemini3(String)}:</p>
+ * <ul>
+ *   <li><strong>Function call ID:</strong> Gemini 3 always returns a unique
+ *       {@code id} on function calls (model output) and expects it round-tripped
+ *       as {@code call_id} in the function response (client response). Gemini
+ *       2.5 uses name-only matching.</li>
+ *   <li><strong>Thinking config:</strong> Gemini 2.5 uses {@code thinking_budget}
+ *       (integer token count). Gemini 3 uses {@code thinking_level} (string
+ *       enum). Mutually exclusive — using the wrong one causes a 400 error.</li>
+ *   <li><strong>thought_signature:</strong> Required for Gemini 3 multi-turn
+ *       conversations when tools are in use. Set on the first text Part of the
+ *       last model turn — not as a standalone Part.</li>
+ * </ul>
+ *
+ * <h2>File reference handling</h2>
+ * <p>By the time {@link #buildRequestBody} is called, all
+ * {@link FileReferencePart} instances have been hydrated by MCP —
+ * {@code fileKey} contains the full Gemini file URI as returned by
+ * {@link #uploadFile}.</p>
+ *
+ * <h2>Tool architecture</h2>
+ * <p>The {@code tools} array is the registry for the entire request — it must
+ * declare every tool referenced anywhere in the conversation history. The
+ * {@code tool_config} is the execution policy for the current turn only,
+ * derived from {@link GenerationConfig#toolChoice}.</p>
+ *
+ * <h2>Gemini wire-format constraints</h2>
+ * <ul>
+ *   <li>Strict role alternation — contents must strictly alternate user/model</li>
+ *   <li>First and last turn must be user</li>
+ *   <li>Tool call pairs must remain as separate sequential Content objects</li>
+ *   <li>User-role content following a function_response turn gets a synthetic
+ *       model bridge turn inserted to restore alternation</li>
+ * </ul>
+ *
+ * <h2>Role projection</h2>
+ * <ul>
+ *   <li>{@link AiResponsePart} whose {@code modelId} matches target → model</li>
+ *   <li>{@link ToolCallPart} → model</li>
+ *   <li>Everything else → user</li>
+ * </ul>
+ */
+public class GeminiClient extends AIClient
+{
+    // -------------------------------------------------------------------------
+    // Constants
+    // -------------------------------------------------------------------------
+
+    private static final String GEMINI_BASE_URL =
+            "https://generativelanguage.googleapis.com/v1beta/models/";
+
+    private static final String GEMINI_GENERATE_SUFFIX = ":generateContent";
+
+    /** Full Gemini Files API base URL. uploadFile() returns URIs using this. */
+    static final String GEMINI_FILE_BASE_URL =
+            "https://generativelanguage.googleapis.com/v1beta/files/";
+
+    /** Gemini Files API resumable upload endpoint. */
+    private static final String GEMINI_UPLOAD_URL =
+            "https://generativelanguage.googleapis.com/upload/v1beta/files";
+
+    private static final int DEFAULT_MAX_OUTPUT_TOKENS = 8192;
+
+
+    // -------------------------------------------------------------------------
+    // Constructors
+    // -------------------------------------------------------------------------
+
+    /** Production constructor. */
+    public GeminiClient()
+    {
+        super();
+    }
+
+    /**
+     * Test constructor. Accepts a mock HttpClient for unit testing.
+     *
+     * @param mockClient the HttpClient to use in tests
+     */
+    GeminiClient( HttpClient mockClient )
+    {
+        super( mockClient );
+    }
+
+
+    // -------------------------------------------------------------------------
+    // AIClient abstract method implementations
+    // -------------------------------------------------------------------------
+
+    /**
+     * Returns the Gemini generateContent endpoint URL. Gemini uses an API
+     * key as a URL query parameter rather than a request header.
+     */
+    @Override
+    protected String getEndpointUrl( String modelId, String apiKey )
+    {
+        return GEMINI_BASE_URL + modelId + GEMINI_GENERATE_SUFFIX
+                + "?key=" + apiKey;
+    }
+
+    /**
+     * Uploads a file to the Gemini Files API using the resumable upload
+     * protocol and returns the full file URI.
+     *
+     * <p>The resumable protocol is used for all files — it is more reliable
+     * than simple multipart upload for PDFs and larger files, and works
+     * equally well for small ones.</p>
+     *
+     * <p>Two HTTP calls are made:</p>
+     * <ol>
+     *   <li><strong>Start session:</strong> POST to the upload endpoint with
+     *       file metadata (display name and MIME type). The response header
+     *       {@code X-Goog-Upload-URL} contains the session URI for step 2.</li>
+     *   <li><strong>Upload bytes:</strong> POST raw file bytes to the session
+     *       URI. The response body contains the file metadata JSON including
+     *       the {@code uri} field to use in subsequent generateContent
+     *       requests.</li>
+     * </ol>
+     *
+     * <p>The MIME type is determined by magic number detection (via
+     * {@link MimeTypeDetector}) with extension-based fallback. The display
+     * name is the filename component of the path.</p>
+     *
+     * <p>Files uploaded via the Gemini Files API expire after 48 hours.
+     * MCP is responsible for tracking expiry and re-uploading as needed.</p>
+     *
+     * @param localFilePath the absolute path of the file to upload
+     * @param apiKey        the Gemini API key
+     * @return the full Gemini file URI (e.g.
+     *         {@code "https://generativelanguage.googleapis.com/v1beta/files/abc123"})
+     * @throws RuntimeException if the upload fails at either step
+     */
+    @Override
+    public String uploadFile( Path localFilePath, String apiKey )
+    {
+        String displayName = localFilePath.getFileName().toString();
+        String mimeType    = MimeTypeDetector.getMimeType( localFilePath.toFile() );
+
+        // ---------------------------------------------------------------
+        // Step 1: Start the resumable upload session.
+        // POST file metadata to the upload endpoint. The response header
+        // X-Goog-Upload-URL contains the session URI for step 2.
+        // ---------------------------------------------------------------
+        String metadataJson = toJson( Map.of(
+                "file", Map.of(
+                        "display_name", displayName,
+                        "mime_type",    mimeType ) ) );
+
+        HttpRequest startRequest = HttpRequest.newBuilder()
+                .uri( java.net.URI.create(
+                        GEMINI_UPLOAD_URL + "?key=" + apiKey ) )
+                .header( "Content-Type",             "application/json" )
+                .header( "X-Goog-Upload-Protocol",   "resumable" )
+                .header( "X-Goog-Upload-Command",    "start" )
+                .header( "X-Goog-Upload-Header-Content-Type",   mimeType )
+                .timeout( Duration.ofSeconds( 30 ) )
+                .POST( HttpRequest.BodyPublishers.ofString( metadataJson ) )
+                .build();
+
+        HttpResponse<String> startResponse;
+        try
+        {
+            startResponse = httpClient.send( startRequest,
+                    HttpResponse.BodyHandlers.ofString() );
+        }
+        catch ( Exception e )
+        {
+            throw new RuntimeException(
+                    "uploadFile: failed to start resumable session for "
+                    + displayName + ": " + e.getMessage(), e );
+        }
+
+        if ( startResponse.statusCode() != 200 )
+        {
+            throw new RuntimeException(
+                    "uploadFile: start session returned HTTP "
+                    + startResponse.statusCode()
+                    + " for " + displayName
+                    + ": " + startResponse.body() );
+        }
+
+        String sessionUri = startResponse.headers()
+                .firstValue( "X-Goog-Upload-URL" )
+                .orElseThrow( () -> new RuntimeException(
+                        "uploadFile: start session response missing "
+                        + "X-Goog-Upload-URL header for " + displayName ) );
+
+        // ---------------------------------------------------------------
+        // Step 2: Upload the file bytes to the session URI.
+        // POST raw bytes with upload offset and finalize command.
+        // Response body contains the file metadata JSON with the uri field.
+        // ---------------------------------------------------------------
+        byte[] fileBytes;
+        try
+        {
+            fileBytes = java.nio.file.Files.readAllBytes( localFilePath );
+        }
+        catch ( java.io.IOException e )
+        {
+            throw new RuntimeException(
+                    "uploadFile: failed to read file " + localFilePath
+                    + ": " + e.getMessage(), e );
+        }
+
+        HttpRequest uploadRequest = HttpRequest.newBuilder()
+                .uri( java.net.URI.create( sessionUri ) )
+                .header( "Content-Type",           "application/octet-stream" )
+                .header( "X-Goog-Upload-Offset",   "0" )
+                .header( "X-Goog-Upload-Command",  "upload, finalize" )
+                .timeout( Duration.ofSeconds( 300 ) )
+                .POST( HttpRequest.BodyPublishers.ofByteArray( fileBytes ) )
+                .build();
+
+        HttpResponse<String> uploadResponse;
+        try
+        {
+            uploadResponse = httpClient.send( uploadRequest,
+                    HttpResponse.BodyHandlers.ofString() );
+        }
+        catch ( Exception e )
+        {
+            throw new RuntimeException(
+                    "uploadFile: failed to upload bytes for "
+                    + displayName + ": " + e.getMessage(), e );
+        }
+
+        if ( uploadResponse.statusCode() != 200 )
+        {
+            throw new RuntimeException(
+                    "uploadFile: upload bytes returned HTTP "
+                    + uploadResponse.statusCode()
+                    + " for " + displayName
+                    + ": " + uploadResponse.body() );
+        }
+
+        // Parse the file URI from the response body.
+        // Response JSON: { "file": { "uri": "https://...", ... } }
+        try
+        {
+            Map<String, Object> responseMap =
+                    MAPPER.readValue( uploadResponse.body(), Map.class );
+            @SuppressWarnings( "unchecked" )
+            Map<String, Object> fileMap =
+                    (Map<String, Object>) responseMap.get( "file" );
+            if ( fileMap != null )
+            {
+                Object uri = fileMap.get( "uri" );
+                if ( uri instanceof String fileUri )
+                    return fileUri;
+            }
+            throw new RuntimeException(
+                    "uploadFile: response missing file.uri for "
+                    + displayName + ": " + uploadResponse.body() );
+        }
+        catch ( com.fasterxml.jackson.core.JsonProcessingException e )
+        {
+            throw new RuntimeException(
+                    "uploadFile: failed to parse upload response for "
+                    + displayName + ": " + e.getMessage(), e );
+        }
+    }
+
+    /**
+     * Builds the Gemini generateContent JSON request body.
+     *
+     * <p>Precondition: all {@link FileReferencePart} instances have been
+     * hydrated by MCP — {@code fileKey} is a full Gemini file URI.</p>
+     *
+     * @param aiRequest        the canonical, fully hydrated request
+     * @param generationConfig the generation parameters for this turn
+     * @param modelId          the Gemini model to invoke
+     * @param apiKey           unused (key is in the URL)
+     * @return the JSON request body string
+     */
+    @Override
+    protected String buildRequestBody( AIRequest        aiRequest,
+                                       GenerationConfig generationConfig,
+                                       String           modelId,
+                                       String           apiKey )
+    {
+        boolean gemini3 = isGemini3( modelId );
+
+        // Step 1: Project roles and translate Exchanges to GeminiContents.
+        List<GeminiContent> rawContents = new ArrayList<>();
+        for ( Exchange exchange : aiRequest.exchanges )
+        {
+            String           role  = projectRole( exchange, modelId );
+            List<GeminiPart> parts = buildGeminiParts( exchange, gemini3 );
+            if ( !parts.isEmpty() )
+                rawContents.add( new GeminiContent( role, parts ) );
+        }
+
+        // Step 2: Collapse consecutive same-role turns, preserving tool pairs,
+        // inserting synthetic bridge turns where needed.
+        List<GeminiContent> contents = collapseAndBridge( rawContents );
+
+        // Step 3: Ensure the first turn is a user turn.
+        if ( contents.isEmpty() )
+        {
+            contents.add( new GeminiContent( "user",
+                    List.of( new GeminiPart(
+                            "[System: empty conversation]" ) ) ) );
+        }
+        else if ( "model".equals( contents.get( 0 ).role ) )
+        {
+            contents.add( 0, new GeminiContent( "user",
+                    List.of( new GeminiPart(
+                            "[System: conversation history begins "
+                            + "with model turn]" ) ) ) );
+        }
+
+        // Step 4: Inject thought_signature for Gemini 3 models.
+        if ( gemini3 )
+        {
+            String sig = extractThoughtSignature( aiRequest, modelId );
+            if ( sig != null )
+                injectThoughtSignature( contents, sig );
+        }
+
+        // Step 5: Build system instruction.
+        GeminiContent systemInstruction = null;
+        if ( aiRequest.systemInstruction != null
+                && !aiRequest.systemInstruction.isBlank() )
+        {
+            systemInstruction = new GeminiContent(
+                    null,
+                    List.of( new GeminiPart( aiRequest.systemInstruction ) ) );
+        }
+
+        // Step 6: Build generation config.
+        GeminiGenerationConfig geminiGenConfig =
+                buildGeminiGenerationConfig( generationConfig, gemini3 );
+
+        // Step 7: Build tools registry.
+        List<GeminiFunctionDeclarations> tools = buildGeminiTools( aiRequest );
+
+        // Step 8: Build tool_config from GenerationConfig.
+        GeminiToolConfig toolConfig =
+                tools.isEmpty() ? null : buildToolConfig( generationConfig );
+
+        // Step 9: Assemble and serialize.
+        GeminiGenerateContentRequest request = new GeminiGenerateContentRequest(
+                contents,
+                geminiGenConfig,
+                tools.isEmpty() ? null : tools,
+                toolConfig,
+                systemInstruction );
+
+        return toJson( request );
+    }
+
+    /**
+     * Parses a Gemini generateContent JSON response into a canonical
+     * {@link AIResponse}.
+     *
+     * @param rawResponseBody the raw JSON string from Gemini
+     * @param modelId         the model that produced this response
+     * @return a canonical AIResponse; never null
+     */
+    @Override
+    protected AIResponse parseResponse( String rawResponseBody, String modelId )
+    {
+        try
+        {
+            GeminiGenerateContentResponse response =
+                    fromJson( rawResponseBody, GeminiGenerateContentResponse.class );
+
+            if ( response == null )
+            {
+                return AIResponse.forFailure( modelId, "INVALID_REQUEST",
+                        "Failed to parse response: " + rawResponseBody );
+            }
+
+            if ( response.promptFeedback != null
+                    && response.promptFeedback.blockReason != null )
+            {
+                return AIResponse.forFailure( modelId, "SAFETY_BLOCK",
+                        "Blocked: " + response.promptFeedback.blockReason );
+            }
+
+            if ( response.candidates == null || response.candidates.isEmpty() )
+            {
+                return AIResponse.forFailure( modelId, "INVALID_REQUEST",
+                        "Response contained no candidates: " + rawResponseBody );
+            }
+
+            GeminiCandidate candidate = response.candidates.get( 0 );
+
+            if ( candidate.finishReason != null )
+            {
+                switch ( candidate.finishReason )
+                {
+                    case "SAFETY":
+                        return AIResponse.forFailure( modelId, "SAFETY_BLOCK",
+                                "Candidate blocked by safety filters." );
+                    case "RECITATION":
+                        return AIResponse.forFailure( modelId, "MODEL_REFUSAL",
+                                "Candidate stopped due to recitation policy." );
+                    case "OTHER":
+                        return AIResponse.forFailure( modelId, "MODEL_REFUSAL",
+                                "Candidate stopped for unspecified reason." );
+                }
+            }
+
+            if ( candidate.content == null || candidate.content.parts == null )
+            {
+                return AIResponse.forFailure( modelId, "INVALID_REQUEST",
+                        "Candidate has no content parts." );
+            }
+
+            StringBuilder                   textBuilder      = new StringBuilder();
+            List<AIResponse.ToolCallResult> toolCalls        = new ArrayList<>();
+            String                          thoughtSignature = null;
+
+            for ( GeminiPart part : candidate.content.parts )
+            {
+                if ( part.text != null && !part.isThought() )
+                    textBuilder.append( part.text );
+
+                if ( part.thoughtSignature != null )
+                    thoughtSignature = part.thoughtSignature;
+
+                if ( part.functionCall != null )
+                {
+                    toolCalls.add( new AIResponse.ToolCallResult(
+                            part.functionCall.id,
+                            part.functionCall.name,
+                            toJson( part.functionCall.args ) ) );
+                }
+            }
+
+            int inputTokens  = 0;
+            int outputTokens = 0;
+            int cachedTokens = 0;
+            if ( response.usageMetadata != null )
+            {
+                inputTokens  = nvl( response.usageMetadata.promptTokenCount );
+                outputTokens = nvl( response.usageMetadata.candidatesTokenCount );
+                cachedTokens = nvl( response.usageMetadata.cachedContentTokenCount );
+            }
+
+            String responseText = textBuilder.length() > 0
+                    ? textBuilder.toString() : null;
+
+            if ( !toolCalls.isEmpty() )
+            {
+                return AIResponse.forToolCalls( modelId, toolCalls, responseText,
+                        thoughtSignature, null,
+                        inputTokens, outputTokens, cachedTokens );
+            }
+
+            return AIResponse.forText( modelId, responseText,
+                    thoughtSignature, null,
+                    inputTokens, outputTokens, cachedTokens );
+        }
+        catch ( Exception exception )
+        {
+            return AIResponse.forFailure( modelId, "INVALID_REQUEST",
+                    "Failed to parse Gemini response: "
+                    + exception.getMessage()
+                    + " | Raw: " + rawResponseBody );
+        }
+    }
+
+    /** Gemini uses API key as URL query param — Content-Type is sufficient. */
+    @Override
+    protected HttpRequest buildHttpRequest( String requestBody,
+                                            String modelId,
+                                            String apiKey )
+    {
+        return HttpRequest.newBuilder()
+                .uri( java.net.URI.create( getEndpointUrl( modelId, apiKey ) ) )
+                .header( "Content-Type", "application/json" )
+                .timeout( Duration.ofSeconds( 600 ) )
+                .POST( HttpRequest.BodyPublishers.ofString( requestBody ) )
+                .build();
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Private — model version predicate
+    // -------------------------------------------------------------------------
+
+    /**
+     * Returns true if the model is a Gemini 3.x model. Gates all
+     * version-specific behavior: function call IDs, thought_signature
+     * injection, and thinking_level vs thinking_budget.
+     */
+    private boolean isGemini3( String modelId )
+    {
+        return modelId != null && modelId.startsWith( "gemini-3" );
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Private — role projection
+    // -------------------------------------------------------------------------
+
+    /**
+     * Projects the Gemini role for an Exchange.
+     * AiResponsePart with matching modelId → model.
+     * ToolCallPart → model.
+     * Everything else → user.
+     */
+    private String projectRole( Exchange exchange, String targetModelId )
+    {
+        for ( Part part : exchange.parts )
+        {
+            if ( part instanceof AiResponsePart aiPart
+                    && targetModelId.equals( aiPart.modelId ) )
+                return "model";
+
+            if ( part instanceof ToolCallPart )
+                return "model";
+        }
+        return "user";
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Private — Part translation
+    // -------------------------------------------------------------------------
+
+    /**
+     * Translates the Parts of an Exchange into Gemini wire-format Parts.
+     *
+     * <p>ToolCallPart: argumentsJson may contain a full
+     * {@code {"name":"...","args":{...}}} wrapper — if so, only the
+     * {@code args} sub-object is used. This unwrapping is GeminiClient's
+     * responsibility; ContributionManager stays canonical.</p>
+     *
+     * @param exchange the Exchange to translate
+     * @param gemini3  true if the target model is Gemini 3.x
+     * @return list of GeminiParts, possibly empty
+     */
+    private List<GeminiPart> buildGeminiParts( Exchange exchange,
+                                               boolean  gemini3 )
+    {
+        List<GeminiPart> geminiParts = new ArrayList<>();
+
+        for ( Part part : exchange.parts )
+        {
+            if ( part instanceof FileReferencePart fileRef )
+            {
+                // fileKey is the full URI returned by uploadFile()
+                GeminiFileData fileData = new GeminiFileData(
+                        fileRef.mimeType, fileRef.fileKey );
+                GeminiPart gp = new GeminiPart();
+                gp.fileData = fileData;
+                geminiParts.add( gp );
+            }
+            else if ( part instanceof ToolCallPart toolCall )
+            {
+                GeminiFunctionCall fc = new GeminiFunctionCall();
+                fc.name = toolCall.toolName;
+                if ( gemini3 )
+                    fc.id = toolCall.toolCallId;
+
+                // argumentsJson may be {"name":"ReadFile","args":{...}}
+                // or just {"path":"..."}. Extract "args" sub-object if present.
+                fc.args = extractArgs( toolCall.argumentsJson );
+
+                GeminiPart gp = new GeminiPart();
+                gp.functionCall = fc;
+                geminiParts.add( gp );
+            }
+            else if ( part instanceof ToolResultPart toolResult )
+            {
+                GeminiFunctionResponse fr = new GeminiFunctionResponse();
+                fr.name = toolResult.toolName;
+                if ( gemini3 )
+                    fr.callId = toolResult.toolCallId;
+
+                // resultJson may contain a wrapper — extract "response"
+                // sub-object if present, otherwise use as-is.
+                fr.response = extractResponse( toolResult.resultJson );
+
+                GeminiPart gp = new GeminiPart();
+                gp.functionResponse = fr;
+                geminiParts.add( gp );
+            }
+            else if ( part instanceof TextPart textPart )
+            {
+                String attributed = textPart.formatAttributionPrefix()
+                        + " " + textPart.text;
+                geminiParts.add( new GeminiPart( attributed ) );
+            }
+        }
+
+        return geminiParts;
+    }
+
+    /**
+     * Extracts the args map from a tool parameters JSON string.
+     * If the JSON has the form {@code {"name":"...","args":{...}}}, returns
+     * the value of the {@code "args"} key. Otherwise returns the whole map.
+     *
+     * @param json the tool parameters JSON string; may be null
+     * @return the args map, or an empty map if parsing fails
+     */
+    @SuppressWarnings( "unchecked" )
+    private Map<String, Object> extractArgs( String json )
+    {
+        if ( json == null || json.isBlank() )
+            return Map.of();
+        try
+        {
+            Map<String, Object> map = MAPPER.readValue( json, Map.class );
+            Object args = map.get( "args" );
+            return ( args instanceof Map ) ? (Map<String, Object>) args : map;
+        }
+        catch ( Exception e )
+        {
+            return Map.of();
+        }
+    }
+
+    /**
+     * Extracts the response map from a tool result JSON string.
+     * If the JSON has the form {@code {"name":"...","response":{...}}},
+     * returns the value of the {@code "response"} key. Otherwise returns
+     * the whole map.
+     *
+     * @param json the tool result JSON string; may be null
+     * @return the response map, or an empty map if parsing fails
+     */
+    @SuppressWarnings( "unchecked" )
+    private Map<String, Object> extractResponse( String json )
+    {
+        if ( json == null || json.isBlank() )
+            return Map.of();
+        try
+        {
+            Map<String, Object> map = MAPPER.readValue( json, Map.class );
+            Object response = map.get( "response" );
+            return ( response instanceof Map )
+                    ? (Map<String, Object>) response
+                    : map;
+        }
+        catch ( Exception e )
+        {
+            return Map.of();
+        }
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Private — role collapse and bridge
+    // -------------------------------------------------------------------------
+
+    /**
+     * Collapses consecutive same-role Contents and inserts synthetic model
+     * bridge turns where needed to maintain strict role alternation.
+     *
+     * <p>Tool call pairs are never collapsed. A user-role turn immediately
+     * following a function_response turn gets a synthetic model bridge.</p>
+     */
+    private List<GeminiContent> collapseAndBridge(
+            List<GeminiContent> rawContents )
+    {
+        List<GeminiContent> result = new ArrayList<>();
+
+        for ( GeminiContent current : rawContents )
+        {
+            if ( result.isEmpty() )
+            {
+                result.add( new GeminiContent( current.role,
+                        new ArrayList<>( current.parts ) ) );
+                continue;
+            }
+
+            GeminiContent last = result.get( result.size() - 1 );
+
+            if ( last.role.equals( current.role ) )
+            {
+                if ( isFunctionCallTurn( last )
+                        || isFunctionResponseTurn( last )
+                        || isFunctionCallTurn( current )
+                        || isFunctionResponseTurn( current ) )
+                {
+                    if ( isFunctionResponseTurn( last )
+                            && "user".equals( current.role ) )
+                    {
+                        result.add( new GeminiContent( "model",
+                                new ArrayList<>( List.of( new GeminiPart(
+                                        "[System: tool call completed]" ) ) ) ) );
+                    }
+                    result.add( new GeminiContent( current.role,
+                            new ArrayList<>( current.parts ) ) );
+                }
+                else
+                {
+                    last.parts.addAll( current.parts );
+                }
+            }
+            else
+            {
+                result.add( new GeminiContent( current.role,
+                        new ArrayList<>( current.parts ) ) );
+            }
+        }
+
+        return result;
+    }
+
+    private boolean isFunctionCallTurn( GeminiContent content )
+    {
+        if ( content.parts == null || content.parts.isEmpty() ) return false;
+        return content.parts.stream().allMatch( p -> p.functionCall != null );
+    }
+
+    private boolean isFunctionResponseTurn( GeminiContent content )
+    {
+        if ( content.parts == null || content.parts.isEmpty() ) return false;
+        return content.parts.stream().allMatch( p -> p.functionResponse != null );
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Private — thought_signature handling
+    // -------------------------------------------------------------------------
+
+    /**
+     * Scans AIRequest for the most recent AiResponsePart whose modelId
+     * matches the target model and returns its thoughtSignature.
+     */
+    private String extractThoughtSignature( AIRequest aiRequest,
+                                            String    targetModelId )
+    {
+        String last = null;
+        for ( Exchange exchange : aiRequest.exchanges )
+        {
+            for ( Part part : exchange.parts )
+            {
+                if ( part instanceof AiResponsePart aiPart
+                        && targetModelId.equals( aiPart.modelId )
+                        && aiPart.thoughtSignature != null )
+                {
+                    last = aiPart.thoughtSignature;
+                }
+            }
+        }
+        return last;
+    }
+
+    /**
+     * Injects the thought_signature into the first text Part of the last
+     * model-role Content. Falls back to a standalone Part if no text Part
+     * exists in that turn.
+     */
+    private void injectThoughtSignature( List<GeminiContent> contents,
+                                         String              thoughtSignature )
+    {
+        for ( int i = contents.size() - 1; i >= 0; i-- )
+        {
+            GeminiContent content = contents.get( i );
+            if ( !"model".equals( content.role ) ) continue;
+
+            for ( GeminiPart part : content.parts )
+            {
+                if ( part.text != null )
+                {
+                    part.thoughtSignature = thoughtSignature;
+                    return;
+                }
+            }
+
+            // Fallback: no text Part — prepend standalone signature Part
+            GeminiPart sigPart = new GeminiPart();
+            sigPart.thoughtSignature = thoughtSignature;
+            content.parts.add( 0, sigPart );
+            return;
+        }
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Private — tools
+    // -------------------------------------------------------------------------
+
+    /**
+     * Builds the Gemini tools registry array.
+     *
+     * <p>Declares every tool referenced in the conversation history.
+     * Full schemas from {@code AIRequest.tools} take precedence; historic
+     * tools not in that list get minimal declarations.</p>
+     */
+    private List<GeminiFunctionDeclarations> buildGeminiTools(
+            AIRequest aiRequest )
+    {
+        SequencedSet<String> historicNames = new LinkedHashSet<>();
+        for ( Exchange exchange : aiRequest.exchanges )
+        {
+            for ( Part part : exchange.parts )
+            {
+                if ( part instanceof ToolCallPart tcp
+                        && tcp.toolName != null
+                        && !tcp.toolName.isBlank()
+                        && !"unknown".equals( tcp.toolName ) )
+                {
+                    historicNames.add( tcp.toolName );
+                }
+            }
+        }
+
+        Map<String, GeminiFunctionDeclaration> declarations =
+                new LinkedHashMap<>();
+
+        if ( aiRequest.tools != null )
+        {
+            for ( ToolDefinition td : aiRequest.tools )
+            {
+                if ( td.name != null && !td.name.isBlank() )
+                {
+                    GeminiFunctionDeclaration decl =
+                            new GeminiFunctionDeclaration();
+                    decl.name        = td.name;
+                    decl.description = td.description;
+                    if ( td.schemaJson != null && !td.schemaJson.isBlank() )
+                    {
+                        try
+                        {
+                            decl.parameters = MAPPER.readValue(
+                                    td.schemaJson, Map.class );
+                        }
+                        catch ( Exception ignored ) { /* use null params */ }
+                    }
+                    declarations.put( td.name, decl );
+                }
+            }
+        }
+
+        for ( String name : historicNames )
+        {
+            if ( !declarations.containsKey( name ) )
+            {
+                GeminiFunctionDeclaration decl = new GeminiFunctionDeclaration();
+                decl.name        = name;
+                decl.description = "Tool used in conversation history.";
+                decl.parameters  = Map.of( "type", "object",
+                                           "properties", Map.of() );
+                declarations.put( name, decl );
+            }
+        }
+
+        if ( declarations.isEmpty() )
+            return List.of();
+
+        GeminiFunctionDeclarations functionDeclarations =
+                new GeminiFunctionDeclarations();
+        functionDeclarations.functionDeclarations =
+                new ArrayList<>( declarations.values() );
+        return List.of( functionDeclarations );
+    }
+
+    /**
+     * Builds the tool_config from {@link GenerationConfig}.
+     * Defaults to AUTO mode when no explicit toolChoice is set.
+     */
+    private GeminiToolConfig buildToolConfig( GenerationConfig config )
+    {
+        String       mode                 = "AUTO";
+        List<String> allowedFunctionNames = null;
+
+        if ( config != null && config.toolChoice != null )
+        {
+            mode = switch ( config.toolChoice )
+            {
+                case AUTO     -> "AUTO";
+                case ANY      -> "ANY";
+                case NONE     -> "NONE";
+                case SPECIFIC -> "ANY";
+            };
+
+            if ( config.toolChoice == GenerationConfig.ToolChoice.SPECIFIC
+                    && config.toolChoiceName != null )
+            {
+                allowedFunctionNames = List.of( config.toolChoiceName );
+            }
+        }
+
+        GeminiFunctionCallingConfig fcConfig = new GeminiFunctionCallingConfig();
+        fcConfig.mode                 = mode;
+        fcConfig.allowedFunctionNames = allowedFunctionNames;
+
+        GeminiToolConfig toolConfig = new GeminiToolConfig();
+        toolConfig.functionCallingConfig = fcConfig;
+        return toolConfig;
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Private — generation config
+    // -------------------------------------------------------------------------
+
+    /**
+     * Maps provider-neutral GenerationConfig to Gemini's wire-format
+     * generation_config.
+     *
+     * <p>thinking_config is version-specific and mutually exclusive:</p>
+     * <ul>
+     *   <li>Gemini 2.5: {@code thinking_budget} (integer)</li>
+     *   <li>Gemini 3.x: {@code thinking_level} (string)</li>
+     * </ul>
+     */
+    private GeminiGenerationConfig buildGeminiGenerationConfig(
+            GenerationConfig config,
+            boolean          gemini3 )
+    {
+        GeminiGenerationConfig gc = new GeminiGenerationConfig();
+
+        if ( config == null )
+        {
+            gc.maxOutputTokens = DEFAULT_MAX_OUTPUT_TOKENS;
+            return gc;
+        }
+
+        gc.maxOutputTokens = config.maxOutputTokens != null
+                ? config.maxOutputTokens
+                : DEFAULT_MAX_OUTPUT_TOKENS;
+
+        gc.temperature   = config.temperature;
+        gc.topP          = config.topP;
+        gc.topK          = config.topK;
+        gc.stopSequences = config.stopSequences;
+        gc.seed          = config.seed;
+
+        if ( config.reasoningEffort != null )
+        {
+            GeminiThinkingConfig tc = new GeminiThinkingConfig();
+
+            if ( gemini3 )
+            {
+                tc.thinkingLevel = switch ( config.reasoningEffort )
+                {
+                    case MINIMAL -> "minimal";
+                    case LOW     -> "low";
+                    case MEDIUM  -> "medium";
+                    case HIGH    -> "high";
+                    case MAX     -> "high";
+                };
+            }
+            else
+            {
+                tc.thinkingBudget = config.reasoningBudgetTokens != null
+                        ? config.reasoningBudgetTokens
+                        : switch ( config.reasoningEffort )
+                        {
+                            case MINIMAL ->   512;
+                            case LOW     ->  1024;
+                            case MEDIUM  ->  4096;
+                            case HIGH    ->  8192;
+                            case MAX     -> 16384;
+                        };
+            }
+            gc.thinkingConfig = tc;
+        }
+
+        return gc;
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Private — MIME type derivation
+    // -------------------------------------------------------------------------
+
+    /**
+     * Derives a MIME type from a filename by extension.
+     */
+    public static String deriveMimeType( String filename )
+    {
+        if ( filename == null ) return "application/octet-stream";
+        String lower = filename.toLowerCase();
+        if ( lower.endsWith( ".pdf" ) )              return "application/pdf";
+        if ( lower.endsWith( ".txt" ) )              return "text/plain";
+        if ( lower.endsWith( ".md" ) )               return "text/markdown";
+        if ( lower.endsWith( ".png" ) )              return "image/png";
+        if ( lower.endsWith( ".jpg" )
+          || lower.endsWith( ".jpeg" ) )             return "image/jpeg";
+        if ( lower.endsWith( ".gif" ) )              return "image/gif";
+        if ( lower.endsWith( ".webp" ) )             return "image/webp";
+        if ( lower.endsWith( ".json" ) )             return "application/json";
+        if ( lower.endsWith( ".csv" ) )              return "text/csv";
+        if ( lower.endsWith( ".html" ) )             return "text/html";
+        if ( lower.endsWith( ".mp4" ) )              return "video/mp4";
+        if ( lower.endsWith( ".mp3" ) )              return "audio/mpeg";
+        if ( lower.endsWith( ".wav" ) )              return "audio/wav";
+        return "application/octet-stream";
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Private helpers
+    // -------------------------------------------------------------------------
+
+    private static int nvl( Integer value )
+    {
+        return value != null ? value : 0;
+    }
+
+
+    // =========================================================================
+    // Wire-format model classes — Gemini generateContent request and response
+    //
+    // Package-private for test access. All multi-word JSON field names use
+    // snake_case via @JsonProperty. Null fields are excluded from serialization
+    // via @JsonInclude(NON_NULL) at the class level.
+    // =========================================================================
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiGenerateContentRequest
+    {
+        GeminiGenerateContentRequest() {}
+        public List<GeminiContent>              contents;
+
+        @JsonProperty( "generation_config" )
+        public GeminiGenerationConfig           generationConfig;
+
+        public List<GeminiFunctionDeclarations> tools;
+
+        @JsonProperty( "tool_config" )
+        public GeminiToolConfig                 toolConfig;
+
+        @JsonProperty( "system_instruction" )
+        public GeminiContent                    systemInstruction;
+
+        @JsonProperty( "safety_settings" )
+        public List<GeminiSafetySetting>        safetySettings;
+
+        GeminiGenerateContentRequest( List<GeminiContent>              contents,
+                                      GeminiGenerationConfig           generationConfig,
+                                      List<GeminiFunctionDeclarations> tools,
+                                      GeminiToolConfig                 toolConfig,
+                                      GeminiContent                    systemInstruction )
+        {
+            this.contents          = contents;
+            this.generationConfig  = generationConfig;
+            this.systemInstruction = systemInstruction;
+            this.tools             = tools;
+            this.toolConfig        = toolConfig;
+
+            this.safetySettings = List.of(
+                    new GeminiSafetySetting(
+                            "HARM_CATEGORY_HARASSMENT",        "BLOCK_NONE" ),
+                    new GeminiSafetySetting(
+                            "HARM_CATEGORY_HATE_SPEECH",       "BLOCK_NONE" ),
+                    new GeminiSafetySetting(
+                            "HARM_CATEGORY_SEXUALLY_EXPLICIT", "BLOCK_NONE" ),
+                    new GeminiSafetySetting(
+                            "HARM_CATEGORY_DANGEROUS_CONTENT", "BLOCK_NONE" )
+            );
+        }
+    }
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiContent
+    {
+        GeminiContent() {}
+        public String           role;
+        public List<GeminiPart> parts;
+
+        GeminiContent( String role, List<GeminiPart> parts )
+        {
+            this.role  = role;
+            this.parts = parts;
+        }
+    }
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiPart
+    {
+        public String text;
+
+        @JsonProperty( "file_data" )
+        public GeminiFileData fileData;
+
+        @JsonProperty( "function_call" )
+        public GeminiFunctionCall functionCall;
+
+        @JsonProperty( "function_response" )
+        public GeminiFunctionResponse functionResponse;
+
+        /**
+         * Gemini 3 thought_signature. May appear on a text Part alongside
+         * the text field, or as a standalone Part. Never set for Gemini 2.5.
+         */
+        @JsonProperty( "thought_signature" )
+        public String thoughtSignature;
+
+        /** True if this Part is a thinking/reasoning block. */
+        public Boolean thought;
+
+        GeminiPart() {}
+        GeminiPart( String text ) { this.text = text; }
+        boolean isThought() { return Boolean.TRUE.equals( thought ); }
+    }
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiFileData
+    {
+        GeminiFileData() {}
+        @JsonProperty( "mime_type" ) public String mimeType;
+        @JsonProperty( "file_uri" )  public String fileUri;
+
+        GeminiFileData( String mimeType, String fileUri )
+        {
+            this.mimeType = mimeType;
+            this.fileUri  = fileUri;
+        }
+    }
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiFunctionCall
+    {
+        /** Gemini 3 only — null for 2.5, omitted by Jackson. */
+        public String              id;
+        public String              name;
+        public Map<String, Object> args;
+    }
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiFunctionResponse
+    {
+        /** Gemini 3 only — null for 2.5, omitted by Jackson. */
+        @JsonProperty( "call_id" )
+        public String              callId;
+        public String              name;
+        public Map<String, Object> response;
+    }
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiFunctionDeclarations
+    {
+        @JsonProperty( "function_declarations" )
+        public List<GeminiFunctionDeclaration> functionDeclarations;
+    }
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiFunctionDeclaration
+    {
+        public String              name;
+        public String              description;
+        public Map<String, Object> parameters;
+    }
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiToolConfig
+    {
+        @JsonProperty( "function_calling_config" )
+        public GeminiFunctionCallingConfig functionCallingConfig;
+    }
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiFunctionCallingConfig
+    {
+        public String       mode;
+
+        @JsonProperty( "allowed_function_names" )
+        public List<String> allowedFunctionNames;
+    }
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiGenerationConfig
+    {
+        public Double       temperature;
+
+        @JsonProperty( "top_p" )
+        public Double       topP;
+
+        @JsonProperty( "top_k" )
+        public Integer      topK;
+
+        @JsonProperty( "max_output_tokens" )
+        public int          maxOutputTokens;
+
+        @JsonProperty( "stop_sequences" )
+        public List<String> stopSequences;
+
+        public Integer      seed;
+
+        @JsonProperty( "thinking_config" )
+        public GeminiThinkingConfig thinkingConfig;
+    }
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiThinkingConfig
+    {
+        // Only one field is populated per request based on model version.
+        // Gemini 2.5: thinking_budget (integer).
+        // Gemini 3.x: thinking_level (string).
+        // Using the wrong one causes a 400 error.
+        @JsonProperty( "thinking_budget" ) public Integer thinkingBudget;
+        @JsonProperty( "thinking_level" )  public String  thinkingLevel;
+    }
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiSafetySetting
+    {
+        GeminiSafetySetting() {}
+        public String category;
+        public String threshold;
+
+        GeminiSafetySetting( String category, String threshold )
+        {
+            this.category  = category;
+            this.threshold = threshold;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Response model classes
+    // -------------------------------------------------------------------------
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiGenerateContentResponse
+    {
+        GeminiGenerateContentResponse() {}
+        @JsonProperty( "usage_metadata" )
+        public GeminiUsageMetadata   usageMetadata;
+
+        public List<GeminiCandidate> candidates;
+
+        @JsonProperty( "prompt_feedback" )
+        public GeminiPromptFeedback  promptFeedback;
+    }
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiCandidate
+    {
+        GeminiCandidate() {}
+        public GeminiContent content;
+
+        @JsonProperty( "finish_reason" )
+        public String finishReason;
+    }
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiUsageMetadata
+    {
+        GeminiUsageMetadata() {}
+        @JsonProperty( "prompt_token_count" )
+        public Integer promptTokenCount;
+
+        @JsonProperty( "candidates_token_count" )
+        public Integer candidatesTokenCount;
+
+        @JsonProperty( "cached_content_token_count" )
+        public Integer cachedContentTokenCount;
+    }
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiPromptFeedback
+    {
+        GeminiPromptFeedback() {}
+        @JsonProperty( "block_reason" )
+        public String blockReason;
+    }
+}
