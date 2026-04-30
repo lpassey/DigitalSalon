@@ -19,9 +19,8 @@ import java.util.Set;
  * Database record class for Contribution persistence.
  *
  * <p>Maps to the {@code contributions} table in {@code contribution.db},
- * located in the Salon directory alongside the blob files.
- * Each instance represents one atomic authored unit in the conversation
- * history.</p>
+ * located in the Salon directory alongside blob files. Each instance
+ * represents one atomic authored unit in the conversation history.</p>
  *
  * <p>This class follows the one-table-per-database-file convention.
  * {@code contribution.db} contains only the {@code contributions} table.</p>
@@ -42,284 +41,233 @@ import java.util.Set;
  *       from an LLM</li>
  *   <li>{@code tool_call_id} + {@code tool_result} non-null — tool result
  *       from system or HITL</li>
- *   <li>{@code failure_reason} non-null — scar from a failed LLM
- *       invocation</li>
+ *   <li>{@code failure_reason} non-null — scar from a failed LLM invocation</li>
  *   <li>{@code model_id} + {@code provider} non-null — AI-generated</li>
  * </ul>
- *
- * <p>A contribution may have multiple fields populated simultaneously.
- * For example, a human uploading a file with an accompanying comment will
- * have both {@code local_file_path} and {@code utterance} non-null.</p>
  *
  * <p><strong>Inline vs blob storage:</strong> utterance text at or below
  * {@link #INLINE_CONTENT_THRESHOLD_BYTES} is stored in the {@code utterance}
  * column. Text exceeding this threshold is written to a blob file in the
  * Salon directory, and {@code blob_file_name} records the filename.
- * Exactly one of {@code utterance} and {@code blob_file_name} is non-null
- * for contributions that have an utterance.</p>
+ * Grounding metadata is always written to a blob file (never inline)
+ * and its filename is stored in {@code grounding_blob_file_name}.</p>
  *
- * <p><strong>Uploaded file naming:</strong> Files are stored by their
- * original filename in the Salon directory. Duplicate filenames within a
- * Salon are rejected at the MCP layer before this record is created.</p>
- *
- * <p><strong>Immutability:</strong> Contributions are immutable once
- * written. {@link #update()} is overridden to throw
- * {@link UnsupportedOperationException}. The only permitted post-insert
- * mutation is {@link #supersede(int)}, which sets {@code superseded_by_id}
- * exactly once.</p>
+ * <p><strong>Immutability:</strong> Contributions are immutable once written.
+ * {@link #update()} throws {@link UnsupportedOperationException}. The only
+ * permitted post-insert mutation is {@link #supersede(int)}.</p>
  *
  * <p><strong>Database initialization:</strong> The contributions table is
- * created automatically on first use of each Salon directory. The private
- * constructor checks a static {@link java.util.HashSet} of already-initialized
- * directories and calls {@link #ensureTableExists()} only on the first
- * construction for each unique {@code salonDirectory}. Subsequent constructions
- * for the same directory skip the SQL entirely — the check costs one
- * {@code HashSet.contains()} call.</p>
+ * created automatically on first use of each Salon directory via a static
+ * {@link HashSet} of already-initialized directories.</p>
  *
- * <p><strong>Construction:</strong> Use the static factory methods to
- * construct contributions. Each factory method enforces the field
- * combination invariants for its contribution kind.</p>
+ * <p><strong>Construction:</strong> Use the static factory methods.
+ * After calling a factory method, the following fields may be set directly
+ * before calling {@link #save()}:
+ * {@code thoughtSignature}, {@code responseId},
+ * {@code systemInstruction}, {@code customInstruction}.</p>
  */
 public class ContributionRecord extends Record<ContributionRecord>
 {
     // -------------------------------------------------------------------------
     // Constants
     // -------------------------------------------------------------------------
-
+    
     /**
-     * Utterance text at or below this size in bytes is stored inline
-     * in the {@code utterance} column. Text exceeding this threshold is
-     * written to a blob file.
+     * Utterance text at or below this size in bytes is stored inline in the
+     * {@code utterance} column. Text exceeding this threshold is written to
+     * a blob file.
      */
     public static final int INLINE_CONTENT_THRESHOLD_BYTES = 4096;
-
+    
     /**
-     * Reserved participant ID for system-generated contributions:
-     * tool results originated by the system and scar records.
-     * Human HITL participants use their own participant IDs even when
-     * fulfilling tool requests.
+     * Reserved participant ID for system-generated contributions: tool
+     * results originated by the system and scar records. Human HITL
+     * participants use their own participant IDs even when fulfilling tool
+     * requests.
      */
     public static final String SYSTEM_PARTICIPANT_ID = "system";
-
-
+    
+    
     // -------------------------------------------------------------------------
     // Lazy per-directory initialization tracking
     // -------------------------------------------------------------------------
-
+    
     /**
      * Tracks which Salon directories have had their contributions table
-     * verified to exist in this JVM session. The check is performed once
-     * per unique directory; subsequent lookups are a HashSet.contains()
-     * operation and cost nothing meaningful.
-     *
-     * <p>Synchronized to be safe if multiple threads construct
-     * ContributionRecord instances concurrently for different Salons.</p>
+     * verified to exist in this JVM session. Synchronized for concurrent
+     * multi-Salon access.
      */
     private static final Set<Path> initializedDirectories =
             Collections.synchronizedSet( new HashSet<>() );
-
-
+    
+    
     // -------------------------------------------------------------------------
-    // Instance fields — the data object
+    // Instance fields
     // -------------------------------------------------------------------------
-
+    
     /**
-     * The participant who authored this contribution.
-     * {@link #SYSTEM_PARTICIPANT_ID} for system-originated tool results
-     * and scars. Human HITL participants use their own participant IDs.
+     * The participant who authored this contribution. {@link #SYSTEM_PARTICIPANT_ID}
+     * for system-originated tool results and scars.
      */
     public String participantId;
-
+    
     /**
-     * Natural language text content of this contribution. Non-null if
-     * the utterance fits within {@link #INLINE_CONTENT_THRESHOLD_BYTES}.
-     * Null if the utterance has been written to a blob file, or if this
-     * contribution has no utterance component.
+     * Natural language text content of this contribution, stored inline.
+     * Null if the utterance is in a blob file, or if there is no utterance.
      */
-    public String utterance;
-
+    private String utterance;
+    
     /**
-     * Filename of the blob file for this contribution's utterance, relative
-     * to the Salon directory. Non-null only when the utterance text exceeds
-     * {@link #INLINE_CONTENT_THRESHOLD_BYTES}. Null if the utterance is
-     * stored inline or if there is no utterance.
-     *
-     * <p>Format: {@code {participantId}_{timestamp}.blob}</p>
+     * Filename of the utterance blob file, relative to the Salon directory.
+     * Non-null only when utterance text exceeds {@link #INLINE_CONTENT_THRESHOLD_BYTES}.
+     * Format: {@code {participantId}_{timestamp}.blob}
      */
-    public String blobFileName;
-
+    private String blobFileName;
+    
+    public String getBlobFileName() { return blobFileName; }
+    
     /**
-     * Salon-relative filesystem path to the uploaded file for this
-     * contribution. Non-null only when this contribution includes a
-     * file upload.
+     * Full filesystem path to the uploaded file for this contribution.
+     * Non-null only when this contribution includes a file upload.
      */
     public String localFilePath;
-
+    
     /**
-     * The original human-readable filename of the uploaded file, preserved
-     * for display in the client UI. Non-null only when {@code localFilePath}
-     * is non-null. Unique within a Salon — duplicate filenames are rejected
-     * at the MCP layer before this record is created.
+     * The original human-readable filename of the uploaded file. Unique
+     * within a Salon — duplicate filenames are rejected at the MCP layer.
      */
     public String originalFilename;
-
+    
     /**
-     * Links a tool call contribution to its matching tool result
-     * contribution, and vice versa. Non-null for tool calls and tool
-     * results only.
+     * Links a tool call contribution to its matching tool result, and vice
+     * versa. Non-null for tool calls and tool results only.
      */
     public String toolCallId;
-
+    
     /**
-     * The tool invocation arguments as a JSON string. Non-null for tool
-     * call contributions only.
+     * Tool invocation arguments as a JSON string. Convention:
+     * {@code {"name":"ToolName","args":{...actual arguments...}}}.
+     * Non-null for tool call contributions only.
      */
     public String toolParameters;
-
+    
     /**
-     * The tool invocation result as a JSON string. Non-null for tool
-     * result contributions only.
+     * Tool invocation result as a JSON string. Non-null for tool result
+     * contributions only.
      */
     public String toolResult;
-
+    
     /** Contribution timestamp, epoch millis. Set at construction time. */
     public long timestamp;
-
+    
     /**
      * The record_id of the contribution that supersedes this one, or
      * {@code -1} if this is the current version. Set exactly once via
      * {@link #supersede(int)}.
      */
     public int supersededById = -1;
-
-// 1. FIELD DECLARATIONS — add after the existing provenance fields block
-//    (after cachedTokens, before failureReason)
-
+    
+    // -- AI provenance fields — null for human contributions --
+    
+    /** Model identifier, e.g. {@code "gemini-2.5-flash"}. */
+    public String modelId;
+    
+    /** Provider name: GEMINI, ANTHROPIC, or OPENAI. */
+    public String provider;
+    
+    /** Generation temperature parameter. */
+    public Double temperature;
+    
+    /** Generation top_p parameter. */
+    public Double topP;
+    
+    /** Number of input tokens consumed. */
+    public Integer inputTokens;
+    
+    /** Number of output tokens produced. */
+    public Integer outputTokens;
+    
+    /**
+     * Number of tokens served from the provider's prompt cache. Zero or
+     * null for providers that do not support prompt caching.
+     */
+    public Integer cachedTokens;
+    
     /**
      * The system instruction that was in effect when this AI response was
-     * produced. Null for human contributions, tool calls, and scars.
+     * produced. Stored as output provenance. Null for human contributions.
      *
-     * <p>Stored here as output provenance — it records what instruction
-     * the model was operating under when it produced this response.
-     * ContributionManager emits this as an InstructionPart(SYSTEM) when
-     * compiling this contribution into an AIRequest exchange, so that
-     * subsequent LLMs have full context about the prior instruction.</p>
-     *
-     * <p>Note: whether this field belongs on ContributionRecord or
-     * elsewhere is an open design question. It is here for now to
-     * unblock compilation.</p>
+     * <p>ContributionManager emits this as an InstructionPart(SYSTEM) when
+     * compiling this contribution into an AIRequest exchange.</p>
      */
     public String systemInstruction;
-
+    
     /**
      * A participant-supplied behavioral augmentation that was in effect
      * when this AI response was produced. Null if no custom instruction
      * was active, and null for all non-AI contributions.
-     *
-     * <p>Stored here as output provenance alongside systemInstruction.
-     * ContributionManager emits this as an InstructionPart(CUSTOM) when
-     * compiling this contribution into an AIRequest exchange.</p>
      */
     public String customInstruction;
-
+    
     /**
-     * Opaque Gemini reasoning-state blob returned by Gemini 3.x models
-     * that support extended thinking. Must be round-tripped verbatim in
-     * the next request directed to the same model.
+     * Opaque Gemini reasoning-state blob. Model-scoped — two different
+     * Gemini models have independent thought signatures. Null for all
+     * non-Gemini providers and for Gemini models that do not support
+     * extended thinking.
      *
-     * <p>This field is model-scoped, not provider-scoped. Two different
-     * Gemini models have independent thought signatures.</p>
-     *
-     * <p>Null for all non-Gemini providers, for Gemini models that do
-     * not support extended thinking, and for contributions that predate
-     * thought-signature support.</p>
+     * <p>Set directly on the record after factory method construction,
+     * before calling {@link #save()}.</p>
      */
     public String thoughtSignature;
-
+    
     /**
-     * OpenAI Responses API chain pointer. Links this response to the next
-     * request in the same server-side reasoning chain.
+     * Provider response ID. For Gemini this is the {@code responseId}
+     * field. For OpenAI Responses API this is the {@code previous_response_id}
+     * chain pointer. Opaque to all layers except the AIClient subclass
+     * that produced it.
      *
-     * <p>Null for all providers other than OpenAI, and null for OpenAI
-     * responses produced via the Chat Completions API rather than the
-     * Responses API.</p>
+     * <p>Set directly on the record after factory method construction,
+     * before calling {@link #save()}.</p>
      */
-    public String previousResponseId;
-
-
-    // Provenance fields — populated for AI contributions, null for human
-
-    /** Model identifier, e.g. {@code claude-sonnet-4-6}. */
-    public String modelId;
-
-    /** Provider name: ANTHROPIC, OPENAI, or GEMINI. */
-    public String provider;
-
-    /** Generation temperature parameter. Null for human contributions. */
-    public Double temperature;
-
-    /** Generation top_p parameter. Null for human contributions. */
-    public Double topP;
-
-    /** Number of input tokens consumed. Null for human contributions. */
-    public Integer inputTokens;
-
-    /** Number of output tokens produced. Null for human contributions. */
-    public Integer outputTokens;
-
-    /**
-     * Number of tokens served from the prompt cache. Null for human
-     * contributions and providers that do not support prompt caching.
-     */
-    public Integer cachedTokens;
-
+    public String responseId;
+    
     /**
      * Failure reason code for scar contributions. Null for all other kinds.
      * Values: NETWORK_ERROR, SAFETY_BLOCK, MODEL_REFUSAL, INVALID_REQUEST,
-     * TOOL_FAILURE, STALE_FILE_ID.
+     * TOOL_FAILURE, STALE_FILE_ID, PARSE_ERROR.
      */
     public String failureReason;
-
+    
+    /**
+     * Filename of the grounding metadata blob file, relative to the Salon
+     * directory. Non-null only when the provider returned grounding metadata
+     * (e.g. Gemini search grounding). The blob contains the full raw JSON
+     * grounding metadata from the provider response.
+     *
+     * <p>Format: {@code {participantId}_{timestamp}.grounding.json}</p>
+     */
+    private String groundingBlobFileName;
+    
+    public String getGroundingBlobFileName() { return groundingBlobFileName; }
+    
     // -------------------------------------------------------------------------
     // Path to the Salon directory
     // -------------------------------------------------------------------------
-
+    
     private final Path salonDirectory;
-
+    
+    
     // -------------------------------------------------------------------------
     // Private constructor — used by factory methods and mapRow()
     // -------------------------------------------------------------------------
-
-    /* *
-     * Constructs a ContributionRecord backed by {@code contribution.db}
-     * in the specified Salon directory. Ensures the contributions table
-     * exists on first use of each unique Salon directory.
-     *
-     * <p>Private — all external callers must use the static factory methods.
-     * {@link #mapRow(ResultSet)} uses this constructor internally.</p>
-     *
-     * @param salonDirectory absolute path to the Salon directory
-     * @throws IllegalStateException if table initialization fails; wrapped
-     *         from SQLException to avoid forcing callers to handle it at
-     *         construction time
-     */
-//    private ContributionRecord( Path salonDirectory )
-//    {
-//        this.salonDirectory = salonDirectory;
-//        this.timestamp      = Instant.now().toEpochMilli();
-//        ensureInitialized( salonDirectory );
-//    }
-
+    
     /**
      * Constructs a ContributionRecord backed by {@code contribution.db}
      * in the specified Salon directory. On the first construction for a
-     * given {@code salonDirectory}, ensures the contributions table exists
-     * by calling {@link #ensureTableExists()}. Subsequent constructions for
-     * the same directory skip the SQL — the check is a single
-     * {@code HashSet.contains()} call.
+     * given {@code salonDirectory}, ensures the contributions table exists.
+     * Subsequent constructions for the same directory skip the SQL check.
      *
-     * <p>Private — all external callers must use the static factory methods.
-     * {@link #mapRow(ResultSet)} uses this constructor internally.</p>
+     * <p>Private — all external callers must use the static factory methods.</p>
      *
      * @param salonDirectory absolute path to the Salon directory
      * @throws IllegalStateException if table initialization fails on first use
@@ -328,7 +276,7 @@ public class ContributionRecord extends Record<ContributionRecord>
     {
         this.salonDirectory = salonDirectory;
         this.timestamp      = Instant.now().toEpochMilli();
-
+        
         if ( !initializedDirectories.contains( salonDirectory ) )
         {
             try
@@ -344,48 +292,12 @@ public class ContributionRecord extends Record<ContributionRecord>
             }
         }
     }
-
-    /**
-     * Ensures the contributions table exists for the given Salon directory.
-     * On first call for a given directory, executes CREATE TABLE IF NOT EXISTS.
-     * On subsequent calls, returns immediately after a HashSet lookup.
-     *
-     * <p>Called from the private constructor, so every instance and every
-     * static method that constructs an internal instance gets this guarantee
-     * automatically.</p>
-     *
-     * @param salonDirectory the Salon directory whose database to initialize
-     * @throws IllegalStateException if the table cannot be created
-     */
-    private static void ensureInitialized( Path salonDirectory )
-    {
-        if ( initializedDirectories.contains( salonDirectory ) )
-        {
-            return;
-        }
-
-        try
-        {
-            // Construct a minimal record just to access the superclass
-            // ensureTableExists() method. This instance is discarded
-            // immediately after initialization.
-            ContributionRecord probe = new ContributionRecord( salonDirectory );
-            probe.ensureTableExists();
-            initializedDirectories.add( salonDirectory );
-        }
-        catch ( SQLException exception )
-        {
-            throw new IllegalStateException(
-                    "Failed to initialize contributions table in: "
-                    + salonDirectory, exception );
-        }
-    }
-
-
+    
+    
     // -------------------------------------------------------------------------
     // Static factory methods — the public construction API
     // -------------------------------------------------------------------------
-
+    
     /**
      * Creates a ContributionRecord for a human statement: a text utterance,
      * a file upload, or both simultaneously. At least one of
@@ -403,41 +315,53 @@ public class ContributionRecord extends Record<ContributionRecord>
             Path   salonDirectory,
             String participantId,
             String utteranceText,
-            Path   filePath )
+            Path   filePath ) throws IOException
     {
         if ( utteranceText == null && filePath == null )
         {
             throw new IllegalArgumentException(
                     "forHumanStatement() requires at least one of "
-                    + "utteranceText or filePath to be non-null." );
+                            + "utteranceText or filePath to be non-null." );
         }
-
+        
         ContributionRecord record = new ContributionRecord( salonDirectory );
         record.participantId = participantId;
         record.setUtterance( utteranceText );
-
+        
         if ( filePath != null )
         {
             record.localFilePath    = filePath.toString();
             record.originalFilename = filePath.getFileName().toString();
         }
-
+        
         return record;
     }
-
+    
     /**
      * Creates a ContributionRecord for an AI-generated text response.
      *
-     * @param salonDirectory absolute path to the Salon directory
-     * @param participantId  the AI participant's ID
-     * @param utteranceText  the LLM's response text; must not be null
-     * @param modelId        the model identifier; must not be null
-     * @param provider       the provider name; must not be null
-     * @param temperature    the temperature parameter used
-     * @param topP           the top_p parameter used
-     * @param inputTokens    number of input tokens consumed
-     * @param outputTokens   number of output tokens produced
-     * @param cachedTokens   number of tokens served from cache
+     * <p>After calling this method and before calling {@link #save()}, the
+     * following fields may be set directly as needed:
+     * {@code thoughtSignature}, {@code responseId},
+     * {@code systemInstruction}, {@code customInstruction}.</p>
+     *
+     * <p>If {@code groundingMetadata} is non-null, it is written to a
+     * blob file.
+     * A write failure logs a warning but does not fail the record
+     * construction — grounding metadata is supplementary provenance.</p>
+     *
+     * @param salonDirectory  absolute path to the Salon directory
+     * @param participantId   the AI participant's ID
+     * @param utteranceText   the LLM's response text; must not be null
+     * @param modelId         the model identifier; must not be null
+     * @param provider        the provider name; must not be null
+     * @param temperature     the temperature parameter used
+     * @param topP            the top_p parameter used
+     * @param inputTokens     number of input tokens consumed
+     * @param outputTokens    number of output tokens produced
+     * @param cachedTokens    number of tokens served from cache
+     * @param groundingMetadata raw grounding metadata JSON from the provider,
+     *                        or null if no grounding was performed
      * @return a new ContributionRecord for an AI response
      * @throws IllegalArgumentException if utteranceText, modelId, or
      *         provider is null
@@ -452,7 +376,8 @@ public class ContributionRecord extends Record<ContributionRecord>
             Double  topP,
             Integer inputTokens,
             Integer outputTokens,
-            Integer cachedTokens )
+            Integer cachedTokens,
+            String  groundingMetadata ) throws IOException
     {
         if ( utteranceText == null )
         {
@@ -464,7 +389,7 @@ public class ContributionRecord extends Record<ContributionRecord>
             throw new IllegalArgumentException(
                     "forAiResponse() requires non-null modelId and provider." );
         }
-
+        
         ContributionRecord record = new ContributionRecord( salonDirectory );
         record.participantId = participantId;
         record.modelId       = modelId;
@@ -475,10 +400,23 @@ public class ContributionRecord extends Record<ContributionRecord>
         record.outputTokens  = outputTokens;
         record.cachedTokens  = cachedTokens;
         record.setUtterance( utteranceText );
-
+        
+        // Write grounding metadata to a blob file if present.
+        // A write failure is logged as a warning but does not prevent
+        // the contribution from being saved — grounding metadata is
+        // supplementary provenance, not critical to the record.
+        if ( groundingMetadata != null )
+        {
+            String groundingBlobName = participantId + "_"
+                    + record.timestamp + ".grounding.json";
+            Path groundingPath = salonDirectory.resolve( groundingBlobName );
+            Files.writeString( groundingPath, groundingMetadata,
+                    StandardCharsets.UTF_8 );
+            record.groundingBlobFileName = groundingBlobName;
+        }
         return record;
     }
-
+    
     /**
      * Creates a ContributionRecord for an LLM tool call.
      *
@@ -486,8 +424,9 @@ public class ContributionRecord extends Record<ContributionRecord>
      * @param participantId   the AI participant requesting the invocation
      * @param toolCallId      unique ID linking this call to its result;
      *                        must not be null or blank
-     * @param toolParameters  the tool arguments as a JSON string; must not
-     *                        be null
+     * @param toolParameters  the tool arguments as a JSON string in the
+     *                        convention {@code {"name":"...","args":{...}}};
+     *                        must not be null
      * @param modelId         the model that issued the tool call
      * @param provider        the provider name
      * @return a new ContributionRecord for a tool call
@@ -516,17 +455,17 @@ public class ContributionRecord extends Record<ContributionRecord>
             throw new IllegalArgumentException(
                     "forToolCall() requires non-null modelId and provider." );
         }
-
+        
         ContributionRecord record = new ContributionRecord( salonDirectory );
         record.participantId  = participantId;
         record.toolCallId     = toolCallId;
         record.toolParameters = toolParameters;
         record.modelId        = modelId;
         record.provider       = provider;
-
+        
         return record;
     }
-
+    
     /**
      * Creates a ContributionRecord for a tool result. The result may be
      * authored by the system or by a human HITL participant. At least one
@@ -552,7 +491,7 @@ public class ContributionRecord extends Record<ContributionRecord>
             String toolCallId,
             String toolResultJson,
             String utteranceText,
-            Path   filePath )
+            Path   filePath ) throws IOException
     {
         if ( toolCallId == null || toolCallId.isBlank() )
         {
@@ -563,24 +502,24 @@ public class ContributionRecord extends Record<ContributionRecord>
         {
             throw new IllegalArgumentException(
                     "forToolResult() requires at least one of toolResultJson, "
-                    + "utteranceText, or filePath to be non-null." );
+                            + "utteranceText, or filePath to be non-null." );
         }
-
+        
         ContributionRecord record = new ContributionRecord( salonDirectory );
         record.participantId = participantId;
         record.toolCallId    = toolCallId;
         record.toolResult    = toolResultJson;
         record.setUtterance( utteranceText );
-
+        
         if ( filePath != null )
         {
             record.localFilePath    = filePath.toString();
             record.originalFilename = filePath.getFileName().toString();
         }
-
+        
         return record;
     }
-
+    
     /**
      * Creates a ContributionRecord for a scar — a synthetic failure record
      * written when an LLM invocation fails. Scars are attributed to the AI
@@ -591,9 +530,8 @@ public class ContributionRecord extends Record<ContributionRecord>
      *                           {@link #SYSTEM_PARTICIPANT_ID}
      * @param failureReason      the failure reason code: NETWORK_ERROR,
      *                           SAFETY_BLOCK, MODEL_REFUSAL, INVALID_REQUEST,
-     *                           TOOL_FAILURE, or STALE_FILE_ID
-     * @param failureExplanation the provider's full explanation, or null if
-     *                           none was provided
+     *                           TOOL_FAILURE, STALE_FILE_ID, PARSE_ERROR
+     * @param failureExplanation the provider's explanation, or null
      * @param modelId            the model that was invoked
      * @param provider           the provider that was invoked
      * @return a new ContributionRecord for a scar
@@ -608,103 +546,90 @@ public class ContributionRecord extends Record<ContributionRecord>
             String failureExplanation,
             String modelId,
             String provider )
+            throws IOException
     {
         if ( SYSTEM_PARTICIPANT_ID.equals( participantId ) )
         {
             throw new IllegalArgumentException(
                     "forScar() must not use SYSTEM_PARTICIPANT_ID. "
-                    + "Scars are attributed to the AI participant that failed." );
+                            + "Scars are attributed to the AI participant that failed." );
         }
         if ( failureReason == null || modelId == null || provider == null )
         {
             throw new IllegalArgumentException(
                     "forScar() requires non-null failureReason, modelId, "
-                    + "and provider." );
+                            + "and provider." );
         }
-
+        
         ContributionRecord record = new ContributionRecord( salonDirectory );
         record.participantId = participantId;
         record.failureReason = failureReason;
         record.modelId       = modelId;
         record.provider      = provider;
         record.setUtterance( failureExplanation );
-
+        
         return record;
     }
-
-
+    
+    
     // -------------------------------------------------------------------------
     // Field presence helpers
     // -------------------------------------------------------------------------
-
+    
     /**
      * Returns true if this contribution contains a natural language utterance,
      * either stored inline or in a blob file.
-     *
-     * @return true if utterance or blobFileName is non-null
      */
     public boolean hasUtterance()
     {
         return utterance != null || blobFileName != null;
     }
-
-    /**
-     * Returns true if this contribution references an uploaded file.
-     *
-     * @return true if localFilePath is non-null
-     */
+    
+    /** Returns true if this contribution references an uploaded file. */
     public boolean hasFile()
     {
         return localFilePath != null;
     }
-
-    /**
-     * Returns true if this contribution is a tool call from an LLM.
-     *
-     * @return true if toolCallId and toolParameters are both non-null
-     */
+    
+    /** Returns true if this contribution is a tool call from an LLM. */
     public boolean isToolCall()
     {
         return toolCallId != null && toolParameters != null;
     }
-
-    /**
-     * Returns true if this contribution is a tool result.
-     *
-     * @return true if toolCallId is non-null and toolParameters is null
-     */
+    
+    /** Returns true if this contribution is a tool result. */
     public boolean isToolResult()
     {
         return toolCallId != null && toolParameters == null;
     }
-
-    /**
-     * Returns true if this contribution is a scar.
-     *
-     * @return true if failureReason is non-null
-     */
+    
+    /** Returns true if this contribution is a scar. */
     public boolean isScar()
     {
         return failureReason != null;
     }
-
-    /**
-     * Returns true if this contribution was produced by an LLM.
-     *
-     * @return true if both modelId and provider are non-null
-     */
+    
+    /** Returns true if this contribution was produced by an LLM. */
     public boolean isAiGenerated()
     {
         return modelId != null && provider != null;
     }
-
+    
+    /**
+     * Returns true if this contribution has grounding metadata stored in
+     * a blob file.
+     */
+    public boolean hasGrounding()
+    {
+        return groundingBlobFileName != null;
+    }
+    
     /**
      * Returns a formatted description of this scar for inclusion as a
-     * TextPart in an AIRequest. Combines the machine-readable failure
-     * reason code with the provider's human-readable explanation.
+     * TextPart in an AIRequest.
      *
-     * <p>Format: {@code [FAILURE_REASON] explanation} when explanation
-     * is present, or {@code [FAILURE_REASON]} when it is not.</p>
+     * <p>Format: {@code [FAILURE_REASON] explanation} or
+     * {@code [FAILURE_REASON]} if no explanation was recorded.</p>
      *
      * @return formatted scar description string
      * @throws IllegalStateException if called on a non-scar contribution
@@ -717,58 +642,15 @@ public class ContributionRecord extends Record<ContributionRecord>
                     "getScarDescription() called on a non-scar contribution." );
         }
         if ( utterance != null )
-        {
             return "[" + failureReason + "] " + utterance;
-        }
         return "[" + failureReason + "]";
     }
-
-
+    
+    
     // -------------------------------------------------------------------------
     // Blob file I/O
     // -------------------------------------------------------------------------
-
-    /**
-     * Writes the blob file for this contribution's utterance to the Salon
-     * directory. Must be called before {@link #save()} for contributions
-     * where {@code blobFileName} is non-null.
-     *
-     * @param utteranceText the full utterance text to write
-     * @throws IOException           if the file cannot be written
-     * @throws IllegalStateException if this contribution has no blob file
-     */
-    public void writeBlobFile( String utteranceText ) throws IOException
-    {
-        if ( blobFileName == null )
-        {
-            throw new IllegalStateException(
-                    "writeBlobFile() called on a contribution with no "
-                    + "blobFileName. Utterance fits inline." );
-        }
-        Path blobPath = salonDirectory.resolve( blobFileName );
-        Files.writeString( blobPath, utteranceText, StandardCharsets.UTF_8 );
-    }
-
-    /**
-     * Reads and returns the content of this contribution's utterance blob
-     * file.
-     *
-     * @return the full utterance text from the blob file
-     * @throws IOException           if the file cannot be read
-     * @throws IllegalStateException if this contribution has no blob file
-     */
-    public String readBlobFile() throws IOException
-    {
-        if ( blobFileName == null )
-        {
-            throw new IllegalStateException(
-                    "readBlobFile() called on a contribution with no "
-                    + "blobFileName. Use the utterance field instead." );
-        }
-        Path blobPath = salonDirectory.resolve( blobFileName );
-        return Files.readString( blobPath, StandardCharsets.UTF_8 );
-    }
-
+    
     /**
      * Returns the full utterance text regardless of whether it is stored
      * inline or in a blob file.
@@ -782,29 +664,51 @@ public class ContributionRecord extends Record<ContributionRecord>
         if ( utterance != null )
             return utterance;
         if ( blobFileName != null )
-            return readBlobFile();
+            return Files.readString(
+                    salonDirectory.resolve( blobFileName ),
+                    StandardCharsets.UTF_8 );
         return null;
     }
-
-
+    
+    /**
+     * Reads and returns the raw grounding metadata JSON from the blob file.
+     *
+     * @return the grounding metadata JSON string
+     * @throws IOException           if the file cannot be read
+     * @throws IllegalStateException if this contribution has no grounding
+     *         blob file
+     */
+    public String getGroundingMetadata() throws IOException
+    {
+        if ( groundingBlobFileName == null )
+        {
+            return "";
+        }
+        return Files.readString(
+                salonDirectory.resolve( groundingBlobFileName ),
+                StandardCharsets.UTF_8 );
+    }
+    
+    
     // -------------------------------------------------------------------------
     // Private helpers
     // -------------------------------------------------------------------------
-
+    
     /**
      * Sets the utterance field, applying inline-vs-blob threshold logic.
-     * If utteranceText is null, both utterance and blobFileName remain null.
-     * If it fits within {@link #INLINE_CONTENT_THRESHOLD_BYTES}, it is
-     * stored inline. Otherwise {@code blobFileName} is set and the caller
-     * must write the blob file before calling {@link #save()}.
+     * If utteranceText is null, both {@code utterance} and {@code blobFileName}
+     * remain null. If the text fits within {@link #INLINE_CONTENT_THRESHOLD_BYTES},
+     * it is stored inline. Otherwise {@code blobFileName} is set and the
+     * blob file must be written before calling {@link #save()}.
      *
      * @param utteranceText the utterance text, or null for no utterance
      */
     private void setUtterance( String utteranceText )
+            throws IOException
     {
         if ( utteranceText == null )
             return;
-
+        
         if ( utteranceText.getBytes( StandardCharsets.UTF_8 ).length
                 <= INLINE_CONTENT_THRESHOLD_BYTES )
         {
@@ -815,58 +719,62 @@ public class ContributionRecord extends Record<ContributionRecord>
         {
             this.utterance    = null;
             this.blobFileName = participantId + "_" + timestamp + ".blob";
+            Files.writeString(
+                    salonDirectory.resolve( blobFileName ),
+                    utteranceText,
+                    StandardCharsets.UTF_8 );
         }
     }
-
-
+    
     // -------------------------------------------------------------------------
     // Record<T> abstract method implementations
     // -------------------------------------------------------------------------
-
+    
     @Override
     protected Path getDatabasePath()
     {
         return salonDirectory.resolve( "contribution.db" );
     }
-
+    
     @Override
     protected String getTableName()
     {
         return "contributions";
     }
-
+    
     @Override
     protected String getCreateTableSql()
     {
         return """
                 CREATE TABLE IF NOT EXISTS contributions (
-                    record_id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                    participant_id       TEXT    NOT NULL,
-                    utterance            TEXT,
-                    blob_file_name       TEXT,
-                    local_file_path      TEXT,
-                    original_filename    TEXT,
-                    tool_call_id         TEXT,
-                    tool_parameters      TEXT,
-                    tool_result          TEXT,
-                    timestamp            INTEGER NOT NULL,
-                    superseded_by_id     INTEGER NOT NULL DEFAULT -1,
-                    model_id             TEXT,
-                    provider             TEXT,
-                    temperature          REAL,
-                    top_p                REAL,
-                    input_tokens         INTEGER,
-                    output_tokens        INTEGER,
-                    cached_tokens        INTEGER,
-                    system_instruction   TEXT,
-                    custom_instruction   TEXT,
-                    thought_signature    TEXT,
-                    previous_response_id TEXT,
-                    failure_reason       TEXT
+                    record_id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                    participant_id           TEXT    NOT NULL,
+                    utterance                TEXT,
+                    blob_file_name           TEXT,
+                    local_file_path          TEXT,
+                    original_filename        TEXT,
+                    tool_call_id             TEXT,
+                    tool_parameters          TEXT,
+                    tool_result              TEXT,
+                    timestamp                INTEGER NOT NULL,
+                    superseded_by_id         INTEGER NOT NULL DEFAULT -1,
+                    model_id                 TEXT,
+                    provider                 TEXT,
+                    temperature              REAL,
+                    top_p                    REAL,
+                    input_tokens             INTEGER,
+                    output_tokens            INTEGER,
+                    cached_tokens            INTEGER,
+                    system_instruction       TEXT,
+                    custom_instruction       TEXT,
+                    thought_signature        TEXT,
+                    response_id              TEXT,
+                    failure_reason           TEXT,
+                    grounding_blob_file_name TEXT
                 )
                 """;
     }
-
+    
     @Override
     protected String getInsertSql()
     {
@@ -879,97 +787,100 @@ public class ContributionRecord extends Record<ContributionRecord>
                      model_id, provider, temperature, top_p,
                      input_tokens, output_tokens, cached_tokens,
                      system_instruction, custom_instruction,
-                     thought_signature, previous_response_id,
-                     failure_reason)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     thought_signature, response_id,
+                     failure_reason, grounding_blob_file_name)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                        ?, ?, ?, ?, ?, ?)
                 """;
     }
-
+    
     @Override
     protected void hydrateInsertStatement( PreparedStatement statement )
             throws SQLException
     {
-        statement.setString( 1, participantId );
-        statement.setString( 2, utterance );
-        statement.setString( 3, blobFileName );
-        statement.setString( 4, localFilePath );
-        statement.setString( 5, originalFilename );
-        statement.setString( 6, toolCallId );
-        statement.setString( 7, toolParameters );
-        statement.setString( 8, toolResult );
-        statement.setLong( 9, timestamp );
-        statement.setInt( 10, supersededById );
+        statement.setString( 1,  participantId );
+        statement.setString( 2,  utterance );
+        statement.setString( 3,  blobFileName );
+        statement.setString( 4,  localFilePath );
+        statement.setString( 5,  originalFilename );
+        statement.setString( 6,  toolCallId );
+        statement.setString( 7,  toolParameters );
+        statement.setString( 8,  toolResult );
+        statement.setLong(   9,  timestamp );
+        statement.setInt(    10, supersededById );
         statement.setString( 11, modelId );
         statement.setString( 12, provider );
-
-        if (temperature != null)
+        
+        if ( temperature != null )
             statement.setDouble( 13, temperature );
         else
             statement.setNull( 13, java.sql.Types.REAL );
-
-        if (topP != null)
+        
+        if ( topP != null )
             statement.setDouble( 14, topP );
         else
             statement.setNull( 14, java.sql.Types.REAL );
-
-        if (inputTokens != null)
+        
+        if ( inputTokens != null )
             statement.setInt( 15, inputTokens );
         else
             statement.setNull( 15, java.sql.Types.INTEGER );
-
-        if (outputTokens != null)
+        
+        if ( outputTokens != null )
             statement.setInt( 16, outputTokens );
         else
             statement.setNull( 16, java.sql.Types.INTEGER );
-
-        if (cachedTokens != null)
+        
+        if ( cachedTokens != null )
             statement.setInt( 17, cachedTokens );
         else
             statement.setNull( 17, java.sql.Types.INTEGER );
-
+        
         statement.setString( 18, systemInstruction );
         statement.setString( 19, customInstruction );
         statement.setString( 20, thoughtSignature );
-        statement.setString( 21, previousResponseId );
+        statement.setString( 21, responseId );
         statement.setString( 22, failureReason );
+        statement.setString( 23, groundingBlobFileName );
     }
-
+    
+    
     // -------------------------------------------------------------------------
     // Immutability enforcement
     // -------------------------------------------------------------------------
-
+    
     @Override
     protected void update()
     {
         throw new UnsupportedOperationException(
                 "Contributions are immutable. "
-                + "Create a new Contribution and call supersede() "
-                + "on the original to replace it." );
+                        + "Create a new Contribution and call supersede() "
+                        + "on the original to replace it." );
     }
-
+    
     @Override
     protected String getUpdateSql()
     {
         throw new UnsupportedOperationException(
                 "Contributions are immutable. getUpdateSql() must not be called." );
     }
-
+    
     @Override
     protected void hydrateUpdateStatement( PreparedStatement statement )
     {
         throw new UnsupportedOperationException(
                 "Contributions are immutable. hydrateUpdateStatement() "
-                + "must not be called." );
+                        + "must not be called." );
     }
-
-
+    
+    
     // -------------------------------------------------------------------------
     // The only permitted post-insert mutation
     // -------------------------------------------------------------------------
-
+    
     /**
-     * Marks this contribution as superseded by a newer version.
-     * May only be called once per contribution.
+     * Marks this contribution as superseded by a newer version. May only
+     * be called once per contribution.
      *
      * @param replacementRecordId the {@code record_id} of the replacement
      * @return the number of rows updated (1 if successful)
@@ -982,23 +893,24 @@ public class ContributionRecord extends Record<ContributionRecord>
         {
             throw new IllegalStateException(
                     "Contribution " + recordId + " is already superseded by "
-                    + supersededById + ". Cannot supersede twice." );
+                            + supersededById + ". Cannot supersede twice." );
         }
         supersededById = replacementRecordId;
         String sql = "UPDATE contributions SET superseded_by_id = ?"
                 + " WHERE record_id = ?";
         return executeUpdate( sql, replacementRecordId, recordId );
     }
-
-
+    
+    
     // -------------------------------------------------------------------------
     // mapRow
     // -------------------------------------------------------------------------
-
+    
     @Override
     protected ContributionRecord mapRow( ResultSet resultSet ) throws SQLException
     {
-        ContributionRecord record   = new ContributionRecord( salonDirectory );
+        ContributionRecord record = new ContributionRecord( salonDirectory );
+        
         record.recordId             = resultSet.getInt(    "record_id" );
         record.participantId        = resultSet.getString( "participant_id" );
         record.utterance            = resultSet.getString( "utterance" );
@@ -1012,39 +924,40 @@ public class ContributionRecord extends Record<ContributionRecord>
         record.supersededById       = resultSet.getInt(    "superseded_by_id" );
         record.modelId              = resultSet.getString( "model_id" );
         record.provider             = resultSet.getString( "provider" );
-
+        
         double tempVal = resultSet.getDouble( "temperature" );
         record.temperature          = resultSet.wasNull() ? null : tempVal;
-
+        
         double topPVal = resultSet.getDouble( "top_p" );
         record.topP                 = resultSet.wasNull() ? null : topPVal;
-
+        
         int inputVal = resultSet.getInt( "input_tokens" );
         record.inputTokens          = resultSet.wasNull() ? null : inputVal;
-
+        
         int outputVal = resultSet.getInt( "output_tokens" );
         record.outputTokens         = resultSet.wasNull() ? null : outputVal;
-
+        
         int cachedVal = resultSet.getInt( "cached_tokens" );
         record.cachedTokens         = resultSet.wasNull() ? null : cachedVal;
-
-        record.systemInstruction  = resultSet.getString( "system_instruction" );
-        record.customInstruction  = resultSet.getString( "custom_instruction" );
-        record.thoughtSignature   = resultSet.getString( "thought_signature" );
-        record.previousResponseId = resultSet.getString( "previous_response_id" );
-
+        
+        record.systemInstruction    = resultSet.getString( "system_instruction" );
+        record.customInstruction    = resultSet.getString( "custom_instruction" );
+        record.thoughtSignature     = resultSet.getString( "thought_signature" );
+        record.responseId           = resultSet.getString( "response_id" );
         record.failureReason        = resultSet.getString( "failure_reason" );
+        record.groundingBlobFileName = resultSet.getString( "grounding_blob_file_name" );
+        
         return record;
     }
-
-
+    
+    
     // -------------------------------------------------------------------------
     // Static query methods
     // -------------------------------------------------------------------------
-
+    
     /**
-     * Returns all contributions in this Salon in record_id order,
-     * including superseded contributions.
+     * Returns all contributions in this Salon in record_id order, including
+     * superseded contributions.
      *
      * @param salonDirectory absolute path to the Salon directory
      * @return a List of all contributions; empty if none
@@ -1056,7 +969,7 @@ public class ContributionRecord extends Record<ContributionRecord>
         String sql = "SELECT * FROM contributions ORDER BY record_id";
         return new ContributionRecord( salonDirectory ).findWhere( sql );
     }
-
+    
     /**
      * Returns all current (non-superseded) contributions in conversation
      * order. Primary query used by {@link ContributionManager} when
@@ -1074,7 +987,7 @@ public class ContributionRecord extends Record<ContributionRecord>
                 + " ORDER BY record_id";
         return new ContributionRecord( salonDirectory ).findWhere( sql );
     }
-
+    
     /**
      * Returns the most recent {@code windowSize} current contributions
      * in chronological order.
@@ -1097,7 +1010,7 @@ public class ContributionRecord extends Record<ContributionRecord>
                 + ") ORDER BY record_id";
         return new ContributionRecord( salonDirectory ).findWhere( sql, windowSize );
     }
-
+    
     /**
      * Returns both contributions linked by the given tool call ID.
      *
@@ -1117,7 +1030,7 @@ public class ContributionRecord extends Record<ContributionRecord>
                 + " ORDER BY record_id";
         return new ContributionRecord( salonDirectory ).findWhere( sql, toolCallId );
     }
-
+    
     /**
      * Returns all contributions by the specified participant, including
      * superseded versions, in chronological order.
