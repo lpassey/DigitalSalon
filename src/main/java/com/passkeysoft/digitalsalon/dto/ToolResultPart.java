@@ -36,7 +36,7 @@ public class ToolResultPart extends Part
     public final String toolCallId;
 
     /** The name of the tool that was invoked. */
-    public final String toolName;
+//    private final String toolName;
 
     /**
      * The tool result as a JSON string. Non-null for simple scalar or
@@ -64,20 +64,19 @@ public class ToolResultPart extends Part
      * @param participantId the system participant returning this result
      * @param timestamp     when this result was produced
      * @param toolCallId    ID matching the originating ToolCallPart
-     * @param toolName      the name of the tool that was invoked
+//     * @param toolName      the name of the tool that was invoked
      * @param resultJson    the tool result as a JSON string
      * @param isError       whether the tool invocation produced an error
      */
     public ToolResultPart( String participantId,
                            Instant timestamp,
                            String toolCallId,
-                           String toolName,
                            String resultJson,
                            boolean isError )
     {
         super( participantId, timestamp );
         this.toolCallId   = toolCallId;
-        this.toolName     = toolName;
+//        this.toolName     = toolName;
         this.resultJson   = resultJson;
         this.isError      = isError;
         this.contentParts = Collections.emptyList();
@@ -103,7 +102,7 @@ public class ToolResultPart extends Part
     {
         super( participantId, timestamp );
         this.toolCallId   = toolCallId;
-        this.toolName     = toolName;
+//        this.toolName     = toolName;
         this.resultJson   = null;
         this.isError      = isError;
         this.contentParts = Collections.unmodifiableList( contentParts );
@@ -116,7 +115,7 @@ public class ToolResultPart extends Part
                 + participantId + " @ "
                 + timestamp + "]: id="
                 + toolCallId + ", tool="
-                + toolName
+//                + toolName
                 + ( isError ? " [ERROR]" : "" )
                 + ( contentParts.isEmpty() ? "" :
                     ", " + contentParts.size() + " content parts" );
