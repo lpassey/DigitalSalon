@@ -74,6 +74,8 @@ import java.nio.file.Path;
  */
 public class TestSalonFixtures
 {
+    public enum PROVIDER {GEMINI, CLAUDE, OPENAI }
+    
     // =========================================================================
     // Salon location
     // =========================================================================
@@ -155,11 +157,10 @@ public class TestSalonFixtures
 
     public static final String TOOL_PARAMS =
             "{\"name\":\"ReadFile\",\"args\":{\"path\":\"appendix-a.pdf\"}}";
-
+    
     public static final String TOOL_RESULT =
-            "{\"name\":\"ReadFile\",\"response\":"
-            + "{\"content\":\"Appendix A: convergence proof...\"}}";
-
+            "Appendix A: convergence proof...";
+    
     public static final String ALICE_FINAL_QUESTION =
             "What would a proper null hypothesis for emergence look like?";
 
@@ -201,7 +202,7 @@ public class TestSalonFixtures
      *
      * @throws Exception if directory creation or database initialization fails
      */
-    public static synchronized void initialize() throws Exception
+    public static synchronized void initialize( PROVIDER provider ) throws Exception
     {
         if ( initialized )
             return;
@@ -231,7 +232,7 @@ public class TestSalonFixtures
 
         manager = new ContributionManager( SALON_DIR );
 
-        buildContributions();
+        buildContributions( provider );
         initialized = true;
     }
 
@@ -306,9 +307,9 @@ public class TestSalonFixtures
 
     /**
      * Builds all 11 contributions in the shared conversation history.
-     * Called once from {@link #initialize()}.
+     * Called once from {@link #initialize(PROVIDER)}.
      */
-    private static void buildContributions() throws Exception
+    private static void buildContributions( PROVIDER provider ) throws Exception
     {
         ContributionRecord r;
 
@@ -344,16 +345,29 @@ public class TestSalonFixtures
         manager.add( r, "Alice Ashford", SALON_ID );
 
         // 6. Gemini Flash tool call
-        r = ContributionRecord.forToolCall(
+        if (PROVIDER.GEMINI == provider)
+            r = ContributionRecord.forToolCall(
                 SALON_DIR, GEMINI_FLASH_PID,
-                TOOL_CALL_ID, TOOL_PARAMS,
+                "ReadFile", TOOL_PARAMS,
                 MODEL_GEMINI_FLASH, PROVIDER_GEMINI );
+        else if (PROVIDER.CLAUDE == provider)
+            r = ContributionRecord.forToolCall(
+                    SALON_DIR, GEMINI_FLASH_PID,
+                    TOOL_CALL_ID, TOOL_PARAMS,
+                    MODEL_GEMINI_FLASH, PROVIDER_GEMINI );
+        
         manager.add( r, "Gemini Flash", SALON_ID );
-
+ 
         // 7. System tool result
-        r = ContributionRecord.forToolResult(
-                SALON_DIR, ContributionRecord.SYSTEM_PARTICIPANT_ID,
-                TOOL_CALL_ID, TOOL_RESULT, null, null );
+        if (PROVIDER.GEMINI == provider)
+            r = ContributionRecord.forToolResult(
+                    SALON_DIR, ContributionRecord.SYSTEM_PARTICIPANT_ID,
+                    "ReadFile",TOOL_RESULT, null, null );
+        else if (PROVIDER.CLAUDE == provider)
+            r = ContributionRecord.forToolResult(
+                    SALON_DIR, ContributionRecord.SYSTEM_PARTICIPANT_ID,
+                    TOOL_CALL_ID, TOOL_RESULT, null, null );
+        
         manager.add( r, "system", SALON_ID );
 
         // 8. Gemini Flash scar
