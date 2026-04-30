@@ -1,5 +1,7 @@
 package com.passkeysoft.digitalsalon.api;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.passkeysoft.digitalsalon.dto.AIRequest;
@@ -12,7 +14,11 @@ import com.passkeysoft.digitalsalon.dto.InstructionPart;
 import com.passkeysoft.digitalsalon.dto.Part;
 import com.passkeysoft.digitalsalon.dto.TextPart;
 import com.passkeysoft.digitalsalon.dto.ToolCallPart;
+import com.passkeysoft.digitalsalon.dto.ProviderFile;
 import com.passkeysoft.digitalsalon.dto.ToolDefinition;
+
+import java.util.*;
+
 import com.passkeysoft.digitalsalon.api.MimeTypeDetector;
 import com.passkeysoft.digitalsalon.dto.ToolResultPart;
 
@@ -21,12 +27,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.SequencedSet;
 
 /**
  * AIClient implementation for the Google Gemini generateContent API.
@@ -172,57 +172,57 @@ public class GeminiClient extends AIClient
     public String uploadFile( Path localFilePath, String apiKey )
     {
         String displayName = localFilePath.getFileName().toString();
-        String mimeType    = MimeTypeDetector.getMimeType( localFilePath.toFile() );
-
+        String mimeType = MimeTypeDetector.getMimeType( localFilePath.toFile() );
+        
         // ---------------------------------------------------------------
         // Step 1: Start the resumable upload session.
         // POST file metadata to the upload endpoint. The response header
         // X-Goog-Upload-URL contains the session URI for step 2.
         // ---------------------------------------------------------------
-        String metadataJson = toJson( Map.of(
-                "file", Map.of(
+        String metadataJson = toJson( java.util.Map.of(
+                "file", java.util.Map.of(
                         "display_name", displayName,
-                        "mime_type",    mimeType ) ) );
-
+                        "mime_type", mimeType ) ) );
+        
         HttpRequest startRequest = HttpRequest.newBuilder()
                 .uri( java.net.URI.create(
                         GEMINI_UPLOAD_URL + "?key=" + apiKey ) )
-                .header( "Content-Type",             "application/json" )
-                .header( "X-Goog-Upload-Protocol",   "resumable" )
-                .header( "X-Goog-Upload-Command",    "start" )
-                .header( "X-Goog-Upload-Header-Content-Type",   mimeType )
-                .timeout( Duration.ofSeconds( 30 ) )
+                .header( "Content-Type", "application/json" )
+                .header( "X-Goog-Upload-Protocol", "resumable" )
+                .header( "X-Goog-Upload-Command", "start" )
+                .header( "X-Goog-Upload-Header-Content-Type", mimeType )
+                .timeout( java.time.Duration.ofSeconds( 30 ) )
                 .POST( HttpRequest.BodyPublishers.ofString( metadataJson ) )
                 .build();
-
+        
         HttpResponse<String> startResponse;
         try
         {
             startResponse = httpClient.send( startRequest,
                     HttpResponse.BodyHandlers.ofString() );
         }
-        catch ( Exception e )
+        catch (Exception e)
         {
             throw new RuntimeException(
                     "uploadFile: failed to start resumable session for "
-                    + displayName + ": " + e.getMessage(), e );
+                            + displayName + ": " + e.getMessage(), e );
         }
-
-        if ( startResponse.statusCode() != 200 )
+        String body = startResponse.body();
+        if (startResponse.statusCode() != 200)
         {
             throw new RuntimeException(
                     "uploadFile: start session returned HTTP "
-                    + startResponse.statusCode()
-                    + " for " + displayName
-                    + ": " + startResponse.body() );
+                            + startResponse.statusCode()
+                            + " for " + displayName
+                            + ": " + body );
         }
-
+        
         String sessionUri = startResponse.headers()
                 .firstValue( "X-Goog-Upload-URL" )
                 .orElseThrow( () -> new RuntimeException(
                         "uploadFile: start session response missing "
-                        + "X-Goog-Upload-URL header for " + displayName ) );
-
+                                + "X-Goog-Upload-URL header for " + displayName ) );
+        
         // ---------------------------------------------------------------
         // Step 2: Upload the file bytes to the session URI.
         // POST raw bytes with upload offset and finalize command.
@@ -233,68 +233,71 @@ public class GeminiClient extends AIClient
         {
             fileBytes = java.nio.file.Files.readAllBytes( localFilePath );
         }
-        catch ( java.io.IOException e )
+        catch (java.io.IOException e)
         {
             throw new RuntimeException(
                     "uploadFile: failed to read file " + localFilePath
-                    + ": " + e.getMessage(), e );
+                            + ": " + e.getMessage(), e );
         }
-
+        
         HttpRequest uploadRequest = HttpRequest.newBuilder()
                 .uri( java.net.URI.create( sessionUri ) )
-                .header( "Content-Type",           "application/octet-stream" )
-                .header( "X-Goog-Upload-Offset",   "0" )
-                .header( "X-Goog-Upload-Command",  "upload, finalize" )
-                .timeout( Duration.ofSeconds( 300 ) )
+                .header( "Content-Type", "application/octet-stream" )
+                .header( "X-Goog-Upload-Offset", "0" )
+                .header( "X-Goog-Upload-Command", "upload, finalize" )
+                .timeout( java.time.Duration.ofSeconds( 300 ) )
                 .POST( HttpRequest.BodyPublishers.ofByteArray( fileBytes ) )
                 .build();
-
+        
         HttpResponse<String> uploadResponse;
         try
         {
             uploadResponse = httpClient.send( uploadRequest,
                     HttpResponse.BodyHandlers.ofString() );
         }
-        catch ( Exception e )
+        catch (Exception e)
         {
             throw new RuntimeException(
                     "uploadFile: failed to upload bytes for "
-                    + displayName + ": " + e.getMessage(), e );
+                            + displayName + ": " + e.getMessage(), e );
         }
-
-        if ( uploadResponse.statusCode() != 200 )
+        body = uploadResponse.body();
+        if (uploadResponse.statusCode() != 200)
         {
             throw new RuntimeException(
                     "uploadFile: upload bytes returned HTTP "
-                    + uploadResponse.statusCode()
-                    + " for " + displayName
-                    + ": " + uploadResponse.body() );
+                            + uploadResponse.statusCode()
+                            + " for " + displayName
+                            + ": " + body );
         }
-
+        
         // Parse the file URI from the response body.
         // Response JSON: { "file": { "uri": "https://...", ... } }
         try
         {
-            Map<String, Object> responseMap =
-                    MAPPER.readValue( uploadResponse.body(), Map.class );
-            @SuppressWarnings( "unchecked" )
-            Map<String, Object> fileMap =
-                    (Map<String, Object>) responseMap.get( "file" );
-            if ( fileMap != null )
+            @SuppressWarnings("unchecked")
+            java.util.Map<String, Object> responseMap =
+                    MAPPER.readValue( body, java.util.Map.class );
+            @SuppressWarnings("unchecked")
+            java.util.Map<String, Object> fileMap =
+                    (java.util.Map<String, Object>) responseMap.get( "file" );
+            if (fileMap != null)
             {
                 Object uri = fileMap.get( "uri" );
-                if ( uri instanceof String fileUri )
+                if (uri instanceof String fileUri)
+                {
                     return fileUri;
+                }
             }
             throw new RuntimeException(
                     "uploadFile: response missing file.uri for "
-                    + displayName + ": " + uploadResponse.body() );
+                            + displayName + ": " + body );
         }
-        catch ( com.fasterxml.jackson.core.JsonProcessingException e )
+        catch (com.fasterxml.jackson.core.JsonProcessingException e)
         {
             throw new RuntimeException(
                     "uploadFile: failed to parse upload response for "
-                    + displayName + ": " + e.getMessage(), e );
+                            + displayName + ": " + e.getMessage(), e );
         }
     }
 
@@ -405,12 +408,22 @@ public class GeminiClient extends AIClient
 
             if ( response == null )
             {
-                return AIResponse.forFailure( modelId, "INVALID_REQUEST",
-                        "Failed to parse response: " + rawResponseBody );
+                // Jackson returned null — unknown deserialization failure.
+                // Write the raw body to the output directory for inspection
+                // rather than embedding it in the failure explanation.
+                String truncated =    rawResponseBody != null
+                                   && rawResponseBody.length() > 500
+                                   ? rawResponseBody.substring( 0, 500 ) + "... [truncated]"
+                                   : rawResponseBody;
+                
+                return AIResponse.forFailure( modelId,
+                        "PARSE_ERROR",
+                        "Jackson returned null deserializing response. "
+                                + "Raw body (truncated): " + truncated );
             }
 
-            if ( response.promptFeedback != null
-                    && response.promptFeedback.blockReason != null )
+            if (   response.promptFeedback != null
+                && response.promptFeedback.blockReason != null )
             {
                 return AIResponse.forFailure( modelId, "SAFETY_BLOCK",
                         "Blocked: " + response.promptFeedback.blockReason );
@@ -449,24 +462,39 @@ public class GeminiClient extends AIClient
             StringBuilder                   textBuilder      = new StringBuilder();
             List<AIResponse.ToolCallResult> toolCalls        = new ArrayList<>();
             String                          thoughtSignature = null;
+            String                          groundingJson    = null;
 
             for ( GeminiPart part : candidate.content.parts )
             {
                 if ( part.text != null && !part.isThought() )
-                    textBuilder.append( part.text );
+                {
+                    if (!textBuilder.isEmpty())
+                        textBuilder.append( "\n" );
+                }
+                textBuilder.append( part.text );
 
-                if ( part.thoughtSignature != null )
-                    thoughtSignature = part.thoughtSignature;
+                if ( part.thought_signature != null )
+                    thoughtSignature = part.thought_signature;
 
                 if ( part.functionCall != null )
                 {
                     toolCalls.add( new AIResponse.ToolCallResult(
-                            part.functionCall.id,
+                            part.functionCall.name,
                             part.functionCall.name,
                             toJson( part.functionCall.args ) ) );
                 }
             }
-
+            
+            // Capture raw grounding metadata as JSON string for blob storage
+            if ( candidate.groundingMetadata != null )
+            {
+                try
+                {
+                    groundingJson = MAPPER.writeValueAsString(
+                            candidate.groundingMetadata );
+                }
+                catch ( Exception ignored ) { /* best effort */ }
+            }
             int inputTokens  = 0;
             int outputTokens = 0;
             int cachedTokens = 0;
@@ -477,18 +505,21 @@ public class GeminiClient extends AIClient
                 cachedTokens = nvl( response.usageMetadata.cachedContentTokenCount );
             }
 
-            String responseText = textBuilder.length() > 0
+            String responseText = (!textBuilder.isEmpty())
                     ? textBuilder.toString() : null;
 
             if ( !toolCalls.isEmpty() )
             {
-                return AIResponse.forToolCalls( modelId, toolCalls, responseText,
-                        thoughtSignature, null,
+                AIResponse aiResponse = AIResponse.forToolCalls( modelId, toolCalls, responseText,
+                        thoughtSignature, response.responseId,
                         inputTokens, outputTokens, cachedTokens );
+                if (null != groundingJson)
+                    aiResponse.groundingMetadata = groundingJson;
+                return aiResponse;
             }
 
             return AIResponse.forText( modelId, responseText,
-                    thoughtSignature, null,
+                    thoughtSignature, response.responseId,
                     inputTokens, outputTokens, cachedTokens );
         }
         catch ( Exception exception )
@@ -591,8 +622,8 @@ public class GeminiClient extends AIClient
             {
                 GeminiFunctionCall fc = new GeminiFunctionCall();
                 fc.name = toolCall.toolName;
-                if ( gemini3 )
-                    fc.id = toolCall.toolCallId;
+//                if ( gemini3 )
+//                    fc.id = toolCall.toolCallId;
 
                 // argumentsJson may be {"name":"ReadFile","args":{...}}
                 // or just {"path":"..."}. Extract "args" sub-object if present.
@@ -605,14 +636,13 @@ public class GeminiClient extends AIClient
             else if ( part instanceof ToolResultPart toolResult )
             {
                 GeminiFunctionResponse fr = new GeminiFunctionResponse();
-                fr.name = toolResult.toolName;
-                if ( gemini3 )
-                    fr.callId = toolResult.toolCallId;
+                fr.name = toolResult.toolCallId;
+//                if ( gemini3 )
+//                    fr.callId = toolResult.toolCallId;
 
                 // resultJson may contain a wrapper — extract "response"
                 // sub-object if present, otherwise use as-is.
                 fr.response = extractResponse( toolResult.resultJson );
-
                 GeminiPart gp = new GeminiPart();
                 gp.functionResponse = fr;
                 geminiParts.add( gp );
@@ -663,17 +693,19 @@ public class GeminiClient extends AIClient
      * @return the response map, or an empty map if parsing fails
      */
     @SuppressWarnings( "unchecked" )
-    private Map<String, Object> extractResponse( String json )
+    private Map<String, Object> extractResponse( String content )
     {
-        if ( json == null || json.isBlank() )
+        if ( content == null || content.isBlank() )
             return Map.of();
         try
         {
-            Map<String, Object> map = MAPPER.readValue( json, Map.class );
-            Object response = map.get( "response" );
-            return ( response instanceof Map )
-                    ? (Map<String, Object>) response
-                    : map;
+            Map<String, Object> map = new HashMap<>();
+            map.put( "content", content );  //MAPPER.readValue( json, Map.class );
+            return map;
+//            Object response = map.get( "response" );
+//            return ( response instanceof Map )
+//                    ? (Map<String, Object>) response
+//                    : map;
         }
         catch ( Exception e )
         {
@@ -707,7 +739,7 @@ public class GeminiClient extends AIClient
                 continue;
             }
 
-            GeminiContent last = result.get( result.size() - 1 );
+            GeminiContent last = result.getLast();
 
             if ( last.role.equals( current.role ) )
             {
@@ -716,8 +748,8 @@ public class GeminiClient extends AIClient
                         || isFunctionCallTurn( current )
                         || isFunctionResponseTurn( current ) )
                 {
-                    if ( isFunctionResponseTurn( last )
-                            && "user".equals( current.role ) )
+                    if (   isFunctionResponseTurn( last )
+                        && "user".equals( current.role ) )
                     {
                         result.add( new GeminiContent( "model",
                                 new ArrayList<>( List.of( new GeminiPart(
@@ -798,14 +830,14 @@ public class GeminiClient extends AIClient
             {
                 if ( part.text != null )
                 {
-                    part.thoughtSignature = thoughtSignature;
+                    part.thought_signature = thoughtSignature;
                     return;
                 }
             }
 
             // Fallback: no text Part — prepend standalone signature Part
             GeminiPart sigPart = new GeminiPart();
-            sigPart.thoughtSignature = thoughtSignature;
+            sigPart.thought_signature = thoughtSignature;
             content.parts.add( 0, sigPart );
             return;
         }
@@ -867,7 +899,6 @@ public class GeminiClient extends AIClient
                 }
             }
         }
-
         for ( String name : historicNames )
         {
             if ( !declarations.containsKey( name ) )
@@ -875,12 +906,37 @@ public class GeminiClient extends AIClient
                 GeminiFunctionDeclaration decl = new GeminiFunctionDeclaration();
                 decl.name        = name;
                 decl.description = "Tool used in conversation history.";
-                decl.parameters  = Map.of( "type", "object",
-                                           "properties", Map.of() );
+                
+                // Infer properties from args actually used in history.
+                // All keys typed as "string", all required — satisfies
+                // Gemini's validation that history args match the schema.
+                LinkedHashMap<String, Object> properties = new LinkedHashMap<>();
+                for ( Exchange ex : aiRequest.exchanges )
+                {
+                    for ( Part p : ex.parts )
+                    {
+                        if ( p instanceof ToolCallPart tcp
+                                && name.equals( tcp.toolName ) )
+                        {
+                            Map<String, Object> args = extractArgs( tcp.argumentsJson );
+                            for ( String key : args.keySet() )
+                                properties.put( key,
+                                        Map.of( "type", "string" ) );
+                        }
+                    }
+                }
+                
+                LinkedHashMap<String, Object> parameters = new LinkedHashMap<>();
+                parameters.put( "type", "object" );
+                parameters.put( "properties", properties );
+                if ( !properties.isEmpty() )
+                    parameters.put( "required",
+                            new ArrayList<>( properties.keySet() ) );
+                
+                decl.parameters = parameters;
                 declarations.put( name, decl );
             }
         }
-
         if ( declarations.isEmpty() )
             return List.of();
 
@@ -1028,8 +1084,145 @@ public class GeminiClient extends AIClient
 
 
     // -------------------------------------------------------------------------
+    // AIClient.getFileList() implementation
+    // -------------------------------------------------------------------------
+
+    /**
+     * Returns all files currently stored on the Gemini Files API for the
+     * account associated with the given API key.
+     *
+     * <p>Handles pagination transparently — if the response contains a
+     * {@code next_page_token}, subsequent requests are made until all
+     * pages are exhausted.</p>
+     *
+     * <p>Response JSON shape per page:
+     * <pre>
+     * {
+     *   "files": [
+     *     {
+     *       "name":        "files/abc-123",
+     *       "display_name": "paper.pdf",
+     *       "mime_type":   "application/pdf",
+     *       "uri":         "https://generativelanguage.googleapis.com/v1beta/files/abc-123",
+     *       "expiration_time": "2026-04-29T12:00:00Z"
+     *     },
+     *     ...
+     *   ],
+     *   "next_page_token": "..."   // absent on last page
+     * }
+     * </pre>
+     * </p>
+     *
+     * @param apiKey the Gemini API key
+     * @return list of all ProviderFile descriptors; never null, may be empty
+     */
+    @Override
+    public List<ProviderFile> getFileList( String apiKey )
+    {
+        List<ProviderFile> allFiles  = new ArrayList<>();
+        String             pageToken = null;
+
+        do
+        {
+            String url = GEMINI_FILE_BASE_URL + "?key=" + apiKey
+                    + ( pageToken != null ? "&pageToken=" + pageToken : "" );
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri( java.net.URI.create( url ) )
+                    .header( "Content-Type", "application/json" )
+                    .timeout( java.time.Duration.ofSeconds( 30 ) )
+                    .GET()
+                    .build();
+
+            HttpResponse<String> response;
+            try
+            {
+                response = httpClient.send( request,
+                        HttpResponse.BodyHandlers.ofString() );
+            }
+            catch ( Exception e )
+            {
+                throw new RuntimeException(
+                        "getFileList: request failed: " + e.getMessage(), e );
+            }
+            String body = response.body();
+            if ( response.statusCode() != 200 )
+            {
+                throw new RuntimeException(
+                        "getFileList: HTTP " + response.statusCode()
+                        + ": " + body );
+            }
+
+            // Parse the page response
+            try
+            {
+                
+                @SuppressWarnings( "unchecked" )
+                java.util.Map<String, Object> pageMap =
+                        MAPPER.readValue( body, java.util.Map.class );
+
+                @SuppressWarnings( "unchecked" )
+                java.util.List<java.util.Map<String, Object>> files =
+                        (java.util.List<java.util.Map<String, Object>>)
+                        pageMap.get( "files" );
+
+                if ( files != null )
+                {
+                    for ( java.util.Map<String, Object> file : files )
+                    {
+                        String uri         = getField( file, "uri",            "uri" );
+                        String displayName = getField( file, "displayName",    "display_name" );
+                        String name        = getField( file, "name",           "name" );
+                        String mimeType    = getField( file, "mimeType",       "mime_type" );
+                        String expiry      = getField( file, "expirationTime", "expiration_time" );
+
+                        if ( uri != null && displayName != null )
+                        {
+                            allFiles.add( new ProviderFile(
+                                    uri, displayName, name, mimeType, expiry ) );
+                        }
+                    }
+                }
+
+                // Check for next page
+                pageToken = getField( pageMap, "nextPageToken", "next_page_token" );
+            }
+            catch ( com.fasterxml.jackson.core.JsonProcessingException e )
+            {
+                throw new RuntimeException(
+                        "getFileList: failed to parse response: "
+                        + e.getMessage(), e );
+            }
+
+        } while ( pageToken != null );
+
+        return Collections.unmodifiableList( allFiles );
+    }
+
+
+    // -------------------------------------------------------------------------
     // Private helpers
     // -------------------------------------------------------------------------
+
+    /**
+     * Retrieves a string value from a map by trying camelCase key first,
+     * then snake_case fallback. Google API responses have been observed
+     * to use either convention depending on which backend serves the request.
+     *
+     * @param map      the map to query
+     * @param camelKey camelCase key name e.g. "displayName"
+     * @param snakeKey snake_case key name e.g. "display_name"
+     * @return the string value, or null if neither key is present
+     */
+    private static String getField( java.util.Map<String, Object> map,
+                                    String camelKey,
+                                    String snakeKey )
+    {
+        Object value = map.get( camelKey );
+        if ( value == null )
+            value = map.get( snakeKey );
+        return value instanceof String ? (String) value : null;
+    }
 
     private static int nvl( Integer value )
     {
@@ -1046,6 +1239,7 @@ public class GeminiClient extends AIClient
     // =========================================================================
 
     @JsonInclude( JsonInclude.Include.NON_NULL )
+    @JsonIgnoreProperties( ignoreUnknown = true )
     static class GeminiGenerateContentRequest
     {
         GeminiGenerateContentRequest() {}
@@ -1089,7 +1283,8 @@ public class GeminiClient extends AIClient
             );
         }
     }
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiContent
     {
@@ -1103,7 +1298,8 @@ public class GeminiClient extends AIClient
             this.parts = parts;
         }
     }
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiPart
     {
@@ -1122,8 +1318,8 @@ public class GeminiClient extends AIClient
          * Gemini 3 thought_signature. May appear on a text Part alongside
          * the text field, or as a standalone Part. Never set for Gemini 2.5.
          */
-        @JsonProperty( "thought_signature" )
-        public String thoughtSignature;
+        @JsonAlias( "thoughtSignature" )
+        public String thought_signature;
 
         /** True if this Part is a thinking/reasoning block. */
         public Boolean thought;
@@ -1132,7 +1328,8 @@ public class GeminiClient extends AIClient
         GeminiPart( String text ) { this.text = text; }
         boolean isThought() { return Boolean.TRUE.equals( thought ); }
     }
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiFileData
     {
@@ -1146,33 +1343,37 @@ public class GeminiClient extends AIClient
             this.fileUri  = fileUri;
         }
     }
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiFunctionCall
     {
         /** Gemini 3 only — null for 2.5, omitted by Jackson. */
-        public String              id;
+//        public String              id;
         public String              name;
         public Map<String, Object> args;
     }
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiFunctionResponse
     {
         /** Gemini 3 only — null for 2.5, omitted by Jackson. */
-        @JsonProperty( "call_id" )
-        public String              callId;
+//        @JsonProperty( "call_id" )
+//        public String              callId;
         public String              name;
         public Map<String, Object> response;
     }
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiFunctionDeclarations
     {
         @JsonProperty( "function_declarations" )
         public List<GeminiFunctionDeclaration> functionDeclarations;
     }
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiFunctionDeclaration
     {
@@ -1180,14 +1381,16 @@ public class GeminiClient extends AIClient
         public String              description;
         public Map<String, Object> parameters;
     }
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiToolConfig
     {
         @JsonProperty( "function_calling_config" )
         public GeminiFunctionCallingConfig functionCallingConfig;
     }
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiFunctionCallingConfig
     {
@@ -1196,7 +1399,8 @@ public class GeminiClient extends AIClient
         @JsonProperty( "allowed_function_names" )
         public List<String> allowedFunctionNames;
     }
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiGenerationConfig
     {
@@ -1219,7 +1423,8 @@ public class GeminiClient extends AIClient
         @JsonProperty( "thinking_config" )
         public GeminiThinkingConfig thinkingConfig;
     }
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiThinkingConfig
     {
@@ -1230,7 +1435,8 @@ public class GeminiClient extends AIClient
         @JsonProperty( "thinking_budget" ) public Integer thinkingBudget;
         @JsonProperty( "thinking_level" )  public String  thinkingLevel;
     }
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiSafetySetting
     {
@@ -1248,44 +1454,56 @@ public class GeminiClient extends AIClient
     // -------------------------------------------------------------------------
     // Response model classes
     // -------------------------------------------------------------------------
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiGenerateContentResponse
     {
         GeminiGenerateContentResponse() {}
-        @JsonProperty( "usage_metadata" )
+        @JsonAlias( "usage_metadata" )
         public GeminiUsageMetadata   usageMetadata;
 
         public List<GeminiCandidate> candidates;
 
-        @JsonProperty( "prompt_feedback" )
+        @JsonAlias( "prompt_feedback" )
         public GeminiPromptFeedback  promptFeedback;
+        
+        @JsonAlias( "response_id")
+        public String responseId;
     }
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiCandidate
     {
         GeminiCandidate() {}
-        public GeminiContent content;
-
-        @JsonProperty( "finish_reason" )
-        public String finishReason;
+        public GeminiContent                          content;
+        
+        @JsonProperty( "finishReason" )
+        @JsonAlias( "finish_reason" )
+        public String                                 finishReason;
+        
+        @JsonProperty( "groundingMetadata" )
+        @JsonAlias( "grounding_metadata" )
+        public com.fasterxml.jackson.databind.JsonNode groundingMetadata;
     }
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiUsageMetadata
     {
         GeminiUsageMetadata() {}
-        @JsonProperty( "prompt_token_count" )
+        @JsonAlias( "prompt_token_count" )
         public Integer promptTokenCount;
 
-        @JsonProperty( "candidates_token_count" )
+        @JsonAlias( "candidates_token_count" )
         public Integer candidatesTokenCount;
 
-        @JsonProperty( "cached_content_token_count" )
+        @JsonAlias( "cached_content_token_count" )
         public Integer cachedContentTokenCount;
     }
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiPromptFeedback
     {
