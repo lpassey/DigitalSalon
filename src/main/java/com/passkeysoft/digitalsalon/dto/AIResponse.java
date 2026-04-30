@@ -66,12 +66,11 @@ public class AIResponse
     public final String thoughtSignature;
 
     /**
-     * OpenAI Responses API chain pointer. Null for all providers other
-     * than OpenAI, and null when the Chat Completions API was used.
+     * OpenAI Responses API chain pointer. Equivalent to Gemini responseId.
      * Must be stored in ContributionRecord and supplied to the next
      * OpenAI Responses API request in the same chain.
      */
-    public final String previousResponseId;
+    public final String responseId;
 
     // -------------------------------------------------------------------------
     // Token usage
@@ -117,7 +116,13 @@ public class AIResponse
      * Always non-null.
      */
     public final String modelId;
-
+    
+    /**
+     * Raw grounding metadata JSON string returned by the provider when
+     * search grounding was active. Null when no grounding was performed.
+     * Stored as a blob file by ContributionRecord — never persisted inline.
+     */
+    public String groundingMetadata = null;
 
     // -------------------------------------------------------------------------
     // Private constructor — use factory methods
@@ -127,7 +132,7 @@ public class AIResponse
                         String           responseText,
                         List<ToolCallResult> toolCalls,
                         String           thoughtSignature,
-                        String           previousResponseId,
+                        String           responseId,
                         int              inputTokens,
                         int              outputTokens,
                         int              cachedTokens,
@@ -136,11 +141,11 @@ public class AIResponse
     {
         this.modelId            = modelId;
         this.responseText       = responseText;
-        this.toolCalls          = toolCalls != null
+        this.toolCalls          = (toolCalls != null)
                                   ? List.copyOf( toolCalls )
                                   : List.of();
         this.thoughtSignature   = thoughtSignature;
-        this.previousResponseId = previousResponseId;
+        this.responseId         = responseId;
         this.inputTokens        = inputTokens;
         this.outputTokens       = outputTokens;
         this.cachedTokens       = cachedTokens;
@@ -186,7 +191,7 @@ public class AIResponse
      * @param toolCalls         the tool calls requested by the model
      * @param responseText      optional preamble text, or null
      * @param thoughtSignature  Gemini reasoning state, or null
-     * @param previousResponseId OpenAI chain pointer, or null
+     * @param responseId OpenAI chain pointer, or null
      * @param inputTokens       input tokens consumed
      * @param outputTokens      output tokens produced
      * @param cachedTokens      tokens served from cache
@@ -196,13 +201,13 @@ public class AIResponse
                                            List<ToolCallResult> toolCalls,
                                            String           responseText,
                                            String           thoughtSignature,
-                                           String           previousResponseId,
+                                           String           responseId,
                                            int              inputTokens,
                                            int              outputTokens,
                                            int              cachedTokens )
     {
         return new AIResponse( modelId, responseText, toolCalls,
-                thoughtSignature, previousResponseId,
+                thoughtSignature, responseId,
                 inputTokens, outputTokens, cachedTokens,
                 null, null );
     }
