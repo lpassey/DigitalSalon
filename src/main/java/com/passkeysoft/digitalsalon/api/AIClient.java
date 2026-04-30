@@ -2,7 +2,10 @@ package com.passkeysoft.digitalsalon.api;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.passkeysoft.digitalsalon.dto.AIRequest;
+import com.passkeysoft.digitalsalon.dto.ProviderFile;
+import java.util.List;
 import com.passkeysoft.digitalsalon.dto.AIResponse;
 import com.passkeysoft.digitalsalon.dto.GenerationConfig;
 
@@ -62,7 +65,7 @@ public abstract class AIClient
     // -------------------------------------------------------------------------
     // Shared Jackson ObjectMapper — available to all subclasses
     // -------------------------------------------------------------------------
-
+    
     /**
      * Shared Jackson ObjectMapper for request serialization and response
      * deserialization.
@@ -78,18 +81,19 @@ public abstract class AIClient
      * </ul>
      */
     protected static final ObjectMapper MAPPER = buildMapper();
-
+    
     private static ObjectMapper buildMapper()
     {
         return new ObjectMapper()
+                .configure( SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true)
                 .setSerializationInclusion( JsonInclude.Include.NON_NULL );
     }
-
-
+    
+    
     // -------------------------------------------------------------------------
     // Shared HttpClient — long-lived singleton per AIClient instance
     // -------------------------------------------------------------------------
-
+    
     /**
      * The HTTP client used for all requests from this AIClient instance.
      * Initialized at construction time. HTTP/2 is preferred; connection
@@ -100,12 +104,12 @@ public abstract class AIClient
      * <p>Protected to allow injection of a mock client in tests.</p>
      */
     protected final HttpClient httpClient;
-
-
+    
+    
     // -------------------------------------------------------------------------
     // Constructor
     // -------------------------------------------------------------------------
-
+    
     /**
      * Constructs an AIClient with a shared long-lived HttpClient.
      */
@@ -116,7 +120,7 @@ public abstract class AIClient
                 .connectTimeout( Duration.ofSeconds( 30 ) )
                 .build();
     }
-
+    
     /**
      * Test constructor that accepts a pre-built HttpClient, allowing
      * mock injection without reflection.
@@ -127,12 +131,12 @@ public abstract class AIClient
     {
         this.httpClient = mockClient;
     }
-
-
+    
+    
     // -------------------------------------------------------------------------
     // Abstract methods — subclass contract
     // -------------------------------------------------------------------------
-
+    
     /**
      * Returns the full provider endpoint URL for the given model.
      *
@@ -141,7 +145,7 @@ public abstract class AIClient
      * @return the full endpoint URL string
      */
     protected abstract String getEndpointUrl( String modelId, String apiKey );
-
+    
     /**
      * Translates a canonical {@link AIRequest} and {@link GenerationConfig}
      * into the provider's JSON wire-format request body.
@@ -153,10 +157,10 @@ public abstract class AIClient
      * @return the provider-specific JSON request body string
      */
     protected abstract String buildRequestBody( AIRequest        aiRequest,
-                                                GenerationConfig generationConfig,
-                                                String           modelId,
-                                                String           apiKey );
-
+            GenerationConfig generationConfig,
+            String           modelId,
+            String           apiKey );
+    
     /**
      * Parses the provider's raw JSON response body into a canonical
      * {@link AIResponse}.
@@ -166,8 +170,8 @@ public abstract class AIClient
      * @return a canonical AIResponse; never null
      */
     protected abstract AIResponse parseResponse( String rawResponseBody,
-                                                 String modelId );
-
+            String modelId );
+    
     /**
      * Uploads a file to the provider's file storage and returns the full
      * provider file URI. Called by MCP when a FileReferencePart's local path
@@ -178,12 +182,30 @@ public abstract class AIClient
      * @return the provider file URI string
      */
     public abstract String uploadFile( Path localFilePath, String apiKey );
-
-
+    
+    /**
+     * Returns all files currently stored on the provider's file storage
+     * service for the account associated with the given API key.
+     *
+     * <p>MCP uses this list to reconcile the local file ID cache against
+     * what the provider actually has — detecting expired or deleted files
+     * and purging stale entries from the properties file.</p>
+     *
+     * <p>Implementations should handle pagination transparently, returning
+     * all files across all pages in a single list.</p>
+     *
+     * @param apiKey the provider API key
+     * @return a list of {@link ProviderFile} descriptors; never null,
+     *         may be empty if no files are stored
+     * @throws RuntimeException if the request fails
+     */
+    public abstract List<ProviderFile> getFileList( String apiKey );
+    
+    
     // -------------------------------------------------------------------------
     // Concrete send() — never throws
     // -------------------------------------------------------------------------
-
+    
     /**
      * Sends an LLM request and returns a canonical {@link AIResponse}.
      *
@@ -197,21 +219,21 @@ public abstract class AIClient
      * @return a canonical AIResponse; never null
      */
     public AIResponse send( AIRequest        aiRequest,
-                            GenerationConfig generationConfig,
-                            String           modelId,
-                            String           apiKey )
+            GenerationConfig generationConfig,
+            String           modelId,
+            String           apiKey )
     {
         try
         {
             String requestBody = buildRequestBody( aiRequest, generationConfig,
                     modelId, apiKey );
-
+            
             HttpRequest httpRequest = buildHttpRequest(
                     requestBody, modelId, apiKey );
-
+            
             HttpResponse<String> httpResponse = httpClient.send(
                     httpRequest, HttpResponse.BodyHandlers.ofString() );
-
+            
             if ( httpResponse.statusCode() == 200 )
             {
                 return parseResponse( httpResponse.body(), modelId );
@@ -241,12 +263,12 @@ public abstract class AIClient
                     exception.getMessage() );
         }
     }
-
-
+    
+    
     // -------------------------------------------------------------------------
     // Protected helpers
     // -------------------------------------------------------------------------
-
+    
     /**
      * Builds the provider HTTP request from a serialized request body.
      * Subclasses override this to add provider-specific headers.
@@ -257,8 +279,8 @@ public abstract class AIClient
      * @return a fully configured {@link HttpRequest}
      */
     protected HttpRequest buildHttpRequest( String requestBody,
-                                            String modelId,
-                                            String apiKey )
+            String modelId,
+            String apiKey )
     {
         return HttpRequest.newBuilder()
                 .uri( java.net.URI.create( getEndpointUrl( modelId, apiKey ) ) )
@@ -267,7 +289,7 @@ public abstract class AIClient
                 .POST( HttpRequest.BodyPublishers.ofString( requestBody ) )
                 .build();
     }
-
+    
     /**
      * Serializes an object to a JSON string using the shared {@link #MAPPER}.
      * Wraps {@link com.fasterxml.jackson.core.JsonProcessingException} as a
@@ -289,7 +311,7 @@ public abstract class AIClient
                     + e.getMessage(), e );
         }
     }
-
+    
     /**
      * Deserializes a JSON string to an instance of the given class using
      * the shared {@link #MAPPER}. Returns null on failure rather than
