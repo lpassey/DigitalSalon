@@ -70,7 +70,7 @@ public class GeminiClientTest
     @BeforeAll
     static void setup() throws Exception
     {
-        TestSalonFixtures.initialize();
+        TestSalonFixtures.initialize( TestSalonFixtures.PROVIDER.GEMINI);
         defaultConfig = GenerationConfig.withMaxTokens( 8192 );
         client        = new GeminiClient();
     }
@@ -271,7 +271,7 @@ public class GeminiClientTest
                 AIClient.MAPPER.readValue( json,
                         GeminiClient.GeminiGenerateContentRequest.class );
 
-        assertEquals( "user", parsed.contents.get( 0 ).role,
+        assertEquals( "user", parsed.contents.getFirst().role,
                 "First content turn must be user" );
     }
 
