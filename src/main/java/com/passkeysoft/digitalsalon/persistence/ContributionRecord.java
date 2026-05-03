@@ -144,6 +144,8 @@ public class ContributionRecord extends Record<ContributionRecord>
      */
     public String toolCallId;
     
+    public String toolCallName;
+    
     /**
      * Tool invocation arguments as a JSON string. Convention:
      * {@code {"name":"ToolName","args":{...actual arguments...}}}.
@@ -155,7 +157,7 @@ public class ContributionRecord extends Record<ContributionRecord>
      * Tool invocation result as a JSON string. Non-null for tool result
      * contributions only.
      */
-    public String toolResult;
+    // public String toolResult;
     
     /** Contribution timestamp, epoch millis. Set at construction time. */
     public long timestamp;
@@ -173,7 +175,7 @@ public class ContributionRecord extends Record<ContributionRecord>
     public String modelId;
     
     /** Provider name: GEMINI, ANTHROPIC, or OPENAI. */
-    public String provider;
+//    public String provider;
     
     /** Generation temperature parameter. */
     public Double temperature;
@@ -306,6 +308,8 @@ public class ContributionRecord extends Record<ContributionRecord>
      * @param salonDirectory absolute path to the Salon directory
      * @param participantId  the human participant's ID
      * @param utteranceText  the natural language text, or null if none
+     * @param modelId        the model that should respond to this contribution;
+     *                       if null, no response will be necessary.
      * @param filePath       the path to the uploaded file, or null if none
      * @return a new ContributionRecord for a human statement
      * @throws IllegalArgumentException if both utteranceText and filePath
@@ -315,6 +319,7 @@ public class ContributionRecord extends Record<ContributionRecord>
             Path   salonDirectory,
             String participantId,
             String utteranceText,
+            String modelId,
             Path   filePath ) throws IOException
     {
         if ( utteranceText == null && filePath == null )
@@ -327,7 +332,7 @@ public class ContributionRecord extends Record<ContributionRecord>
         ContributionRecord record = new ContributionRecord( salonDirectory );
         record.participantId = participantId;
         record.setUtterance( utteranceText );
-        
+        record.modelId = modelId;
         if ( filePath != null )
         {
             record.localFilePath    = filePath.toString();
@@ -354,7 +359,7 @@ public class ContributionRecord extends Record<ContributionRecord>
      * @param participantId   the AI participant's ID
      * @param utteranceText   the LLM's response text; must not be null
      * @param modelId         the model identifier; must not be null
-     * @param provider        the provider name; must not be null
+     * @param responseId      an opaque value unique to each model
      * @param temperature     the temperature parameter used
      * @param topP            the top_p parameter used
      * @param inputTokens     number of input tokens consumed
@@ -371,7 +376,7 @@ public class ContributionRecord extends Record<ContributionRecord>
             String  participantId,
             String  utteranceText,
             String  modelId,
-            String  provider,
+            String  responseId,
             Double  temperature,
             Double  topP,
             Integer inputTokens,
@@ -379,21 +384,22 @@ public class ContributionRecord extends Record<ContributionRecord>
             Integer cachedTokens,
             String  groundingMetadata ) throws IOException
     {
+        /*
         if ( utteranceText == null )
         {
             throw new IllegalArgumentException(
                     "forAiResponse() requires a non-null utteranceText." );
         }
-        if ( modelId == null || provider == null )
+        if ( modelId == null )
         {
             throw new IllegalArgumentException(
-                    "forAiResponse() requires non-null modelId and provider." );
+                    "forAiResponse() requires non-null modelId." );
         }
-        
+        */
         ContributionRecord record = new ContributionRecord( salonDirectory );
         record.participantId = participantId;
         record.modelId       = modelId;
-        record.provider      = provider;
+        record.responseId    = responseId;
         record.temperature   = temperature;
         record.topP          = topP;
         record.inputTokens   = inputTokens;
@@ -423,46 +429,49 @@ public class ContributionRecord extends Record<ContributionRecord>
      * @param salonDirectory  absolute path to the Salon directory
      * @param participantId   the AI participant requesting the invocation
      * @param toolCallId      unique ID linking this call to its result;
-     *                        must not be null or blank
+     *                        may be null or blank
      * @param toolParameters  the tool arguments as a JSON string in the
      *                        convention {@code {"name":"...","args":{...}}};
      *                        must not be null
      * @param modelId         the model that issued the tool call
-     * @param provider        the provider name
+     * @param responseId      an opaque id unique to this provider.
      * @return a new ContributionRecord for a tool call
      * @throws IllegalArgumentException if any required parameter is null
      */
     public static ContributionRecord forToolCall(
             Path   salonDirectory,
             String participantId,
+            String toolCallName,
             String toolCallId,
             String toolParameters,
             String modelId,
-            String provider )
+            String responseId
+    )
     {
-        if ( toolCallId == null || toolCallId.isBlank() )
+        /*
+        if ( toolCallName == null || toolCallId.isBlank() )
         {
             throw new IllegalArgumentException(
-                    "forToolCall() requires a non-null, non-blank toolCallId." );
+                    "forToolCall() requires a non-null, non-blank toolCallName." );
         }
         if ( toolParameters == null )
         {
             throw new IllegalArgumentException(
                     "forToolCall() requires non-null toolParameters." );
         }
-        if ( modelId == null || provider == null )
+        if ( modelId == null )
         {
             throw new IllegalArgumentException(
-                    "forToolCall() requires non-null modelId and provider." );
+                    "forToolCall() requires non-null modelId." );
         }
-        
+         */
         ContributionRecord record = new ContributionRecord( salonDirectory );
         record.participantId  = participantId;
         record.toolCallId     = toolCallId;
+        record.toolCallName   = toolCallName;
         record.toolParameters = toolParameters;
         record.modelId        = modelId;
-        record.provider       = provider;
-        
+        record.responseId     = responseId;
         return record;
     }
     
@@ -488,11 +497,13 @@ public class ContributionRecord extends Record<ContributionRecord>
     public static ContributionRecord forToolResult(
             Path   salonDirectory,
             String participantId,
+            String toolName,
             String toolCallId,
             String toolResultJson,
             String utteranceText,
             Path   filePath ) throws IOException
     {
+        /*
         if ( toolCallId == null || toolCallId.isBlank() )
         {
             throw new IllegalArgumentException(
@@ -504,11 +515,12 @@ public class ContributionRecord extends Record<ContributionRecord>
                     "forToolResult() requires at least one of toolResultJson, "
                             + "utteranceText, or filePath to be non-null." );
         }
-        
+         */
         ContributionRecord record = new ContributionRecord( salonDirectory );
-        record.participantId = participantId;
-        record.toolCallId    = toolCallId;
-        record.toolResult    = toolResultJson;
+        record.participantId  = participantId;
+        record.toolCallName   = toolName;
+        record.toolCallId     = toolCallId;
+        record.toolParameters = toolResultJson;
         record.setUtterance( utteranceText );
         
         if ( filePath != null )
@@ -533,7 +545,6 @@ public class ContributionRecord extends Record<ContributionRecord>
      *                           TOOL_FAILURE, STALE_FILE_ID, PARSE_ERROR
      * @param failureExplanation the provider's explanation, or null
      * @param modelId            the model that was invoked
-     * @param provider           the provider that was invoked
      * @return a new ContributionRecord for a scar
      * @throws IllegalArgumentException if participantId is
      *         {@link #SYSTEM_PARTICIPANT_ID}, or if failureReason, modelId,
@@ -544,30 +555,29 @@ public class ContributionRecord extends Record<ContributionRecord>
             String participantId,
             String failureReason,
             String failureExplanation,
-            String modelId,
-            String provider )
+            String modelId )
             throws IOException
     {
+        /*
         if ( SYSTEM_PARTICIPANT_ID.equals( participantId ) )
         {
             throw new IllegalArgumentException(
                     "forScar() must not use SYSTEM_PARTICIPANT_ID. "
                             + "Scars are attributed to the AI participant that failed." );
         }
-        if ( failureReason == null || modelId == null || provider == null )
+        if ( failureReason == null || modelId == null )
         {
             throw new IllegalArgumentException(
-                    "forScar() requires non-null failureReason, modelId, "
-                            + "and provider." );
+                    "forScar() requires non-null failureReason and modelId." );
         }
+        
+         */
         
         ContributionRecord record = new ContributionRecord( salonDirectory );
         record.participantId = participantId;
         record.failureReason = failureReason;
         record.modelId       = modelId;
-        record.provider      = provider;
         record.setUtterance( failureExplanation );
-        
         return record;
     }
     
@@ -591,16 +601,22 @@ public class ContributionRecord extends Record<ContributionRecord>
         return localFilePath != null;
     }
     
-    /** Returns true if this contribution is a tool call from an LLM. */
+    /**
+     * Returns true if this contribution is a tool call from an LLM.
+     * A tool call can occur without parameters, but must come from an LLM
+     */
     public boolean isToolCall()
     {
-        return toolCallId != null && toolParameters != null;
+        return toolCallName != null && modelId != null && responseId != null;
     }
     
-    /** Returns true if this contribution is a tool result. */
+    /**
+     * Returns true if this contribution is a tool result. A tool result
+     * can come from any source except an LLM, but must have a return value
+     */
     public boolean isToolResult()
     {
-        return toolCallId != null && toolParameters == null;
+        return toolCallName != null && null == modelId && null != toolParameters;
     }
     
     /** Returns true if this contribution is a scar. */
@@ -609,10 +625,14 @@ public class ContributionRecord extends Record<ContributionRecord>
         return failureReason != null;
     }
     
-    /** Returns true if this contribution was produced by an LLM. */
+    /**
+     * Returns true if this contribution was produced by an LLM.
+     *
+     * We know this because only LLMs have a responseId
+     */
     public boolean isAiGenerated()
     {
-        return modelId != null && provider != null;
+        return modelId != null && responseId != null;
     }
     
     /**
@@ -753,13 +773,12 @@ public class ContributionRecord extends Record<ContributionRecord>
                     blob_file_name           TEXT,
                     local_file_path          TEXT,
                     original_filename        TEXT,
+                    tool_name                TEXT,
                     tool_call_id             TEXT,
                     tool_parameters          TEXT,
-                    tool_result              TEXT,
                     timestamp                INTEGER NOT NULL,
                     superseded_by_id         INTEGER NOT NULL DEFAULT -1,
                     model_id                 TEXT,
-                    provider                 TEXT,
                     temperature              REAL,
                     top_p                    REAL,
                     input_tokens             INTEGER,
@@ -782,14 +801,14 @@ public class ContributionRecord extends Record<ContributionRecord>
                 INSERT INTO contributions
                     (participant_id, utterance, blob_file_name,
                      local_file_path, original_filename,
-                     tool_call_id, tool_parameters, tool_result,
+                     tool_name, tool_call_id, tool_parameters,
                      timestamp, superseded_by_id,
-                     model_id, provider, temperature, top_p,
+                     model_id, temperature, top_p,
                      input_tokens, output_tokens, cached_tokens,
                      system_instruction, custom_instruction,
                      thought_signature, response_id,
                      failure_reason, grounding_blob_file_name)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                         ?, ?, ?, ?, ?, ?)
                 """;
     }
@@ -803,45 +822,46 @@ public class ContributionRecord extends Record<ContributionRecord>
         statement.setString( 3,  blobFileName );
         statement.setString( 4,  localFilePath );
         statement.setString( 5,  originalFilename );
-        statement.setString( 6,  toolCallId );
-        statement.setString( 7,  toolParameters );
-        statement.setString( 8,  toolResult );
+        statement.setString( 6,  toolCallName );
+        statement.setString( 7,  toolCallId );
+        statement.setString( 8,  toolParameters );
+//        statement.setString( 8,  toolResult );
         statement.setLong(   9,  timestamp );
         statement.setInt(    10, supersededById );
         statement.setString( 11, modelId );
-        statement.setString( 12, provider );
+//        statement.setString( 12, provider );
         
         if ( temperature != null )
-            statement.setDouble( 13, temperature );
+            statement.setDouble( 12, temperature );
+        else
+            statement.setNull( 12, java.sql.Types.REAL );
+        
+        if ( topP != null )
+            statement.setDouble( 13, topP );
         else
             statement.setNull( 13, java.sql.Types.REAL );
         
-        if ( topP != null )
-            statement.setDouble( 14, topP );
-        else
-            statement.setNull( 14, java.sql.Types.REAL );
-        
         if ( inputTokens != null )
-            statement.setInt( 15, inputTokens );
+            statement.setInt( 14, inputTokens );
+        else
+            statement.setNull( 14, java.sql.Types.INTEGER );
+        
+        if ( outputTokens != null )
+            statement.setInt( 15, outputTokens );
         else
             statement.setNull( 15, java.sql.Types.INTEGER );
         
-        if ( outputTokens != null )
-            statement.setInt( 16, outputTokens );
+        if ( cachedTokens != null )
+            statement.setInt( 16, cachedTokens );
         else
             statement.setNull( 16, java.sql.Types.INTEGER );
         
-        if ( cachedTokens != null )
-            statement.setInt( 17, cachedTokens );
-        else
-            statement.setNull( 17, java.sql.Types.INTEGER );
-        
-        statement.setString( 18, systemInstruction );
-        statement.setString( 19, customInstruction );
-        statement.setString( 20, thoughtSignature );
-        statement.setString( 21, responseId );
-        statement.setString( 22, failureReason );
-        statement.setString( 23, groundingBlobFileName );
+        statement.setString( 17, systemInstruction );
+        statement.setString( 18, customInstruction );
+        statement.setString( 19, thoughtSignature );
+        statement.setString( 20, responseId );
+        statement.setString( 21, failureReason );
+        statement.setString( 22, groundingBlobFileName );
     }
     
     
@@ -917,13 +937,12 @@ public class ContributionRecord extends Record<ContributionRecord>
         record.blobFileName         = resultSet.getString( "blob_file_name" );
         record.localFilePath        = resultSet.getString( "local_file_path" );
         record.originalFilename     = resultSet.getString( "original_filename" );
+        record.toolCallName         = resultSet.getString( "tool_name" );
         record.toolCallId           = resultSet.getString( "tool_call_id" );
         record.toolParameters       = resultSet.getString( "tool_parameters" );
-        record.toolResult           = resultSet.getString( "tool_result" );
         record.timestamp            = resultSet.getLong(   "timestamp" );
         record.supersededById       = resultSet.getInt(    "superseded_by_id" );
         record.modelId              = resultSet.getString( "model_id" );
-        record.provider             = resultSet.getString( "provider" );
         
         double tempVal = resultSet.getDouble( "temperature" );
         record.temperature          = resultSet.wasNull() ? null : tempVal;
