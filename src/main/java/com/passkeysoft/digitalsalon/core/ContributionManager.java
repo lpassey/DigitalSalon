@@ -1,14 +1,6 @@
 package com.passkeysoft.digitalsalon.core;
 
-import com.passkeysoft.digitalsalon.dto.AIRequest;
-import com.passkeysoft.digitalsalon.dto.AiResponsePart;
-import com.passkeysoft.digitalsalon.dto.Exchange;
-import com.passkeysoft.digitalsalon.dto.FileReferencePart;
-import com.passkeysoft.digitalsalon.dto.InstructionPart;
-import com.passkeysoft.digitalsalon.dto.Part;
-import com.passkeysoft.digitalsalon.dto.TextPart;
-import com.passkeysoft.digitalsalon.dto.ToolCallPart;
-import com.passkeysoft.digitalsalon.dto.ToolResultPart;
+import com.passkeysoft.digitalsalon.dto.*;
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 
 import java.io.IOException;
@@ -69,7 +61,8 @@ public class ContributionManager
          * Contributions. Applied to Contributions before Exchange
          * compilation; windowing never operates on compiled Exchanges.
          */
-        WINDOWED
+        WINDOWED,
+        MOST_RECENT
     }
 
     /**
@@ -157,7 +150,8 @@ public class ContributionManager
                 displayName,
                 contribution.timestamp,
                 fullContent,
-                salonId );
+                salonId,
+                contribution.modelId);
     }
 
 
@@ -330,7 +324,7 @@ public class ContributionManager
                     contribution.participantId,
                     timestamp,
                     contribution.toolCallId,
-                    extractToolName( contribution.toolParameters ),
+                    contribution.toolCallName,
                     contribution.toolParameters ) );
         }
         else if ( contribution.isToolResult() )
@@ -338,9 +332,9 @@ public class ContributionManager
             parts.add( new ToolResultPart(
                     contribution.participantId,
                     timestamp,
+                    contribution.toolCallName,
                     contribution.toolCallId,
-                    extractToolName( contribution.toolResult ),
-                    contribution.toolResult,
+                    contribution.toolParameters,
                     false ) );
         }
         else if ( contribution.isAiGenerated() )
@@ -375,9 +369,8 @@ public class ContributionManager
                         timestamp,
                         utteranceText,
                         contribution.modelId,
-                        contribution.provider,
                         contribution.thoughtSignature,
-                        contribution.previousResponseId ) );
+                        contribution.responseId ) );
             }
         }
         else
