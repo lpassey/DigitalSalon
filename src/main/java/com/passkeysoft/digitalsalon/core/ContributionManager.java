@@ -325,7 +325,8 @@ public class ContributionManager
                     timestamp,
                     contribution.toolCallId,
                     contribution.toolCallName,
-                    contribution.toolParameters ) );
+                    contribution.toolParameters,
+                    contribution.modelId ) );
         }
         else if ( contribution.isToolResult() )
         {
