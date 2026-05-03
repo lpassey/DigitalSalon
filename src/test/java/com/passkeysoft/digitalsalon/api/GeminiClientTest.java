@@ -18,13 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Integration tests for {@link GeminiClient#buildRequestBody} and the
@@ -141,7 +135,7 @@ public class GeminiClientTest
     {
         AIRequest request = TestSalonFixtures.buildFullRequest();
         assertNotNull( request );
-        assertEquals( 11, request.exchanges.size() );
+        assertEquals( 14, request.exchanges.size() );
     }
 
     @Test
@@ -159,7 +153,7 @@ public class GeminiClientTest
 
         AiResponsePart aiPart = (AiResponsePart) part;
         assertEquals( MODEL_GEMINI_FLASH, aiPart.modelId );
-        assertEquals( TestSalonFixtures.PROVIDER_GEMINI, aiPart.provider );
+//        assertEquals( TestSalonFixtures.PROVIDER_GEMINI, aiPart.provider );
         assertEquals( TestSalonFixtures.GEMINI_FLASH_THOUGHT_SIGNATURE,
                 aiPart.thoughtSignature );
         assertEquals( TestSalonFixtures.GEMINI_FLASH_RESPONSE, aiPart.text );
@@ -172,12 +166,12 @@ public class GeminiClientTest
     {
         AIRequest request = TestSalonFixtures.buildFullRequest();
 
-        Part part = request.exchanges.get( 3 ).parts.get( 0 );
+        Part part = request.exchanges.get( 4 ).parts.get( 0 );
         assertInstanceOf( AiResponsePart.class, part );
 
         AiResponsePart aiPart = (AiResponsePart) part;
         assertEquals( TestSalonFixtures.MODEL_CLAUDE, aiPart.modelId );
-        assertEquals( TestSalonFixtures.PROVIDER_ANTHROPIC, aiPart.provider );
+
         assertNull( aiPart.thoughtSignature );
     }
 
@@ -187,16 +181,16 @@ public class GeminiClientTest
             throws Exception
     {
         AIRequest request = TestSalonFixtures.buildFullRequest();
-
-        Part part = request.exchanges.get( 9 ).parts.get( 0 );
+        
+        Exchange ex = request.exchanges.get( 12 );
+        Part part =ex.parts.getFirst();
         assertInstanceOf( AiResponsePart.class, part );
 
         AiResponsePart aiPart = (AiResponsePart) part;
         assertEquals( MODEL_GEMINI_PRO, aiPart.modelId );
         assertEquals( TestSalonFixtures.GEMINI_PRO_THOUGHT_SIGNATURE,
                 aiPart.thoughtSignature );
-        assertFalse( TestSalonFixtures.GEMINI_FLASH_THOUGHT_SIGNATURE
-                        .equals( aiPart.thoughtSignature ),
+        assertNotEquals( TestSalonFixtures.GEMINI_FLASH_THOUGHT_SIGNATURE, aiPart.thoughtSignature,
                 "Gemini Pro signature must differ from Gemini Flash signature" );
     }
 
@@ -290,7 +284,7 @@ public class GeminiClientTest
                         GeminiClient.GeminiGenerateContentRequest.class );
 
         List<GeminiClient.GeminiContent> contents = parsed.contents;
-        assertEquals( "user", contents.get( contents.size() - 1 ).role,
+        assertEquals( "user", contents.getLast().role,
                 "Last content turn must be user" );
     }
 

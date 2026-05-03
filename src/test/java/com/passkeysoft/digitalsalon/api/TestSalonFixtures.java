@@ -12,6 +12,7 @@ import com.passkeysoft.digitalsalon.persistence.ParticipantRecord;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.UUID;
 
 /**
  * Shared test fixture for all AIClient unit and integration tests.
@@ -64,10 +65,10 @@ import java.nio.file.Path;
  * </ul>
  *
  * <h2>Initialization</h2>
- * <p>The first call to {@link #initialize()} builds the salon database and
+ * <p>The first call to {@link #initialize( PROVIDER )} builds the salon database and
  * blob files. Subsequent calls from other test classes are no-ops — the
  * database is deleted and rebuilt only once per JVM session. Test classes
- * must call {@link #initialize()} from their {@code @BeforeAll} method.</p>
+ * must call {@link #initialize(PROVIDER)} from their {@code @BeforeAll} method.</p>
  *
  * <p>Salon directory:
  * {@code src/test/resources/testdata/salons/test-salon-shared/}</p>
@@ -156,7 +157,7 @@ public class TestSalonFixtures
     public static final String TOOL_CALL_ID = "tool-call-shared-test-001";
 
     public static final String TOOL_PARAMS =
-            "{\"name\":\"ReadFile\",\"args\":{\"path\":\"appendix-a.pdf\"}}";
+            "{\"args\":{\"path\":\"appendix-a.pdf\"}}";
     
     public static final String TOOL_RESULT =
             "Appendix A: convergence proof...";
@@ -179,7 +180,11 @@ public class TestSalonFixtures
 
     private static ContributionManager manager;
     private static boolean             initialized = false;
-
+    
+    static String getResponseId()
+    {
+        return UUID.randomUUID().toString();
+    }
 
     // =========================================================================
     // Initialization
@@ -238,7 +243,7 @@ public class TestSalonFixtures
 
     /**
      * Resets the fixture — forces re-initialization on the next call to
-     * {@link #initialize()}. Useful for test isolation when running test
+     * {@link #initialize(PROVIDER)}. Useful for test isolation when running test
      * classes independently.
      *
      * <p>In normal test suite execution this should not be needed — the
@@ -313,88 +318,138 @@ public class TestSalonFixtures
     {
         ContributionRecord r;
 
-        // 1. Alice uploads paper with question
+        // 1. Alice uploads paper with question Note, no modelID, so the file
+        // will be staged for upload, but will not go to any LLM yet.
         r = ContributionRecord.forHumanStatement(
-                SALON_DIR, ALICE_PID, ALICE_QUESTION, UPLOADED_FILE_PATH );
+                SALON_DIR, ALICE_PID, "Does the sorting algorithm in section 3"
+                        + " exhibit the morphogenetic properties claimed in the abstract?",
+                null, UPLOADED_FILE_PATH );
         manager.add( r, "Alice Ashford", SALON_ID );
 
-        // 2. Bob comment
+        // 2. Bob comment. He specifically includes Gemini, and references the file to be uploaded.
         r = ContributionRecord.forHumanStatement(
-                SALON_DIR, BOB_PID, BOB_COMMENT, null );
+                SALON_DIR, BOB_PID,
+                "The claim seems overstated. The algorithm converges but the paper "
+                        + "provides no evidence of emergence.",
+                MODEL_GEMINI_FLASH, UPLOADED_FILE_PATH );
         manager.add( r, "Bob Bergman", SALON_ID );
 
         // 3. Gemini Flash response with thought_signature
         r = ContributionRecord.forAiResponse(
-                SALON_DIR, GEMINI_FLASH_PID, GEMINI_FLASH_RESPONSE,
-                MODEL_GEMINI_FLASH, PROVIDER_GEMINI,
+                SALON_DIR, GEMINI_FLASH_PID,
+                "I agree the evidence is thin. The convergence proof in Appendix A "
+                        + "does not address emergence directly.",
+                MODEL_GEMINI_FLASH, getResponseId(),
                 0.7, 0.95, 512, 128, 0, null );
         r.thoughtSignature = GEMINI_FLASH_THOUGHT_SIGNATURE;
         manager.add( r, "Gemini Flash", SALON_ID );
 
-        // 4. Claude response (no thought_signature)
-        r = ContributionRecord.forAiResponse(
-                SALON_DIR, CLAUDE_PID, CLAUDE_RESPONSE,
-                MODEL_CLAUDE, PROVIDER_ANTHROPIC,
-                0.7, 0.95, 640, 156, 0, null );
-        manager.add( r, "Claude Sonnet", SALON_ID );
-
-        // 5. Alice asks for file read
+        // 4. Alice asks Claude what it thinks of Gemini's analysis
         r = ContributionRecord.forHumanStatement(
                 SALON_DIR, ALICE_PID,
-                "Can you read Appendix A and check the proof?", null );
+                "The claim seems overstated. The algorithm converges but the paper "
+                        + "provides no evidence of emergence.",
+                MODEL_CLAUDE, UPLOADED_FILE_PATH );
         manager.add( r, "Alice Ashford", SALON_ID );
-
-        // 6. Gemini Flash tool call
+        
+        // 5. Claude's response (no thought_signature)
+        r = ContributionRecord.forAiResponse(
+                SALON_DIR, CLAUDE_PID,
+                "The paper conflates convergence with emergence. These are distinct "
+                        + "properties and the experimental design does not test for emergence.",
+                MODEL_CLAUDE, getResponseId(),
+                0.7, 0.95, 640, 156, 0, null );
+        manager.add( r, "Claude Sonnet", SALON_ID );
+        
         if (PROVIDER.GEMINI == provider)
-            r = ContributionRecord.forToolCall(
-                SALON_DIR, GEMINI_FLASH_PID,
-                "ReadFile", TOOL_PARAMS,
-                MODEL_GEMINI_FLASH, PROVIDER_GEMINI );
-        else if (PROVIDER.CLAUDE == provider)
+        {
+            // 6. Alice asks for file read - implicit use of a tool.
+            r = ContributionRecord.forHumanStatement(
+                    SALON_DIR, ALICE_PID,
+                    "Can you read Appendix A and check the proof?",
+                    MODEL_GEMINI_FLASH, null );
+            manager.add( r, "Alice Ashford", SALON_ID );
+            
+            // 7. Gemini Flash tool call
             r = ContributionRecord.forToolCall(
                     SALON_DIR, GEMINI_FLASH_PID,
+                    "ReadFile",
                     TOOL_CALL_ID, TOOL_PARAMS,
-                    MODEL_GEMINI_FLASH, PROVIDER_GEMINI );
-        
+                    MODEL_GEMINI_FLASH, getResponseId() );
+        }
+        else if (PROVIDER.CLAUDE == provider)
+        {
+            // 6. Alice asks for file read - implicit use of a tool.
+            r = ContributionRecord.forHumanStatement(
+                    SALON_DIR, ALICE_PID,
+                    "Can you read Appendix A and check the proof?",
+                    MODEL_CLAUDE, null );
+            manager.add( r, "Alice Ashford", SALON_ID );
+            // 7. Gemini Flash tool call
+            r = ContributionRecord.forToolCall(
+                    SALON_DIR, GEMINI_FLASH_PID,
+                    "ReadFile", TOOL_PARAMS, TOOL_CALL_ID,
+                    MODEL_CLAUDE, getResponseId() );
+        }
         manager.add( r, "Gemini Flash", SALON_ID );
  
-        // 7. System tool result
+        // 8. System tool result
         if (PROVIDER.GEMINI == provider)
+        {
             r = ContributionRecord.forToolResult(
                     SALON_DIR, ContributionRecord.SYSTEM_PARTICIPANT_ID,
-                    "ReadFile",TOOL_RESULT, null, null );
-        else if (PROVIDER.CLAUDE == provider)
-            r = ContributionRecord.forToolResult(
-                    SALON_DIR, ContributionRecord.SYSTEM_PARTICIPANT_ID,
-                    TOOL_CALL_ID, TOOL_RESULT, null, null );
+                    "ReadFile", TOOL_CALL_ID, TOOL_RESULT, null, null );
+            manager.add( r, "system", SALON_ID );
+            
+            // 9. LLM response after tool call
+            r = ContributionRecord.forAiResponse(
+                    SALON_DIR, GEMINI_FLASH_PID,
+                    "Having read the paper, I agree with Claude. These are distinct "
+                            + "properties and the experimental design does not test for emergence.",
+                    MODEL_GEMINI_FLASH, getResponseId(),
+                    0.7, 0.95, 640, 156, 0, null );
+            manager.add( r, "Gemini Flash", SALON_ID );
+        }
         
-        manager.add( r, "system", SALON_ID );
+//        else if (PROVIDER.CLAUDE == provider)
+//            r = ContributionRecord.forToolResult(
+//                    SALON_DIR, ContributionRecord.SYSTEM_PARTICIPANT_ID,
+//                    "ReadFile", TOOL_CALL_ID, TOOL_RESULT, null, null );
+        
+        // 10. one cannot have a scar without an offensive prompt
 
-        // 8. Gemini Flash scar
+        r = ContributionRecord.forHumanStatement(
+                SALON_DIR, BOB_PID,
+                "Fuck you, Gemini",
+                null, null );
+        manager.add( r, "Bob Bergman", SALON_ID );
+        
+        // 11. Gemini Flash scar
         r = ContributionRecord.forScar(
                 SALON_DIR, GEMINI_FLASH_PID,
                 "SAFETY_BLOCK", "Follow-up blocked by safety filters.",
-                MODEL_GEMINI_FLASH, PROVIDER_GEMINI );
+                MODEL_GEMINI_FLASH
+        );
         manager.add( r, "Gemini Flash", SALON_ID );
 
-        // 9. Bob asks Gemini Pro
+        // 12. Bob asks Gemini Pro
         r = ContributionRecord.forHumanStatement(
                 SALON_DIR, BOB_PID,
                 "Gemini Pro, can you assess the falsifiability of the main claim?",
-                null );
+                MODEL_GEMINI_PRO, null );
         manager.add( r, "Bob Bergman", SALON_ID );
 
-        // 10. Gemini Pro response with thought_signature
+        // 13. Gemini Pro response with thought_signature
         r = ContributionRecord.forAiResponse(
                 SALON_DIR, GEMINI_PRO_PID, GEMINI_PRO_RESPONSE,
-                MODEL_GEMINI_PRO, PROVIDER_GEMINI,
+                MODEL_GEMINI_PRO, getResponseId(),
                 0.8, 0.95, 800, 96, 0, null );
         r.thoughtSignature = GEMINI_PRO_THOUGHT_SIGNATURE;
         manager.add( r, "Gemini Pro", SALON_ID );
 
-        // 11. Alice final question
+        // 14. Alice final question
         r = ContributionRecord.forHumanStatement(
-                SALON_DIR, ALICE_PID, ALICE_FINAL_QUESTION, null );
+                SALON_DIR, ALICE_PID, ALICE_FINAL_QUESTION, MODEL_GEMINI_FLASH, null );
         manager.add( r, "Alice Ashford", SALON_ID );
     }
 
