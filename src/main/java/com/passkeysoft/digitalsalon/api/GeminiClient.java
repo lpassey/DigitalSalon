@@ -342,9 +342,9 @@ public class GeminiClient extends AIClient
                     List.of( new GeminiPart(
                             "[System: empty conversation]" ) ) ) );
         }
-        else if ( "model".equals( contents.get( 0 ).role ) )
+        else if ( "model".equals( contents.getFirst().role ) )
         {
-            contents.add( 0, new GeminiContent( "user",
+            contents.addFirst( new GeminiContent( "user",
                     List.of( new GeminiPart(
                             "[System: conversation history begins "
                             + "with model turn]" ) ) ) );
@@ -636,9 +636,9 @@ public class GeminiClient extends AIClient
             else if ( part instanceof ToolResultPart toolResult )
             {
                 GeminiFunctionResponse fr = new GeminiFunctionResponse();
-                fr.name = toolResult.toolCallId;
-//                if ( gemini3 )
-//                    fr.callId = toolResult.toolCallId;
+                fr.name = toolResult.toolName;
+                if ( gemini3 )
+                    fr.callId = toolResult.toolCallId;
 
                 // resultJson may contain a wrapper — extract "response"
                 // sub-object if present, otherwise use as-is.
@@ -689,7 +689,7 @@ public class GeminiClient extends AIClient
      * returns the value of the {@code "response"} key. Otherwise returns
      * the whole map.
      *
-     * @param json the tool result JSON string; may be null
+     * @param content the tool result content string; may not be null
      * @return the response map, or an empty map if parsing fails
      */
     @SuppressWarnings( "unchecked" )
@@ -760,7 +760,20 @@ public class GeminiClient extends AIClient
                 }
                 else
                 {
-                    last.parts.addAll( current.parts );
+                    for (GeminiPart part : current.parts)
+                    {
+                        check:
+                        if (part.fileData != null)
+                        {
+                            for (GeminiPart oldPart : last.parts)
+                            {
+                                if (part.fileData.fileUri.equals( oldPart.fileData.fileUri ))
+                                    break check;
+                            }
+                            last.parts.add( part );
+                        }
+                        else last.parts.add( part );
+                    };
                 }
             }
             else
@@ -1359,8 +1372,8 @@ public class GeminiClient extends AIClient
     static class GeminiFunctionResponse
     {
         /** Gemini 3 only — null for 2.5, omitted by Jackson. */
-//        @JsonProperty( "call_id" )
-//        public String              callId;
+        @JsonProperty( "call_id" )
+        public String              callId;
         public String              name;
         public Map<String, Object> response;
     }
