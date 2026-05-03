@@ -41,7 +41,9 @@ public class ToolCallPart extends Part
      * Must conform to the tool's declared input schema.
      */
     public final String argumentsJson;
-
+    
+    public final String modelId;
+    
     /**
      * Constructs a ToolCallPart with the given attribution, timestamp,
      * tool call ID, tool name, and arguments.
@@ -57,12 +59,14 @@ public class ToolCallPart extends Part
                          Instant timestamp,
                          String toolCallId,
                          String toolName,
-                         String argumentsJson )
+                         String argumentsJson,
+                         String  modelId )        // <-- new, nullable for safety)
     {
         super( participantId, timestamp );
         this.toolCallId     = toolCallId;
         this.toolName       = toolName;
         this.argumentsJson  = argumentsJson;
+        this.modelId = modelId;
     }
 
     @Override
