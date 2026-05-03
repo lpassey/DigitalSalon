@@ -80,6 +80,33 @@ public class ContributionManager
             + "their merits and maintain awareness of the full conversation "
             + "history.";
 
+    /**
+     * Scar text inserted as a transient Exchange when consecutive AI
+     * responses from the same model are detected in the contribution
+     * history. This condition indicates that one or more contributions
+     * were lost between these two responses — likely due to a network
+     * failure or a crash that prevented the subsequent human turn and
+     * any tool call/result pairs from being persisted.
+     *
+     * <p>The scar is transient — it is constructed in memory during
+     * {@link #buildRequest} and never written to the database. The
+     * database retains the true (corrupt) history; only the wire-format
+     * projection receives the bridge. This allows the service to limp
+     * along rather than fail on a bad context.</p>
+     *
+     * <p>Attribution is to {@link ContributionRecord#SYSTEM_PARTICIPANT_ID}
+     * so that all three provider clients project this as a user-role Part,
+     * which naturally separates the two consecutive model turns and
+     * satisfies the strict role-alternation constraint enforced by every
+     * LLM provider.</p>
+     */
+    static final String LOST_DATA_SCAR_TEXT =
+            "[SYSTEM: One or more contributions were lost at this point in "
+            + "the conversation — likely due to a network failure or service "
+            + "interruption. The preceding context may be incomplete. Please "
+            + "treat any apparent discontinuity in the conversation as a "
+            + "known data loss event and continue accordingly.]";
+
 
     // -------------------------------------------------------------------------
     // Instance state
@@ -178,6 +205,21 @@ public class ContributionManager
      *       + optional {@link TextPart}</li>
      * </ul>
      *
+     * <h2>Consecutive AI response detection</h2>
+     * <p>When two consecutive AI-generated contributions share the same
+     * {@code modelId} and both have a non-null {@code responseId}, one or
+     * more contributions were lost between them (e.g. due to a network
+     * failure that prevented the subsequent human turn from being
+     * persisted). This violates the strict role-alternation constraint
+     * enforced by every LLM provider.</p>
+     *
+     * <p>Rather than failing, {@code buildRequest()} inserts a transient
+     * scar Exchange between the two consecutive AI responses. The scar
+     * is constructed in memory and never written to the database —
+     * the true (corrupt) history is preserved, and only the wire-format
+     * projection receives the bridge. This allows the service to limp
+     * along on a degraded context rather than refusing to serve.</p>
+     *
      * <p>Returns null if the selected contributions produce no Exchanges
      * (e.g. empty Salon).</p>
      *
@@ -214,12 +256,62 @@ public class ContributionManager
 
         List<Exchange> exchanges = new ArrayList<>();
 
+        // previousAiContribution tracks the last AI-generated contribution
+        // seen in the iteration, for consecutive-response detection.
+        // It is advanced only when we encounter an AI-generated contribution
+        // (not tool calls, not scars, not human turns), so that an
+        // uninterrupted run of: AI-response → tool-call → tool-result → AI-response
+        // does not trigger a false positive. Only a pair of AI responses
+        // separated by nothing (or only contributions that are not themselves
+        // AI-generated text responses) triggers the scar insertion.
+        ContributionRecord previousAiContribution = null;
+
         for ( ContributionRecord contribution : contributions )
         {
+            // Consecutive AI response detection.
+            //
+            // Condition: two successive AI-generated contributions with the
+            // same modelId and both with a non-null responseId. Tool calls
+            // also satisfy isAiGenerated() (they have modelId + responseId),
+            // so we exclude them explicitly — a tool call between two text
+            // responses is a healthy sequence, not corruption.
+            //
+            // We do not restrict the check to matching modelIds because
+            // two different models responding back-to-back also violates
+            // role alternation for each of them individually. The scar
+            // text is generic enough to be informative regardless of which
+            // model pair is involved.
+            if (   previousAiContribution != null
+                && contribution.isAiGenerated()
+                && !contribution.isToolCall()
+                && !previousAiContribution.isToolCall() )
+            {
+                // Two consecutive AI text responses — insert a transient
+                // lost-data scar Exchange to separate them. The scar
+                // Exchange is attributed to the system participant so that
+                // all provider clients project it as a user-role Part,
+                // satisfying the alternation constraint universally.
+                exchanges.add( buildTransientLostDataScar() );
+            }
+
             Exchange exchange = compileContribution( contribution );
             if ( exchange != null )
             {
                 exchanges.add( exchange );
+            }
+
+            // Advance the previous-AI-contribution cursor only for
+            // AI-generated contributions. Human turns, tool results,
+            // and persisted scars reset the window — if any of those
+            // appear between two AI responses the sequence is healthy
+            // and previousAiContribution should not carry across them.
+            if ( contribution.isAiGenerated() )
+            {
+                previousAiContribution = contribution;
+            }
+            else
+            {
+                previousAiContribution = null;
             }
         }
 
@@ -272,6 +364,38 @@ public class ContributionManager
 
 
     // -------------------------------------------------------------------------
+    // Private — transient scar construction
+    // -------------------------------------------------------------------------
+
+    /**
+     * Builds a transient in-memory Exchange representing a lost-data scar.
+     *
+     * <p>This Exchange is never persisted. It is inserted into the compiled
+     * Exchange list only during {@link #buildRequest} when consecutive
+     * AI-generated text responses from the same model are detected,
+     * indicating that one or more contributions were lost between them.</p>
+     *
+     * <p>The Exchange contains a single {@link TextPart} attributed to
+     * {@link ContributionRecord#SYSTEM_PARTICIPANT_ID} with timestamp
+     * {@code Instant.now()}. Attribution to the system participant ensures
+     * that all three provider clients (Gemini, Claude, OpenAI) project
+     * this Part into a user-role turn, which separates the two consecutive
+     * model turns and satisfies the universal role-alternation constraint.</p>
+     *
+     * @return a transient Exchange containing the lost-data scar TextPart
+     */
+    private Exchange buildTransientLostDataScar()
+    {
+        List<Part> parts = new ArrayList<>();
+        parts.add( new TextPart(
+                ContributionRecord.SYSTEM_PARTICIPANT_ID,
+                Instant.now(),
+                LOST_DATA_SCAR_TEXT ) );
+        return new Exchange( parts );
+    }
+
+
+    // -------------------------------------------------------------------------
     // Private — contribution compilation
     // -------------------------------------------------------------------------
 
@@ -298,6 +422,13 @@ public class ContributionManager
      *       the file before the comment), then optional
      *       {@link TextPart}.</li>
      * </ul>
+     *
+     * <p>Note on ordering: {@code isScar()} is tested first because a scar
+     * has {@code failureReason} non-null but may also have {@code modelId}
+     * non-null (scars are attributed to the participant that failed).
+     * {@code isToolCall()} is tested before {@code isAiGenerated()} because
+     * tool calls satisfy {@code isAiGenerated()} — both have modelId and
+     * responseId — and must be handled as tool calls, not as text responses.</p>
      *
      * @param contribution the contribution to compile
      * @return an Exchange, or null if no Parts were produced
