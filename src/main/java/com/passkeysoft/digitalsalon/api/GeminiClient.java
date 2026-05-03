@@ -80,6 +80,7 @@ import java.time.Duration;
  */
 public class GeminiClient extends AIClient
 {
+    private enum ROLE { user, model }
     // -------------------------------------------------------------------------
     // Constants
     // -------------------------------------------------------------------------
@@ -325,10 +326,10 @@ public class GeminiClient extends AIClient
         List<GeminiContent> rawContents = new ArrayList<>();
         for ( Exchange exchange : aiRequest.exchanges )
         {
-            String           role  = projectRole( exchange, modelId );
-            List<GeminiPart> parts = buildGeminiParts( exchange, gemini3 );
+            ROLE           role  = projectRole( exchange, modelId );
+            List<GeminiPart> parts = buildGeminiParts( exchange, role, gemini3 );
             if ( !parts.isEmpty() )
-                rawContents.add( new GeminiContent( role, parts ) );
+                rawContents.add( new GeminiContent( role.name(), parts ) );
         }
 
         // Step 2: Collapse consecutive same-role turns, preserving tool pairs,
@@ -571,18 +572,19 @@ public class GeminiClient extends AIClient
      * ToolCallPart → model.
      * Everything else → user.
      */
-    private String projectRole( Exchange exchange, String targetModelId )
+    private ROLE projectRole( Exchange exchange, String targetModelId )
     {
         for ( Part part : exchange.parts )
         {
             if ( part instanceof AiResponsePart aiPart
                     && targetModelId.equals( aiPart.modelId ) )
-                return "model";
+                return ROLE.model;
 
-            if ( part instanceof ToolCallPart )
-                return "model";
+            if (   part instanceof ToolCallPart tcp
+                && targetModelId.equals( tcp.modelId ) )
+                return ROLE.model;
         }
-        return "user";
+        return ROLE.user;
     }
 
 
@@ -602,7 +604,7 @@ public class GeminiClient extends AIClient
      * @param gemini3  true if the target model is Gemini 3.x
      * @return list of GeminiParts, possibly empty
      */
-    private List<GeminiPart> buildGeminiParts( Exchange exchange,
+    private List<GeminiPart> buildGeminiParts( Exchange exchange, ROLE role,
                                                boolean  gemini3 )
     {
         List<GeminiPart> geminiParts = new ArrayList<>();
@@ -620,32 +622,55 @@ public class GeminiClient extends AIClient
             }
             else if ( part instanceof ToolCallPart toolCall )
             {
-                GeminiFunctionCall fc = new GeminiFunctionCall();
-                fc.name = toolCall.toolName;
-//                if ( gemini3 )
-//                    fc.id = toolCall.toolCallId;
-
-                // argumentsJson may be {"name":"ReadFile","args":{...}}
-                // or just {"path":"..."}. Extract "args" sub-object if present.
-                fc.args = extractArgs( toolCall.argumentsJson );
-
-                GeminiPart gp = new GeminiPart();
-                gp.functionCall = fc;
-                geminiParts.add( gp );
+                if (role == ROLE.user)
+                {
+                    String attributed = toolCall.formatAttributionPrefix()
+                            + " [TOOL CALL: " + toolCall.toolName
+                            + "| ARGS: " + toolCall.argumentsJson
+                            + "]";
+                    geminiParts.add( new GeminiPart( attributed ) );
+                }
+                else
+                {
+                    GeminiFunctionCall fc = new GeminiFunctionCall();
+                    fc.name = toolCall.toolName;
+                    if (gemini3)
+                        fc.id = toolCall.toolCallId;
+                    
+                    // argumentsJson may be {"name":"ReadFile","args":{...}}
+                    // or just {"path":"..."}. Extract "args" sub-object if present.
+                    fc.args = extractArgs( toolCall.argumentsJson );
+                    
+                    GeminiPart gp = new GeminiPart();
+                    gp.functionCall = fc;
+                    geminiParts.add( gp );
+                }
             }
             else if ( part instanceof ToolResultPart toolResult )
             {
-                GeminiFunctionResponse fr = new GeminiFunctionResponse();
-                fr.name = toolResult.toolName;
-                if ( gemini3 )
-                    fr.callId = toolResult.toolCallId;
-
-                // resultJson may contain a wrapper — extract "response"
-                // sub-object if present, otherwise use as-is.
-                fr.response = extractResponse( toolResult.resultJson );
-                GeminiPart gp = new GeminiPart();
-                gp.functionResponse = fr;
-                geminiParts.add( gp );
+                if (role == ROLE.user)
+                {
+                    String attributed = toolResult.formatAttributionPrefix()
+                            + " [TOOL RESULTS: " + toolResult.toolName
+                            + "| RESULTS: " + toolResult.resultJson
+                            + "]";
+                    geminiParts.add( new GeminiPart( attributed ) );
+                }
+                else
+                {
+                    
+                    GeminiFunctionResponse fr = new GeminiFunctionResponse();
+                    fr.name = toolResult.toolName;
+                    if (gemini3)
+                        fr.callId = toolResult.toolCallId;
+                    
+                    // resultJson may contain a wrapper — extract "response"
+                    // sub-object if present, otherwise use as-is.
+                    fr.response = extractResponse( toolResult.resultJson );
+                    GeminiPart gp = new GeminiPart();
+                    gp.functionResponse = fr;
+                    geminiParts.add( gp );
+                }
             }
             else if ( part instanceof TextPart textPart )
             {
@@ -741,22 +766,27 @@ public class GeminiClient extends AIClient
 
             GeminiContent last = result.getLast();
 
-            if ( last.role.equals( current.role ) )
+            if ( last.role.equals( current.role )
+                && "user".equals( current.role ))
             {
-                if ( isFunctionCallTurn( last )
-                        || isFunctionResponseTurn( last )
-                        || isFunctionCallTurn( current )
-                        || isFunctionResponseTurn( current ) )
+                if ( isFunctionCallTurn( current ))
                 {
-                    if (   isFunctionResponseTurn( last )
-                        && "user".equals( current.role ) )
-                    {
-                        result.add( new GeminiContent( "model",
-                                new ArrayList<>( List.of( new GeminiPart(
-                                        "[System: tool call completed]" ) ) ) ) );
-                    }
-                    result.add( new GeminiContent( current.role,
-                            new ArrayList<>( current.parts ) ) );
+                    GeminiPart part = last.parts.getFirst();
+//                    TextPart tp = new TextPart( "demini", 234, "text" ) ;
+//                if (   isFunctionCallTurn( last )
+//                    || isFunctionResponseTurn( last )
+//                    || isFunctionCallTurn( current )
+//                    || isFunctionResponseTurn( current ) )
+//                {
+//                    if (   isFunctionResponseTurn( last )
+//                        && "user".equals( current.role ) )
+//                    {
+//                        result.add( new GeminiContent( "model",
+//                                new ArrayList<>( List.of( new GeminiPart(
+//                                        "[System: tool call completed]" ) ) ) ) );
+//                    }
+//                    result.add( new GeminiContent( current.role,
+//                            new ArrayList<>( current.parts ) ) );
                 }
                 else
                 {
@@ -1362,7 +1392,7 @@ public class GeminiClient extends AIClient
     static class GeminiFunctionCall
     {
         /** Gemini 3 only — null for 2.5, omitted by Jackson. */
-//        public String              id;
+        public String              id;
         public String              name;
         public Map<String, Object> args;
     }
