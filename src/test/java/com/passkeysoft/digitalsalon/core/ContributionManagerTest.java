@@ -39,6 +39,29 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * <p>Test Salon directory:
  * {@code src/test/resources/testdata/salons/test-salon-002/}</p>
+ *
+ * <h2>New tests in this revision</h2>
+ * <p>Tests 20–25 cover the two new behaviors added to
+ * {@link ContributionManager#buildRequest}:</p>
+ * <ul>
+ *   <li><strong>Consecutive AI response detection (tests 20–22):</strong>
+ *       When two consecutive AI-generated contributions share the same
+ *       {@code modelId}, a transient lost-data scar Exchange is inserted
+ *       between them. The scar text contains the
+ *       {@link ContributionManager#LOST_DATA_SCAR_TEXT} sentinel. The
+ *       Exchange count increases by one per detected pair. The scar is
+ *       never persisted to the database.</li>
+ *   <li><strong>Non-consecutive AI responses (test 23):</strong>
+ *       Two AI responses from the same model separated by a human
+ *       contribution must NOT trigger scar insertion.</li>
+ *   <li><strong>Tool call / AI response interleave (test 24):</strong>
+ *       An AI response followed by its own tool call (which satisfies
+ *       {@code isAiGenerated()}) followed by another AI response must
+ *       not trigger a false-positive scar.</li>
+ *   <li><strong>Scar is transient (test 25):</strong>
+ *       The database must not contain any new rows after
+ *       {@code buildRequest()} detects consecutive AI responses.</li>
+ * </ul>
  */
 @TestMethodOrder( MethodOrderer.OrderAnnotation.class )
 public class ContributionManagerTest
@@ -90,8 +113,6 @@ public class ContributionManagerTest
 
     static final String MODEL_ID_CLAUDE    = "claude-sonnet-4-6";
     static final String MODEL_ID_GEMINI    = "gemini-1.5-pro";
-//    static final String PROVIDER_ANTHROPIC = "ANTHROPIC";
-//    static final String PROVIDER_GEMINI    = "GEMINI";
 
     // -------------------------------------------------------------------------
     // Simulated uploaded file
@@ -182,8 +203,6 @@ public class ContributionManagerTest
 
         assertEquals( SALON_DIR, cm.getSalonDirectory() );
 
-        // This triggers lazy initialization — no explicit ensureTableExists()
-        // needed anywhere
         List<ContributionRecord> result =
                 cm.findByToolCallId( "nonexistent-tool-call-id" );
         assertNotNull( result );
@@ -528,6 +547,10 @@ public class ContributionManagerTest
                 ( ToolCallPart ) toolCallExchange.parts.getFirst();
         assertEquals( TOOL_CALL_ID, toolCallPart.toolCallId );
         assertEquals( "ReadFile", toolCallPart.toolName );
+
+        // Verify modelId is correctly propagated from the contribution record.
+        assertEquals( MODEL_ID_CLAUDE, toolCallPart.modelId,
+                "ToolCallPart.modelId must be populated from the contribution" );
     }
 
     /**
@@ -624,5 +647,335 @@ public class ContributionManagerTest
         assertTrue( json.contains( GEMINI_PID ) );
         assertTrue( json.contains( "SAFETY_BLOCK" ) );
         assertTrue( json.contains( TOOL_CALL_ID ) );
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Tests 20–25: Consecutive AI response detection and transient scar
+    //
+    // These tests operate on a fresh in-memory manager over a separate,
+    // independently constructed contribution sequence so they do not
+    // interfere with the shared database state built by tests 3–8.
+    //
+    // The separate salon directory used here is test-salon-003, which is
+    // already declared in the test resources. We build a minimal in-memory
+    // set of contributions directly via ContributionRecord factory methods
+    // without going through the full Salon setup ceremony.
+    // -------------------------------------------------------------------------
+
+    /** Salon directory used only for the consecutive-response tests. */
+    static final Path CONSECUTIVE_SALON_DIR =
+            TEST_DATA_DIR.resolve( "salons" ).resolve( "test-salon-003" );
+
+    static final String CONSECUTIVE_SALON_ID = "test-salon-003";
+
+    static final String AI_PID_A = ParticipantRecord.sanitize( "Gemini Flash A" );
+    static final String AI_PID_B = ParticipantRecord.sanitize( "Gemini Flash B" );
+    static final String HUMAN_PID = ParticipantRecord.sanitize( "Human Reviewer" );
+
+    static final String MODEL_FLASH = "gemini-2.5-flash";
+    static final String MODEL_PRO   = "gemini-3.1-pro-preview";
+
+    static final String RESPONSE_A = "First model response.";
+    static final String RESPONSE_B = "Second model response — this should trigger scar insertion.";
+    static final String RESPONSE_C = "Third model response after human turn — no scar.";
+
+    /**
+     * Returns a fresh manager bound to {@link #CONSECUTIVE_SALON_DIR},
+     * wiping the database first to guarantee test isolation.
+     */
+    private ContributionManager freshConsecutiveManager() throws IOException
+    {
+        Files.createDirectories( CONSECUTIVE_SALON_DIR );
+        Files.deleteIfExists( CONSECUTIVE_SALON_DIR.resolve( "contribution.db" ) );
+        Files.list( CONSECUTIVE_SALON_DIR )
+                .filter( p -> p.toString().endsWith( ".blob" ) )
+                .forEach( p ->
+                {
+                    try { Files.deleteIfExists( p ); }
+                    catch ( IOException e ) { /* best effort */ }
+                } );
+        return new ContributionManager( CONSECUTIVE_SALON_DIR );
+    }
+
+    /**
+     * Helper that persists an AI response contribution and returns the manager's
+     * add() acknowledgement. The contribution is a minimal text response.
+     */
+    private static void addAiResponse( ContributionManager cm,
+                                       String              participantId,
+                                       String              text,
+                                       String              modelId )
+            throws Exception
+    {
+        ContributionRecord r = ContributionRecord.forAiResponse(
+                cm.getSalonDirectory(),
+                participantId,
+                text,
+                modelId,
+                getResponseId(),
+                0.7, 0.95, 100, 50, 0,
+                null );
+        cm.add( r, participantId, CONSECUTIVE_SALON_ID );
+    }
+
+    /**
+     * Helper that persists a human statement contribution.
+     */
+    private static void addHumanStatement( ContributionManager cm,
+                                           String              participantId,
+                                           String              text )
+            throws Exception
+    {
+        ContributionRecord r = ContributionRecord.forHumanStatement(
+                cm.getSalonDirectory(),
+                participantId,
+                text,
+                null,
+                null );
+        cm.add( r, participantId, CONSECUTIVE_SALON_ID );
+    }
+
+    /**
+     * Verifies that two consecutive AI responses from the same model cause
+     * a transient scar Exchange to be inserted between them.
+     *
+     * <p>Sequence: AI(Flash) → AI(Flash) — two consecutive, same model.
+     * Expected: 3 Exchanges (AI, transient scar, AI).</p>
+     */
+    @Test
+    @Order( 20 )
+    void buildRequest_consecutiveAiResponses_sameModel_insertsScarExchange()
+            throws Exception
+    {
+        ContributionManager cm = freshConsecutiveManager();
+
+        addAiResponse( cm, AI_PID_A, RESPONSE_A, MODEL_FLASH );
+        addAiResponse( cm, AI_PID_A, RESPONSE_B, MODEL_FLASH );
+
+        AIRequest request = cm.buildRequest(
+                HUMAN_PID,
+                ContributionManager.ContextWindowPolicy.FULL_HISTORY,
+                0 );
+
+        assertNotNull( request );
+        assertEquals( 3, request.exchanges.size(),
+                "Two consecutive AI responses must produce 3 Exchanges: "
+                + "AI, transient scar, AI" );
+
+        // The middle Exchange must be the transient scar.
+        Exchange scarExchange = request.exchanges.get( 1 );
+        assertEquals( 1, scarExchange.parts.size() );
+        assertInstanceOf( TextPart.class, scarExchange.parts.getFirst() );
+
+        TextPart scarPart = (TextPart) scarExchange.parts.getFirst();
+        assertEquals( ContributionRecord.SYSTEM_PARTICIPANT_ID,
+                scarPart.participantId,
+                "Transient scar must be attributed to SYSTEM_PARTICIPANT_ID" );
+        assertTrue( scarPart.text.contains( "contributions were lost" ),
+                "Transient scar text must contain the lost-data sentinel" );
+    }
+
+    /**
+     * Verifies that the scar text matches the canonical
+     * {@link ContributionManager#LOST_DATA_SCAR_TEXT} constant exactly.
+     */
+    @Test
+    @Order( 21 )
+    void buildRequest_consecutiveAiResponses_scarTextMatchesCanonicalConstant()
+            throws Exception
+    {
+        ContributionManager cm = freshConsecutiveManager();
+
+        addAiResponse( cm, AI_PID_A, RESPONSE_A, MODEL_FLASH );
+        addAiResponse( cm, AI_PID_A, RESPONSE_B, MODEL_FLASH );
+
+        AIRequest request = cm.buildRequest(
+                HUMAN_PID,
+                ContributionManager.ContextWindowPolicy.FULL_HISTORY,
+                0 );
+
+        assertNotNull( request );
+        TextPart scarPart = (TextPart) request.exchanges.get( 1 ).parts.getFirst();
+        assertEquals( ContributionManager.LOST_DATA_SCAR_TEXT, scarPart.text,
+                "Transient scar text must match LOST_DATA_SCAR_TEXT exactly" );
+    }
+
+    /**
+     * Verifies that two consecutive AI responses from DIFFERENT models also
+     * trigger a transient scar. The alternation constraint is universal —
+     * any two consecutive AI-generated text responses violate it regardless
+     * of which models are involved.
+     *
+     * <p>Sequence: AI(Flash) → AI(Pro). Expected: 3 Exchanges.</p>
+     */
+    @Test
+    @Order( 22 )
+    void buildRequest_consecutiveAiResponses_differentModels_insertsScarExchange()
+            throws Exception
+    {
+        ContributionManager cm = freshConsecutiveManager();
+
+        addAiResponse( cm, AI_PID_A, RESPONSE_A, MODEL_FLASH );
+        addAiResponse( cm, AI_PID_B, RESPONSE_B, MODEL_PRO );
+
+        AIRequest request = cm.buildRequest(
+                HUMAN_PID,
+                ContributionManager.ContextWindowPolicy.FULL_HISTORY,
+                0 );
+
+        assertNotNull( request );
+        assertEquals( 3, request.exchanges.size(),
+                "Two consecutive AI responses from different models must also "
+                + "produce a transient scar Exchange" );
+    }
+
+    /**
+     * Verifies that two AI responses separated by a human contribution do NOT
+     * trigger a transient scar.
+     *
+     * <p>Sequence: AI(Flash) → Human → AI(Flash). Expected: 3 Exchanges,
+     * none of which is a transient scar.</p>
+     */
+    @Test
+    @Order( 23 )
+    void buildRequest_aiResponseSeparatedByHumanTurn_noScarInserted()
+            throws Exception
+    {
+        ContributionManager cm = freshConsecutiveManager();
+
+        addAiResponse( cm, AI_PID_A, RESPONSE_A, MODEL_FLASH );
+        addHumanStatement( cm, HUMAN_PID, "What do you think of that analysis?" );
+        addAiResponse( cm, AI_PID_A, RESPONSE_C, MODEL_FLASH );
+
+        AIRequest request = cm.buildRequest(
+                HUMAN_PID,
+                ContributionManager.ContextWindowPolicy.FULL_HISTORY,
+                0 );
+
+        assertNotNull( request );
+        assertEquals( 3, request.exchanges.size(),
+                "AI → Human → AI must produce exactly 3 Exchanges, no scar" );
+
+        // Verify none of the Exchanges is a transient scar.
+        for ( Exchange exchange : request.exchanges )
+        {
+            for ( Part part : exchange.parts )
+            {
+                if ( part instanceof TextPart tp )
+                {
+                    assertFalse(
+                            ContributionManager.LOST_DATA_SCAR_TEXT.equals( tp.text ),
+                            "No transient scar must appear when AI responses "
+                            + "are separated by a human turn" );
+                }
+            }
+        }
+    }
+
+    /**
+     * Verifies that a tool call (which satisfies isAiGenerated()) between
+     * two AI text responses does NOT trigger a false-positive scar.
+     *
+     * <p>Sequence: AI(Flash) → ToolCall(Flash) → ToolResult → AI(Flash).
+     * Expected: 4 Exchanges, no transient scar. The tool call resets the
+     * consecutive-AI cursor so the final AI response is not considered
+     * consecutive with the first one.</p>
+     */
+    @Test
+    @Order( 24 )
+    void buildRequest_aiToolCallAiSequence_noScarInserted()
+            throws Exception
+    {
+        ContributionManager cm = freshConsecutiveManager();
+        String toolCallId = "tool-call-consecutive-test-001";
+
+        addAiResponse( cm, AI_PID_A, RESPONSE_A, MODEL_FLASH );
+
+        // Tool call from the same AI participant
+        ContributionRecord toolCall = ContributionRecord.forToolCall(
+                cm.getSalonDirectory(),
+                AI_PID_A,
+                "ReadFile",
+                toolCallId,
+                "{\"args\":{\"path\":\"appendix-a.pdf\"}}",
+                MODEL_FLASH,
+                getResponseId() );
+        cm.add( toolCall, AI_PID_A, CONSECUTIVE_SALON_ID );
+
+        // Matching tool result from system
+        ContributionRecord toolResult = ContributionRecord.forToolResult(
+                cm.getSalonDirectory(),
+                ContributionRecord.SYSTEM_PARTICIPANT_ID,
+                "ReadFile",
+                toolCallId,
+                "{\"content\":\"Appendix A contents...\"}",
+                null,
+                null );
+        cm.add( toolResult, ContributionRecord.SYSTEM_PARTICIPANT_ID,
+                CONSECUTIVE_SALON_ID );
+
+        addAiResponse( cm, AI_PID_A, RESPONSE_C, MODEL_FLASH );
+
+        AIRequest request = cm.buildRequest(
+                HUMAN_PID,
+                ContributionManager.ContextWindowPolicy.FULL_HISTORY,
+                0 );
+
+        assertNotNull( request );
+        assertEquals( 4, request.exchanges.size(),
+                "AI → ToolCall → ToolResult → AI must produce 4 Exchanges "
+                + "with no transient scar: tool call resets the cursor" );
+
+        // Confirm no scar text appears.
+        boolean scarFound = request.exchanges.stream()
+                .flatMap( e -> e.parts.stream() )
+                .filter( p -> p instanceof TextPart )
+                .map( p -> (TextPart) p )
+                .anyMatch( tp -> ContributionManager.LOST_DATA_SCAR_TEXT
+                        .equals( tp.text ) );
+        assertFalse( scarFound,
+                "No transient scar must appear in AI → Tool → AI sequence" );
+    }
+
+    /**
+     * Verifies that the transient scar Exchange is NOT persisted to the
+     * database. The database must contain the same number of rows after
+     * buildRequest() as before.
+     *
+     * <p>This is the key invariant: the scar exists only in the
+     * compiled Exchange list, never in the persistent history.</p>
+     */
+    @Test
+    @Order( 25 )
+    void buildRequest_consecutiveAiResponses_scarIsTransient_notPersisted()
+            throws Exception
+    {
+        ContributionManager cm = freshConsecutiveManager();
+
+        addAiResponse( cm, AI_PID_A, RESPONSE_A, MODEL_FLASH );
+        addAiResponse( cm, AI_PID_A, RESPONSE_B, MODEL_FLASH );
+
+        // Count rows before buildRequest().
+        List<ContributionRecord> before =
+                ContributionRecord.findAllCurrent( cm.getSalonDirectory() );
+        int countBefore = before.size();
+
+        AIRequest request = cm.buildRequest(
+                HUMAN_PID,
+                ContributionManager.ContextWindowPolicy.FULL_HISTORY,
+                0 );
+
+        // Count rows after buildRequest().
+        List<ContributionRecord> after =
+                ContributionRecord.findAllCurrent( cm.getSalonDirectory() );
+        int countAfter = after.size();
+
+        assertNotNull( request );
+        assertEquals( 3, request.exchanges.size(),
+                "Transient scar must be present in compiled Exchanges" );
+        assertEquals( countBefore, countAfter,
+                "buildRequest() must not persist the transient scar — "
+                + "database row count must not change" );
     }
 }
