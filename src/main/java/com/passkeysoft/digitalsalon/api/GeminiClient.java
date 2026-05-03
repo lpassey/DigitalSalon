@@ -10,7 +10,6 @@ import com.passkeysoft.digitalsalon.dto.AiResponsePart;
 import com.passkeysoft.digitalsalon.dto.Exchange;
 import com.passkeysoft.digitalsalon.dto.FileReferencePart;
 import com.passkeysoft.digitalsalon.dto.GenerationConfig;
-import com.passkeysoft.digitalsalon.dto.InstructionPart;
 import com.passkeysoft.digitalsalon.dto.Part;
 import com.passkeysoft.digitalsalon.dto.TextPart;
 import com.passkeysoft.digitalsalon.dto.ToolCallPart;
@@ -19,7 +18,6 @@ import com.passkeysoft.digitalsalon.dto.ToolDefinition;
 
 import java.util.*;
 
-import com.passkeysoft.digitalsalon.api.MimeTypeDetector;
 import com.passkeysoft.digitalsalon.dto.ToolResultPart;
 
 import java.net.http.HttpClient;
@@ -436,7 +434,7 @@ public class GeminiClient extends AIClient
                         "Response contained no candidates: " + rawResponseBody );
             }
 
-            GeminiCandidate candidate = response.candidates.get( 0 );
+            GeminiCandidate candidate = response.candidates.getFirst();
 
             if ( candidate.finishReason != null )
             {
@@ -471,9 +469,8 @@ public class GeminiClient extends AIClient
                 {
                     if (!textBuilder.isEmpty())
                         textBuilder.append( "\n" );
+                    textBuilder.append( part.text );
                 }
-                textBuilder.append( part.text );
-
                 if ( part.thought_signature != null )
                     thoughtSignature = part.thought_signature;
 
@@ -717,7 +714,6 @@ public class GeminiClient extends AIClient
      * @param content the tool result content string; may not be null
      * @return the response map, or an empty map if parsing fails
      */
-    @SuppressWarnings( "unchecked" )
     private Map<String, Object> extractResponse( String content )
     {
         if ( content == null || content.isBlank() )
@@ -765,48 +761,36 @@ public class GeminiClient extends AIClient
             }
 
             GeminiContent last = result.getLast();
-
-            if ( last.role.equals( current.role )
-                && "user".equals( current.role ))
+            if ( last.role.equals( current.role ))
             {
-                if ( isFunctionCallTurn( current ))
+                if ("user".equals( current.role ))
                 {
-                    GeminiPart part = last.parts.getFirst();
-//                    TextPart tp = new TextPart( "demini", 234, "text" ) ;
-//                if (   isFunctionCallTurn( last )
-//                    || isFunctionResponseTurn( last )
-//                    || isFunctionCallTurn( current )
-//                    || isFunctionResponseTurn( current ) )
-//                {
-//                    if (   isFunctionResponseTurn( last )
-//                        && "user".equals( current.role ) )
-//                    {
-//                        result.add( new GeminiContent( "model",
-//                                new ArrayList<>( List.of( new GeminiPart(
-//                                        "[System: tool call completed]" ) ) ) ) );
-//                    }
-//                    result.add( new GeminiContent( current.role,
-//                            new ArrayList<>( current.parts ) ) );
-                }
-                else
-                {
+                    // User parts can usually be safely added to a single turn
                     for (GeminiPart part : current.parts)
                     {
-                        check:
-                        if (part.fileData != null)
+                        repeat:
+                        if (part.fileData != null
+                                && part.fileData.fileUri != null
+                                && !part.fileData.fileUri.isBlank()
+                        )
                         {
+                            // however, if it's a filedata part, check for duplicates
                             for (GeminiPart oldPart : last.parts)
                             {
                                 if (part.fileData.fileUri.equals( oldPart.fileData.fileUri ))
-                                    break check;
+                                    break repeat;
                             }
                             last.parts.add( part );
                         }
-                        else last.parts.add( part );
-                    };
+                        else
+                            // Not filedata, just add it.
+                            last.parts.add( part );
+                    }
                 }
+                // As a consequence of the second if statement, if two model
+                // messages occur consecutively the second will be omitted.
             }
-            else
+            else    // different roles, start a new turn
             {
                 result.add( new GeminiContent( current.role,
                         new ArrayList<>( current.parts ) ) );
@@ -816,6 +800,8 @@ public class GeminiClient extends AIClient
         return result;
     }
 
+    /*
+    // TODO: obsolete methods preserved here for short-term history
     private boolean isFunctionCallTurn( GeminiContent content )
     {
         if ( content.parts == null || content.parts.isEmpty() ) return false;
@@ -827,6 +813,7 @@ public class GeminiClient extends AIClient
         if ( content.parts == null || content.parts.isEmpty() ) return false;
         return content.parts.stream().allMatch( p -> p.functionResponse != null );
     }
+    */
 
 
     // -------------------------------------------------------------------------
@@ -881,7 +868,7 @@ public class GeminiClient extends AIClient
             // Fallback: no text Part — prepend standalone signature Part
             GeminiPart sigPart = new GeminiPart();
             sigPart.thought_signature = thoughtSignature;
-            content.parts.add( 0, sigPart );
+            content.parts.addFirst( sigPart );
             return;
         }
     }
@@ -1095,36 +1082,6 @@ public class GeminiClient extends AIClient
 
         return gc;
     }
-
-
-    // -------------------------------------------------------------------------
-    // Private — MIME type derivation
-    // -------------------------------------------------------------------------
-
-    /**
-     * Derives a MIME type from a filename by extension.
-     */
-    public static String deriveMimeType( String filename )
-    {
-        if ( filename == null ) return "application/octet-stream";
-        String lower = filename.toLowerCase();
-        if ( lower.endsWith( ".pdf" ) )              return "application/pdf";
-        if ( lower.endsWith( ".txt" ) )              return "text/plain";
-        if ( lower.endsWith( ".md" ) )               return "text/markdown";
-        if ( lower.endsWith( ".png" ) )              return "image/png";
-        if ( lower.endsWith( ".jpg" )
-          || lower.endsWith( ".jpeg" ) )             return "image/jpeg";
-        if ( lower.endsWith( ".gif" ) )              return "image/gif";
-        if ( lower.endsWith( ".webp" ) )             return "image/webp";
-        if ( lower.endsWith( ".json" ) )             return "application/json";
-        if ( lower.endsWith( ".csv" ) )              return "text/csv";
-        if ( lower.endsWith( ".html" ) )             return "text/html";
-        if ( lower.endsWith( ".mp4" ) )              return "video/mp4";
-        if ( lower.endsWith( ".mp3" ) )              return "audio/mpeg";
-        if ( lower.endsWith( ".wav" ) )              return "audio/wav";
-        return "application/octet-stream";
-    }
-
 
     // -------------------------------------------------------------------------
     // AIClient.getFileList() implementation
