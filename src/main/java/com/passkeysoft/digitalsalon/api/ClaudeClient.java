@@ -4,18 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
-import com.passkeysoft.digitalsalon.dto.AIRequest;
-import com.passkeysoft.digitalsalon.dto.AIResponse;
-import com.passkeysoft.digitalsalon.dto.AiResponsePart;
-import com.passkeysoft.digitalsalon.dto.Exchange;
-import com.passkeysoft.digitalsalon.dto.FileReferencePart;
-import com.passkeysoft.digitalsalon.dto.GenerationConfig;
-import com.passkeysoft.digitalsalon.dto.InstructionPart;
-import com.passkeysoft.digitalsalon.dto.Part;
-import com.passkeysoft.digitalsalon.dto.TextPart;
-import com.passkeysoft.digitalsalon.dto.ToolCallPart;
-import com.passkeysoft.digitalsalon.dto.ToolDefinition;
-import com.passkeysoft.digitalsalon.dto.ToolResultPart;
+import com.passkeysoft.digitalsalon.dto.*;
 
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -23,7 +12,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -64,9 +53,8 @@ import java.util.Map;
  *       {@code name}, and {@code input} map</li>
  *   <li>{@code tool_result} — tool result from the client; carries
  *       {@code tool_use_id} and {@code content}</li>
- *   <li>{@code image} — base64 or URL image (not yet used)</li>
- *   <li>{@code document} — file reference; carries {@code source} with
- *       {@code type: "base64"}, {@code media_type}, and {@code data}</li>
+ *   <li>{@code document} — file reference; source type is either
+ *       {@code "base64"} (inline bytes) or {@code "file"} (Files API ID)</li>
  * </ul>
  *
  * <h2>Thinking (extended reasoning)</h2>
@@ -88,23 +76,43 @@ import java.util.Map;
  * {@code type: "tool_result"} content blocks in a user message, with
  * {@code tool_use_id} matching the tool call's {@code id}.</p>
  *
- * <p>Note: Unlike Gemini, Anthropic DOES use tool call IDs — the {@code id}
+ * <p>Unlike Gemini, Anthropic DOES use tool call IDs — the {@code id}
  * field on tool_use blocks is stable and must be round-tripped in
  * tool_result blocks. {@link AIResponse.ToolCallResult#toolCallId} is
  * populated from this field.</p>
  *
- * <h2>File references</h2>
- * <p>Anthropic accepts files as base64-encoded {@code document} content
- * blocks. The {@link #uploadFile} implementation reads the file bytes and
- * encodes them directly — Anthropic has no separate file storage API.
- * The "file URI" returned by uploadFile() is a synthetic key used only
- * in the provider file ID cache; the actual bytes are re-encoded on each
- * request.</p>
+ * <h2>File references — dual-mode handling</h2>
+ * <p>Anthropic supports two ways to reference files in document blocks:</p>
+ * <ul>
+ *   <li><strong>Base64 inline</strong>: file bytes are read from the local
+ *       filesystem and embedded directly in the request as a
+ *       {@code {"type":"base64","media_type":"...","data":"..."}} source.
+ *       This is the path taken when {@code fileKey} is a local filesystem
+ *       path (i.e., when MCP has not yet uploaded the file via the Files API,
+ *       or when the Files API is not in use).</li>
+ *   <li><strong>Files API reference</strong>: when {@code fileKey} is an
+ *       Anthropic file ID (begins with {@code "file_"}), the document source
+ *       is {@code {"type":"file","file_id":"..."}}. This avoids re-uploading
+ *       large files on every request and requires the
+ *       {@code anthropic-beta: files-api-2025-04-14} header.</li>
+ * </ul>
+ * <p>The MCP determines which path to take by managing the provider file ID
+ * cache in {@code anthropic_files.properties}. If a file ID is cached, MCP
+ * hydrates {@code FileReferencePart.fileKey} with the Anthropic file ID
+ * before calling {@link #buildRequestBody}. If no cache entry exists, MCP
+ * calls {@link #uploadFile} to obtain an ID, caches it, then hydrates.</p>
+ *
+ * <h2>Files API empirical status</h2>
+ * <p>The Anthropic Files API was launched in beta on 2025-04-14. It is
+ * accessed via {@code https://api.anthropic.com/v1/files} with the header
+ * {@code anthropic-beta: files-api-2025-04-14}. Files persist until
+ * explicitly deleted (no expiry, unlike Gemini's 48-hour limit). Empirical
+ * validation against the real API is pending per §4.14.</p>
  */
 public class ClaudeClient extends AIClient
 {
     // =========================================================================
-    // Wire-format inner classes — declared before fields per §4.18
+    // Wire-format inner classes — declared before fields per §4.19
     // =========================================================================
 
     // -------------------------------------------------------------------------
@@ -146,8 +154,8 @@ public class ClaudeClient extends AIClient
     {
         ClaudeMessage() {}
 
-        public String             role;
-        public List<ClaudeBlock>  content;
+        public String            role;
+        public List<ClaudeBlock> content;
 
         ClaudeMessage( String role, List<ClaudeBlock> content )
         {
@@ -167,7 +175,7 @@ public class ClaudeClient extends AIClient
     {
         ClaudeBlock() {}
 
-        /** Block type: text, thinking, tool_use, tool_result, image, document. */
+        /** Block type: text, thinking, tool_use, tool_result, document. */
         public String              type;
 
         /** For type=text: the text content. */
@@ -204,12 +212,13 @@ public class ClaudeClient extends AIClient
          */
         public Object              content;
 
-        /** For type=document: the document source. */
+        /**
+         * For type=document: the document source. May be a base64 source
+         * or a Files API file reference — see {@link ClaudeDocumentSource}.
+         */
         public ClaudeDocumentSource source;
 
-        // -------------------------------------------------------------------------
         // Static factory helpers for clean block construction
-        // -------------------------------------------------------------------------
 
         static ClaudeBlock text( String text )
         {
@@ -248,31 +257,84 @@ public class ClaudeClient extends AIClient
             return block;
         }
 
-        static ClaudeBlock document( String mediaType, String base64Data )
+        /** Creates a document block with inline base64-encoded bytes. */
+        static ClaudeBlock documentBase64( String mediaType, String base64Data )
         {
-            ClaudeBlock block  = new ClaudeBlock();
-            block.type         = "document";
-            block.source       = new ClaudeDocumentSource( mediaType, base64Data );
+            ClaudeBlock block = new ClaudeBlock();
+            block.type        = "document";
+            block.source      = ClaudeDocumentSource.base64( mediaType, base64Data );
+            return block;
+        }
+
+        /**
+         * Creates a document block referencing a file previously uploaded
+         * via the Anthropic Files API.
+         *
+         * @param fileId the Anthropic file ID, e.g. {@code "file_011CNha..."}
+         */
+        static ClaudeBlock documentFileId( String fileId )
+        {
+            ClaudeBlock block = new ClaudeBlock();
+            block.type        = "document";
+            block.source      = ClaudeDocumentSource.fileReference( fileId );
             return block;
         }
     }
 
+    /**
+     * The source of a document content block. Supports two variants:
+     * <ul>
+     *   <li>{@code type: "base64"} — inline base64-encoded file bytes.
+     *       Used when the file has not been uploaded to the Files API,
+     *       or when the Files API is not in use.</li>
+     *   <li>{@code type: "file"} — reference to a file previously uploaded
+     *       via the Anthropic Files API. Only the {@code file_id} field is
+     *       populated. Requires the {@code anthropic-beta: files-api-2025-04-14}
+     *       header on the messages request.</li>
+     * </ul>
+     *
+     * <p>Jackson will serialize only non-null fields, so base64 documents
+     * will include {@code media_type} and {@code data} but not
+     * {@code file_id}, and file-reference documents will include only
+     * {@code file_id}.</p>
+     */
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class ClaudeDocumentSource
     {
         ClaudeDocumentSource() {}
 
-        public String type     = "base64";
+        /** Source type: {@code "base64"} or {@code "file"}. */
+        public String type;
 
+        /** For type=base64: the MIME type of the file. */
         @JsonProperty( "media_type" )
         public String mediaType;
 
+        /** For type=base64: the base64-encoded file bytes. */
         public String data;
 
-        ClaudeDocumentSource( String mediaType, String data )
+        /**
+         * For type=file: the Anthropic file ID returned by the Files API,
+         * e.g. {@code "file_011CNha8iCJcU1wXNR6q4V8w"}.
+         */
+        @JsonProperty( "file_id" )
+        public String fileId;
+
+        static ClaudeDocumentSource base64( String mediaType, String data )
         {
-            this.mediaType = mediaType;
-            this.data      = data;
+            ClaudeDocumentSource source = new ClaudeDocumentSource();
+            source.type      = "base64";
+            source.mediaType = mediaType;
+            source.data      = data;
+            return source;
+        }
+
+        static ClaudeDocumentSource fileReference( String fileId )
+        {
+            ClaudeDocumentSource source = new ClaudeDocumentSource();
+            source.type   = "file";
+            source.fileId = fileId;
+            return source;
         }
     }
 
@@ -293,7 +355,7 @@ public class ClaudeClient extends AIClient
     {
         ClaudeToolChoice() {}
 
-        /** Values: auto, any, tool (for specific tool). */
+        /** Values: auto, any, tool (for specific tool), none. */
         public String type;
 
         /** Required when type=tool. */
@@ -312,7 +374,7 @@ public class ClaudeClient extends AIClient
         ClaudeThinking() {}
 
         /** Always "enabled". */
-        public String  type           = "enabled";
+        public String  type = "enabled";
 
         @JsonProperty( "budget_tokens" )
         public Integer budgetTokens;
@@ -321,6 +383,73 @@ public class ClaudeClient extends AIClient
         {
             this.budgetTokens = budgetTokens;
         }
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Files API wire-format classes
+    // -------------------------------------------------------------------------
+
+    /**
+     * Response body from a successful file upload or file list entry.
+     * Both the upload response and each entry in the list response share
+     * this structure.
+     */
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    static class ClaudeFileObject
+    {
+        ClaudeFileObject() {}
+
+        /** Unique file ID, e.g. {@code "file_011CNha8iCJcU1wXNR6q4V8w"}. */
+        public String id;
+
+        /** Always {@code "file"}. */
+        public String type;
+
+        /** The original filename provided at upload time. */
+        public String filename;
+
+        /** MIME type of the file. */
+        @JsonProperty( "mime_type" )
+        public String mimeType;
+
+        /** File size in bytes. */
+        @JsonProperty( "size_bytes" )
+        public Long   sizeBytes;
+
+        /** ISO-8601 creation timestamp. */
+        @JsonProperty( "created_at" )
+        public String createdAt;
+
+        /**
+         * Whether this file can be downloaded. Only files created by the
+         * code execution tool or skills are downloadable — uploaded files
+         * are not.
+         */
+        public Boolean downloadable;
+    }
+
+    /**
+     * Response body from the Files API list endpoint ({@code GET /v1/files}).
+     */
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    static class ClaudeFileListResponse
+    {
+        ClaudeFileListResponse() {}
+
+        public List<ClaudeFileObject> data;
+
+        /** Pagination: true if there are more files after this page. */
+        @JsonProperty( "has_more" )
+        public Boolean hasMore;
+
+        /** Pagination: ID of the first file in this page. */
+        @JsonProperty( "first_id" )
+        public String firstId;
+
+        /** Pagination: ID of the last file in this page. */
+        @JsonProperty( "last_id" )
+        public String lastId;
     }
 
 
@@ -334,16 +463,16 @@ public class ClaudeClient extends AIClient
     {
         ClaudeResponse() {}
 
-        public String             id;
-        public String             type;
-        public String             role;
-        public List<ClaudeBlock>  content;
-        public String             model;
+        public String            id;
+        public String            type;
+        public String            role;
+        public List<ClaudeBlock> content;
+        public String            model;
 
         @JsonProperty( "stop_reason" )
-        public String             stopReason;
+        public String            stopReason;
 
-        public ClaudeUsage        usage;
+        public ClaudeUsage       usage;
     }
 
     @JsonIgnoreProperties( ignoreUnknown = true )
@@ -371,8 +500,8 @@ public class ClaudeClient extends AIClient
     {
         ClaudeErrorResponse() {}
 
-        public String             type;
-        public ClaudeError        error;
+        public String      type;
+        public ClaudeError error;
     }
 
     @JsonIgnoreProperties( ignoreUnknown = true )
@@ -389,16 +518,38 @@ public class ClaudeClient extends AIClient
     // Constants
     // =========================================================================
 
-    private static final String ANTHROPIC_ENDPOINT =
+    private static final String ANTHROPIC_MESSAGES_ENDPOINT =
             "https://api.anthropic.com/v1/messages";
 
+    private static final String ANTHROPIC_FILES_ENDPOINT =
+            "https://api.anthropic.com/v1/files";
+
     /**
-     * Anthropic API version header value. This is the stable version string
-     * required on all requests. Update when Anthropic deprecates this version.
+     * Anthropic API version header value. Required on all requests.
+     * Update when Anthropic deprecates this version.
      */
     private static final String ANTHROPIC_VERSION = "2023-06-01";
 
-    private static final int DEFAULT_MAX_TOKENS = 8192;
+    /**
+     * Beta feature header required for Files API access.
+     * This header must be present on both file upload/list requests
+     * AND on messages requests that reference a file by ID.
+     */
+    private static final String ANTHROPIC_BETA_FILES = "files-api-2025-04-14";
+
+    /**
+     * Prefix that all Anthropic Files API file IDs begin with.
+     * Used to distinguish a hydrated file ID from a local filesystem path
+     * in {@link #buildBlocks}.
+     */
+    private static final String ANTHROPIC_FILE_ID_PREFIX = "file_";
+
+    /**
+     * Boundary string for multipart/form-data file upload requests.
+     */
+    private static final String MULTIPART_BOUNDARY = "DigitalSalonBoundary42";
+
+    private static final int DEFAULT_MAX_TOKENS     = 8192;
 
     /**
      * Default thinking budget in tokens when reasoning effort is requested
@@ -439,7 +590,7 @@ public class ClaudeClient extends AIClient
     @Override
     protected String getEndpointUrl( String modelId, String apiKey )
     {
-        return ANTHROPIC_ENDPOINT;
+        return ANTHROPIC_MESSAGES_ENDPOINT;
     }
 
     /**
@@ -464,8 +615,8 @@ public class ClaudeClient extends AIClient
         List<ClaudeMessage> rawMessages = new ArrayList<>();
         for ( Exchange exchange : aiRequest.exchanges )
         {
-            String             role   = projectRole( exchange, modelId );
-            List<ClaudeBlock>  blocks = buildBlocks( exchange, modelId, thinking );
+            String            role   = projectRole( exchange, modelId );
+            List<ClaudeBlock> blocks = buildBlocks( exchange, modelId, thinking );
             if ( !blocks.isEmpty() )
                 rawMessages.add( new ClaudeMessage( role, blocks ) );
         }
@@ -535,15 +686,11 @@ public class ClaudeClient extends AIClient
 
         // Tools — currently active tools only (no history re-declaration needed).
         if ( aiRequest.tools != null && !aiRequest.tools.isEmpty() )
-        {
             request.tools = buildClaudeTools( aiRequest.tools );
-        }
 
         // Tool choice policy.
         if ( generationConfig != null && generationConfig.toolChoice != null )
-        {
             request.toolChoice = buildToolChoice( generationConfig );
-        }
 
         return toJson( request );
     }
@@ -564,9 +711,9 @@ public class ClaudeClient extends AIClient
             // Check for error response first
             ClaudeErrorResponse errorResponse =
                     fromJson( rawResponseBody, ClaudeErrorResponse.class );
-            if ( errorResponse != null
-                    && "error".equals( errorResponse.type )
-                    && errorResponse.error != null )
+            if (   errorResponse != null
+                && "error".equals( errorResponse.type )
+                && errorResponse.error != null )
             {
                 return AIResponse.forFailure( modelId,
                         mapErrorType( errorResponse.error.type ),
@@ -576,7 +723,7 @@ public class ClaudeClient extends AIClient
             ClaudeResponse response =
                     fromJson( rawResponseBody, ClaudeResponse.class );
 
-            if ( response == null )
+            if ( null == response )
             {
                 return AIResponse.forFailure( modelId, "PARSE_ERROR",
                         "Failed to parse response body" );
@@ -594,25 +741,13 @@ public class ClaudeClient extends AIClient
                         "Response contained no content blocks" );
             }
 
-            // Map stop_reason to failure if appropriate
-            if ( response.stopReason != null )
-            {
-                switch ( response.stopReason )
-                {
-                    case "max_tokens":
-                        // Not a failure — just truncated. Fall through to parse.
-                        break;
-                    // Other stop reasons are normal — end_turn, tool_use, stop_sequence
-                }
-            }
-
             StringBuilder                   textBuilder      = new StringBuilder();
             List<AIResponse.ToolCallResult> toolCalls        = new ArrayList<>();
             String                          thoughtSignature = null;
 
             for ( ClaudeBlock block : response.content )
             {
-                if ( block.type == null ) continue;
+                if ( null == block.type ) continue;
 
                 switch ( block.type )
                 {
@@ -652,25 +787,22 @@ public class ClaudeClient extends AIClient
             {
                 inputTokens  = nvl( response.usage.inputTokens );
                 outputTokens = nvl( response.usage.outputTokens );
-                // cachedTokens = tokens served from cache
+                // cachedTokens = tokens served from the prompt cache
                 cachedTokens = nvl( response.usage.cacheReadInputTokens );
             }
 
             String responseText = textBuilder.length() > 0
                     ? textBuilder.toString() : null;
 
-            // response.id is the Anthropic message ID — stored as responseId
-            String responseId = response.id;
-
             if ( !toolCalls.isEmpty() )
             {
                 return AIResponse.forToolCalls( modelId, toolCalls, responseText,
-                        thoughtSignature, responseId,
+                        thoughtSignature, response.id,
                         inputTokens, outputTokens, cachedTokens );
             }
 
             return AIResponse.forText( modelId, responseText,
-                    thoughtSignature, responseId,
+                    thoughtSignature, response.id,
                     inputTokens, outputTokens, cachedTokens );
         }
         catch ( Exception exception )
@@ -682,7 +814,11 @@ public class ClaudeClient extends AIClient
 
     /**
      * Builds the HTTP request with Anthropic-specific headers.
-     * Anthropic requires {@code x-api-key} and {@code anthropic-version}.
+     *
+     * <p>The {@code anthropic-beta: files-api-2025-04-14} header is included
+     * on all messages requests so that file ID references in document blocks
+     * are accepted. Including it unconditionally is safe — Anthropic ignores
+     * beta headers for features not being used in the request.</p>
      */
     @Override
     protected HttpRequest buildHttpRequest( String requestBody,
@@ -690,51 +826,259 @@ public class ClaudeClient extends AIClient
                                             String apiKey )
     {
         return HttpRequest.newBuilder()
-                .uri( java.net.URI.create( ANTHROPIC_ENDPOINT ) )
+                .uri( java.net.URI.create( ANTHROPIC_MESSAGES_ENDPOINT ) )
                 .header( "Content-Type",      "application/json" )
                 .header( "x-api-key",         apiKey )
                 .header( "anthropic-version", ANTHROPIC_VERSION )
+                .header( "anthropic-beta",    ANTHROPIC_BETA_FILES )
                 .timeout( Duration.ofSeconds( 600 ) )
                 .POST( HttpRequest.BodyPublishers.ofString( requestBody ) )
                 .build();
     }
 
     /**
-     * Anthropic has no separate file storage API. Files are embedded as
-     * base64-encoded document blocks directly in the request. This method
-     * returns a synthetic key for the provider file ID cache — the actual
-     * file bytes are re-read and re-encoded on each request via the cache
-     * lookup path in MCP.
+     * Uploads a file to the Anthropic Files API and returns the file ID.
      *
-     * <p>Phase 1: returns a deterministic synthetic key derived from the
-     * filename. The key is used as the cache key in
-     * {@code anthropic_files.properties} with the local file path as value,
-     * allowing MCP to detect when a file reference needs hydration.</p>
+     * <p>Uses a {@code multipart/form-data} POST to
+     * {@code https://api.anthropic.com/v1/files}. The
+     * {@code anthropic-beta: files-api-2025-04-14} header is required.
+     * The response JSON contains an {@code id} field — e.g.,
+     * {@code "file_011CNha8iCJcU1wXNR6q4V8w"} — which is returned as the
+     * provider file reference for storage in the MCP's file ID cache.</p>
      *
-     * @param localFilePath the absolute path of the file
-     * @param apiKey        unused — Anthropic has no file storage API
-     * @return a synthetic file key string
+     * <p>Unlike Gemini, Anthropic files do not expire automatically. They
+     * persist until explicitly deleted via {@code DELETE /v1/files/{id}}.
+     * The MCP therefore does not need to check expiry when looking up
+     * cached Anthropic file IDs.</p>
+     *
+     * <p>Per §4.14, this implementation follows the documented API. It will
+     * be corrected empirically against real API responses when an API key
+     * is available.</p>
+     *
+     * @param localFilePath the absolute path of the file to upload
+     * @param apiKey        the Anthropic API key
+     * @return the Anthropic file ID string,
+     *         e.g. {@code "file_011CNha8iCJcU1wXNR6q4V8w"}
+     * @throws RuntimeException if the upload fails
      */
     @Override
     public String uploadFile( Path localFilePath, String apiKey )
     {
-        // Anthropic embeds files as base64 in the request body.
-        // Return a synthetic key so MCP can track which files are "uploaded".
-        return "anthropic://local/" + localFilePath.getFileName().toString();
+        String displayName = localFilePath.getFileName().toString();
+        String mimeType    = MimeTypeDetector.getMimeType( localFilePath.toFile() );
+
+        byte[] fileBytes;
+        try
+        {
+            fileBytes = java.nio.file.Files.readAllBytes( localFilePath );
+        }
+        catch ( java.io.IOException e )
+        {
+            throw new RuntimeException(
+                    "uploadFile: failed to read " + localFilePath
+                    + ": " + e.getMessage(), e );
+        }
+
+        // Build multipart/form-data body. The Files API expects a single
+        // "file" part containing the file bytes.
+        String crlf = "\r\n";
+
+        StringBuilder headerBuilder = new StringBuilder();
+        headerBuilder.append( "--" ).append( MULTIPART_BOUNDARY ).append( crlf );
+        headerBuilder.append( "Content-Disposition: form-data; name=\"file\"; " )
+                     .append( "filename=\"" ).append( displayName ).append( "\"" )
+                     .append( crlf );
+        headerBuilder.append( "Content-Type: " ).append( mimeType )
+                     .append( crlf ).append( crlf );
+
+        String footer = crlf + "--" + MULTIPART_BOUNDARY + "--" + crlf;
+
+        byte[] headerBytes = headerBuilder.toString()
+                .getBytes( java.nio.charset.StandardCharsets.UTF_8 );
+        byte[] footerBytes = footer
+                .getBytes( java.nio.charset.StandardCharsets.UTF_8 );
+
+        byte[] body = new byte[
+                headerBytes.length + fileBytes.length + footerBytes.length ];
+        System.arraycopy( headerBytes, 0, body, 0,
+                          headerBytes.length );
+        System.arraycopy( fileBytes,   0, body, headerBytes.length,
+                          fileBytes.length );
+        System.arraycopy( footerBytes, 0, body, headerBytes.length + fileBytes.length,
+                          footerBytes.length );
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri( java.net.URI.create( ANTHROPIC_FILES_ENDPOINT ) )
+                .header( "Content-Type",
+                         "multipart/form-data; boundary=" + MULTIPART_BOUNDARY )
+                .header( "x-api-key",         apiKey )
+                .header( "anthropic-version", ANTHROPIC_VERSION )
+                .header( "anthropic-beta",    ANTHROPIC_BETA_FILES )
+                .timeout( Duration.ofSeconds( 300 ) )
+                .POST( HttpRequest.BodyPublishers.ofByteArray( body ) )
+                .build();
+
+        HttpResponse<String> response;
+        try
+        {
+            response = httpClient.send( request,
+                    HttpResponse.BodyHandlers.ofString() );
+        }
+        catch ( Exception e )
+        {
+            throw new RuntimeException(
+                    "uploadFile: HTTP request failed for " + displayName
+                    + ": " + e.getMessage(), e );
+        }
+
+        String responseBody = response.body();
+        if ( response.statusCode() != 200 )
+        {
+            throw new RuntimeException(
+                    "uploadFile: Files API returned HTTP "
+                    + response.statusCode() + " for " + displayName
+                    + ": " + responseBody );
+        }
+
+        try
+        {
+            ClaudeFileObject fileObject =
+                    fromJson( responseBody, ClaudeFileObject.class );
+
+            if ( null == fileObject || null == fileObject.id )
+            {
+                throw new RuntimeException(
+                        "uploadFile: response missing id field for "
+                        + displayName + ": " + responseBody );
+            }
+
+            return fileObject.id;
+        }
+        catch ( Exception e )
+        {
+            throw new RuntimeException(
+                    "uploadFile: failed to parse upload response for "
+                    + displayName + ": " + e.getMessage(), e );
+        }
     }
 
     /**
-     * Anthropic has no file storage API — there is no file list to retrieve.
-     * Returns an empty list.
+     * Returns all files currently stored on the Anthropic Files API for
+     * the workspace associated with the given API key.
      *
-     * @param apiKey unused
-     * @return an empty list
+     * <p>The Files API returns paginated results. This method follows the
+     * {@code has_more} / {@code last_id} pagination cursor transparently
+     * until all pages are exhausted.</p>
+     *
+     * <p>Response JSON shape per page:
+     * <pre>
+     * {
+     *   "data": [
+     *     { "id": "file_011CNha...", "type": "file",
+     *       "filename": "paper.pdf", "mime_type": "application/pdf",
+     *       "size_bytes": 1024000, "created_at": "2025-01-01T00:00:00Z",
+     *       "downloadable": false },
+     *     ...
+     *   ],
+     *   "has_more": false,
+     *   "first_id": "file_011CNha...",
+     *   "last_id": "file_011ZZZa..."
+     * }
+     * </pre>
+     * </p>
+     *
+     * <p>Unlike Gemini files, Anthropic files have no expiration time.
+     * The {@code expirationTime} field of each returned {@link ProviderFile}
+     * is therefore always null.</p>
+     *
+     * @param apiKey the Anthropic API key
+     * @return list of all {@link ProviderFile} descriptors; never null
+     * @throws RuntimeException if the request fails
      */
     @Override
-    public List<com.passkeysoft.digitalsalon.dto.ProviderFile> getFileList(
-            String apiKey )
+    public List<ProviderFile> getFileList( String apiKey )
     {
-        return List.of();
+        List<ProviderFile> allFiles = new ArrayList<>();
+        String             afterId  = null;
+
+        do
+        {
+            String url = ANTHROPIC_FILES_ENDPOINT
+                    + ( null != afterId ? "?after_id=" + afterId : "" );
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri( java.net.URI.create( url ) )
+                    .header( "x-api-key",         apiKey )
+                    .header( "anthropic-version", ANTHROPIC_VERSION )
+                    .header( "anthropic-beta",    ANTHROPIC_BETA_FILES )
+                    .timeout( Duration.ofSeconds( 30 ) )
+                    .GET()
+                    .build();
+
+            HttpResponse<String> response;
+            try
+            {
+                response = httpClient.send( request,
+                        HttpResponse.BodyHandlers.ofString() );
+            }
+            catch ( Exception e )
+            {
+                throw new RuntimeException(
+                        "getFileList: request failed: " + e.getMessage(), e );
+            }
+
+            String body = response.body();
+            if ( response.statusCode() != 200 )
+            {
+                throw new RuntimeException(
+                        "getFileList: Files API returned HTTP "
+                        + response.statusCode() + ": " + body );
+            }
+
+            try
+            {
+                ClaudeFileListResponse page =
+                        fromJson( body, ClaudeFileListResponse.class );
+
+                if ( page != null && page.data != null )
+                {
+                    for ( ClaudeFileObject file : page.data )
+                    {
+                        if ( null != file.id && null != file.filename )
+                        {
+                            // Anthropic file IDs are the canonical reference —
+                            // there is no separate URI. Expiry is not applicable.
+                            allFiles.add( new ProviderFile(
+                                    file.id,        // uri
+                                    file.filename,  // displayName
+                                    file.id,        // name (same as uri)
+                                    file.mimeType,  // mimeType
+                                    null            // expirationTime — files persist until deleted
+                            ) );
+                        }
+                    }
+
+                    // Advance pagination cursor if more pages exist.
+                    afterId = ( Boolean.TRUE.equals( page.hasMore )
+                                && null != page.lastId )
+                            ? page.lastId
+                            : null;
+                }
+                else
+                {
+                    afterId = null;
+                }
+            }
+            catch ( Exception e )
+            {
+                throw new RuntimeException(
+                        "getFileList: failed to parse response: "
+                        + e.getMessage(), e );
+            }
+
+        } while ( null != afterId );
+
+        return Collections.unmodifiableList( allFiles );
     }
 
 
@@ -752,7 +1096,7 @@ public class ClaudeClient extends AIClient
      */
     private boolean supportsThinking( String modelId )
     {
-        if ( modelId == null ) return false;
+        if ( null == modelId ) return false;
         // claude-3-5-sonnet, claude-3-7-sonnet, claude-sonnet-4-x, claude-opus-4-x
         return modelId.contains( "sonnet-4" )
                 || modelId.contains( "opus-4" )
@@ -792,7 +1136,14 @@ public class ClaudeClient extends AIClient
     /**
      * Translates the Parts of an Exchange into Anthropic content blocks.
      *
-     * <p>Key behaviors:</p>
+     * <h2>FileReferencePart handling — dual mode</h2>
+     * <p>If {@code fileKey} begins with {@link #ANTHROPIC_FILE_ID_PREFIX}
+     * ({@code "file_"}), the file was previously uploaded via the Files API
+     * and is referenced by ID in a {@code {"type":"file","file_id":"..."}}
+     * source. Otherwise, the file is read from the local filesystem and
+     * embedded as base64 in a {@code {"type":"base64",...}} source.</p>
+     *
+     * <p>Other key behaviors:</p>
      * <ul>
      *   <li>{@link AiResponsePart}: if it carries a {@code thoughtSignature},
      *       a {@code thinking} block is prepended before the text block so
@@ -801,9 +1152,6 @@ public class ClaudeClient extends AIClient
      *       {@code toolCallId} is the Anthropic tool use ID.</li>
      *   <li>{@link ToolResultPart}: becomes a {@code tool_result} block.
      *       The {@code toolCallId} references the tool_use block's ID.</li>
-     *   <li>{@link FileReferencePart}: becomes a {@code document} block with
-     *       base64-encoded file bytes. {@code fileKey} is expected to contain
-     *       the local file path — re-read and encoded here.</li>
      *   <li>{@link TextPart}: becomes a {@code text} block with attribution
      *       prefix.</li>
      * </ul>
@@ -823,21 +1171,30 @@ public class ClaudeClient extends AIClient
         {
             if ( part instanceof FileReferencePart fileRef )
             {
-                // fileKey is the local file path for Anthropic —
-                // read the bytes and encode as base64 document block.
-                try
+                if (   fileRef.fileKey != null
+                    && fileRef.fileKey.startsWith( ANTHROPIC_FILE_ID_PREFIX ) )
                 {
-                    byte[] bytes = java.nio.file.Files.readAllBytes(
-                            Path.of( fileRef.fileKey ) );
-                    String base64 = java.util.Base64.getEncoder()
-                            .encodeToString( bytes );
-                    blocks.add( ClaudeBlock.document( fileRef.mimeType, base64 ) );
+                    // File was uploaded via the Files API — reference by ID.
+                    blocks.add( ClaudeBlock.documentFileId( fileRef.fileKey ) );
                 }
-                catch ( java.io.IOException e )
+                else
                 {
-                    // File not readable — emit a text note rather than failing
-                    blocks.add( ClaudeBlock.text(
-                            "[File not available: " + fileRef.fileKey + "]" ) );
+                    // fileKey is a local filesystem path — read and encode.
+                    try
+                    {
+                        byte[] bytes = java.nio.file.Files.readAllBytes(
+                                Path.of( fileRef.fileKey ) );
+                        String base64 = java.util.Base64.getEncoder()
+                                .encodeToString( bytes );
+                        blocks.add( ClaudeBlock.documentBase64(
+                                fileRef.mimeType, base64 ) );
+                    }
+                    catch ( java.io.IOException e )
+                    {
+                        // File not readable — emit a text note rather than failing
+                        blocks.add( ClaudeBlock.text(
+                                "[File not available: " + fileRef.fileKey + "]" ) );
+                    }
                 }
             }
             else if ( part instanceof ToolCallPart toolCall )
@@ -904,7 +1261,7 @@ public class ClaudeClient extends AIClient
                 continue;
             }
 
-            ClaudeMessage last = result.get( result.size() - 1 );
+            ClaudeMessage last = result.getLast();
             if ( last.role.equals( current.role ) )
             {
                 last.content.addAll( current.content );
@@ -928,12 +1285,8 @@ public class ClaudeClient extends AIClient
      * Builds the Anthropic tools array from the provided tool definitions.
      * Unlike Gemini, only currently active tools are declared — no history
      * re-declaration required.
-     *
-     * @param toolDefinitions the tools available for this invocation
-     * @return list of ClaudeTool; empty if no tools
      */
-    private List<ClaudeTool> buildClaudeTools(
-            List<ToolDefinition> toolDefinitions )
+    private List<ClaudeTool> buildClaudeTools( List<ToolDefinition> toolDefinitions )
     {
         List<ClaudeTool> tools = new ArrayList<>();
         for ( ToolDefinition td : toolDefinitions )
@@ -973,19 +1326,18 @@ public class ClaudeClient extends AIClient
             case AUTO     -> new ClaudeToolChoice( "auto", null );
             case ANY      -> new ClaudeToolChoice( "any",  null );
             case NONE     -> new ClaudeToolChoice( "none", null );
-            case SPECIFIC -> new ClaudeToolChoice( "tool",
-                    config.toolChoiceName );
+            case SPECIFIC -> new ClaudeToolChoice( "tool", config.toolChoiceName );
         };
     }
 
 
     // =========================================================================
-    // Private — argument extraction (same as GeminiClient)
+    // Private — argument extraction
     // =========================================================================
 
     /**
      * Extracts the args map from a tool parameters JSON string.
-     * If the JSON has the form {@code {"name":"...","args":{...}}}, returns
+     * If the JSON has the form {@code {"args":{...}}}, returns
      * the value of the {@code "args"} key. Otherwise returns the whole map.
      */
     @SuppressWarnings( "unchecked" )
@@ -1017,7 +1369,7 @@ public class ClaudeClient extends AIClient
      */
     private String mapErrorType( String anthropicErrorType )
     {
-        if ( anthropicErrorType == null ) return "INVALID_REQUEST";
+        if ( null == anthropicErrorType ) return "INVALID_REQUEST";
         return switch ( anthropicErrorType )
         {
             case "authentication_error"  -> "NETWORK_ERROR";
@@ -1038,6 +1390,6 @@ public class ClaudeClient extends AIClient
 
     private static int nvl( Integer value )
     {
-        return value != null ? value : 0;
+        return null != value ? value : 0;
     }
 }

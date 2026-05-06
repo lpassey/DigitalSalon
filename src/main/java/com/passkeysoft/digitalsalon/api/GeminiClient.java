@@ -4,21 +4,9 @@ import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.passkeysoft.digitalsalon.dto.AIRequest;
-import com.passkeysoft.digitalsalon.dto.AIResponse;
-import com.passkeysoft.digitalsalon.dto.AiResponsePart;
-import com.passkeysoft.digitalsalon.dto.Exchange;
-import com.passkeysoft.digitalsalon.dto.FileReferencePart;
-import com.passkeysoft.digitalsalon.dto.GenerationConfig;
-import com.passkeysoft.digitalsalon.dto.Part;
-import com.passkeysoft.digitalsalon.dto.TextPart;
-import com.passkeysoft.digitalsalon.dto.ToolCallPart;
-import com.passkeysoft.digitalsalon.dto.ProviderFile;
-import com.passkeysoft.digitalsalon.dto.ToolDefinition;
+import com.passkeysoft.digitalsalon.dto.*;
 
 import java.util.*;
-
-import com.passkeysoft.digitalsalon.dto.ToolResultPart;
 
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
