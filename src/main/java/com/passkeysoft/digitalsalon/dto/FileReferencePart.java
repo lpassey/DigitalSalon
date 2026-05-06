@@ -40,19 +40,21 @@ public class FileReferencePart extends Part
 
     /**
      * Constructs a FileReferencePart with the given attribution, timestamp,
-     * file key, and MIME type.
+     * record ID, file key, and MIME type.
      *
      * @param participantId the participant who uploaded or referenced this file
      * @param timestamp     when this file reference was contributed
+     * @param contributionId the database record ID of this contribution
      * @param fileKey       stable local key for the file in FileRepository
      * @param mimeType      the MIME type of the referenced file
      */
     public FileReferencePart( String participantId,
                               Instant timestamp,
+                              int     contributionId,
                               String fileKey,
                               String mimeType )
     {
-        super( participantId, timestamp );
+        super( participantId, timestamp, contributionId );
         this.fileKey  = fileKey;
         this.mimeType = mimeType;
     }

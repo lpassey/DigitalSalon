@@ -28,15 +28,17 @@ public class TextPart extends Part
 
     /**
      * Constructs a TextPart with the given attribution, timestamp,
-     * and raw text content.
+     * record ID, and raw text content.
      *
      * @param participantId the participant who authored this text
      * @param timestamp     when this contribution was made
+     * @param contributionId      the database record ID; 0 for transient Parts
      * @param text          the raw text content
      */
-    public TextPart( String participantId, Instant timestamp, String text )
+    public TextPart( String participantId, Instant timestamp,
+                     int contributionId, String text )
     {
-        super( participantId, timestamp );
+        super( participantId, timestamp, contributionId );
         this.text = text;
     }
 

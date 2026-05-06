@@ -63,19 +63,21 @@ public class ToolResultPart extends Part
      *
      * @param participantId the system participant returning this result
      * @param timestamp     when this result was produced
-     * @param toolCallId    ID matching the originating ToolCallPart
+     * @param contributionId      the database record ID of this contribution
      * @param toolName      the name of the tool that was invoked
+     * @param toolCallId    ID matching the originating ToolCallPart
      * @param resultJson    the tool result as a JSON string
      * @param isError       whether the tool invocation produced an error
      */
     public ToolResultPart( String participantId,
                            Instant timestamp,
+                           int    contributionId,
                            String toolName,
                            String toolCallId,
                            String resultJson,
                            boolean isError )
     {
-        super( participantId, timestamp );
+        super( participantId, timestamp, contributionId );
         this.toolCallId   = toolCallId;
         this.toolName     = toolName;
         this.resultJson   = resultJson;
@@ -89,6 +91,7 @@ public class ToolResultPart extends Part
      *
      * @param participantId the system participant returning this result
      * @param timestamp     when this result was produced
+     * @param recordId      the database record ID of this contribution
      * @param toolCallId    ID matching the originating ToolCallPart
      * @param toolName      the name of the tool that was invoked
      * @param isError       whether the tool invocation produced an error
@@ -96,12 +99,13 @@ public class ToolResultPart extends Part
      */
     public ToolResultPart( String participantId,
                            Instant timestamp,
+                           int        recordId,
                            String toolCallId,
                            String toolName,
                            boolean isError,
                            List<Part> contentParts )
     {
-        super( participantId, timestamp );
+        super( participantId, timestamp, recordId );
         this.toolCallId   = toolCallId;
         this.toolName     = toolName;
         this.resultJson   = null;

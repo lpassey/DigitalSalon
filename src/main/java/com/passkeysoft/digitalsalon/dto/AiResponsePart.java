@@ -10,29 +10,28 @@ import java.util.UUID;
  * {@link com.passkeysoft.digitalsalon.api.AIClient} subclasses need
  * in order to build provider-specific request bodies. In particular:</p>
  * <ul>
- *   <li>{@code modelId} and {@code provider} identify which model produced
- *       this response, allowing each AIClient subclass to locate its own
- *       most recent contribution when scanning exchange history.</li>
+ *   <li>{@code modelId} identifies which model produced this response,
+ *       allowing each AIClient subclass to locate its own most recent
+ *       contribution when scanning exchange history.</li>
  *   <li>{@code thoughtSignature} carries the opaque reasoning-state blob
  *       required by Gemini 3.x models that support extended thinking.
  *       It must be round-tripped verbatim in the next request to the same
  *       model. Null for models that do not produce a thought signature.</li>
- *   <li>{@code previousResponseId} carries the OpenAI Responses API chain
- *       pointer. It links this response to the next request on the same
- *       reasoning chain. Null for all providers other than OpenAI, and
- *       null when the Responses API is not in use.</li>
+ *   <li>{@code responseId} carries the OpenAI Responses API chain pointer.
+ *       It links this response to the next request on the same reasoning
+ *       chain. Null for all providers other than OpenAI Responses API.</li>
  * </ul>
  *
- * <p>Both {@code thoughtSignature} and {@code previousResponseId} are
- * preserved here for audit purposes even though they serve different
- * provider mechanisms. The AIClient subclass that produced this Part is
- * the only layer that interprets the semantic content of these fields.</p>
+ * <p>Both {@code thoughtSignature} and {@code responseId} are preserved here
+ * for audit purposes even though they serve different provider mechanisms.
+ * The AIClient subclass that produced this Part is the only layer that
+ * interprets the semantic content of these fields.</p>
  *
  * <p>This Part is emitted by
  * {@link com.passkeysoft.digitalsalon.core.ContributionManager#buildRequest}
- * for every AI-generated contribution ({@code modelId} and {@code provider}
- * both non-null). Human contributions, tool calls, tool results, and scars
- * never produce an AiResponsePart.</p>
+ * for every AI-generated contribution ({@code modelId} non-null and
+ * not a tool call). Human contributions, tool calls, tool results, and
+ * scars never produce an AiResponsePart.</p>
  */
 public class AiResponsePart extends TextPart
 {
@@ -42,7 +41,6 @@ public class AiResponsePart extends TextPart
      * {@code "gpt-4o"}. Never null for AI-generated Parts.
      */
     public final String modelId;
-
 
     /**
      * Opaque reasoning-state blob required by Gemini 3.x models that
@@ -61,18 +59,18 @@ public class AiResponsePart extends TextPart
     /**
      * OpenAI Responses API chain pointer. Links this response to the next
      * request on the same server-side reasoning chain. GeminiClient and
-     * AnthropicClient ignore this field as does OpenAI when the Chat
+     * ClaudeClient ignore this field, as does OpenAiClient when the Chat
      * Completions API (not Responses API) was used to produce this response.
-     * This field is initialized to a random UUID if it is not provided.
+     * Initialized to a random UUID if not provided, so it is never null.
      */
     public final String responseId;
-
 
     /**
      * Constructs an AiResponsePart with all provenance fields.
      *
      * @param participantId     the AI participant ID (never null)
      * @param timestamp         the instant this response was produced
+     * @param contributionId          the database record ID of this contribution
      * @param text              the response text content (never null)
      * @param modelId           the model identifier (never null)
      * @param thoughtSignature  opaque Gemini reasoning state, or null
@@ -80,18 +78,18 @@ public class AiResponsePart extends TextPart
      */
     public AiResponsePart( String  participantId,
                            Instant timestamp,
+                           int     contributionId,
                            String  text,
                            String  modelId,
                            String  thoughtSignature,
                            String  responseId )
     {
-        super( participantId, timestamp, text );
+        super( participantId, timestamp, contributionId, text );
         this.modelId            = modelId;
         this.thoughtSignature   = thoughtSignature;
-        if (null != responseId )
-            this.responseId = responseId;
-        else
-            this.responseId = UUID.randomUUID().toString();
+        this.responseId       = null != responseId
+                ? responseId
+                : UUID.randomUUID().toString();
     }
 
 
@@ -109,7 +107,7 @@ public class AiResponsePart extends TextPart
                 : text;
         return String.format(
                 "AiResponsePart[%s / %s ]: %s",
-                modelId,  // provider,
+                modelId,
                 formatAttributionPrefix(),
                 preview );
     }

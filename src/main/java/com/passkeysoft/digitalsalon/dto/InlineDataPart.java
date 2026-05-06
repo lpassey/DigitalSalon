@@ -43,10 +43,11 @@ public class InlineDataPart extends Part
      */
     public InlineDataPart( String participantId,
                            Instant timestamp,
+                           int contributionId,
                            byte[] data,
                            String mimeType )
     {
-        super( participantId, timestamp );
+        super( participantId, timestamp, contributionId );
         this.data     = data;
         this.mimeType = mimeType;
     }

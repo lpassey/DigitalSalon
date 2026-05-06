@@ -37,6 +37,11 @@ import java.time.Instant;
  * <p>InstructionPart extends {@link TextPart} because its content is plain
  * text and it participates in token counting and logging in the same way.
  * The {@link #scope} field distinguishes it from ordinary text content.</p>
+ *
+ * <p>InstructionParts are always transient in the context of recordId — they
+ * are derived from fields on an AI-generated ContributionRecord rather than
+ * being their own top-level contribution. They carry the recordId of the
+ * AI-generated contribution they are associated with.</p>
  */
 public class InstructionPart extends TextPart
 {
@@ -66,7 +71,6 @@ public class InstructionPart extends TextPart
      */
     public final Scope scope;
 
-
     /**
      * Constructs an InstructionPart.
      *
@@ -74,15 +78,18 @@ public class InstructionPart extends TextPart
      *                      {@code "system"} for SYSTEM scope,
      *                      the human participant ID for CUSTOM scope
      * @param timestamp     the instant this instruction was in effect
+     * @param contributionId      the database record ID of the AI contribution
+     *                      this instruction is associated with
      * @param instruction   the instruction text; must not be null
      * @param scope         the scope of this instruction; must not be null
      */
     public InstructionPart( String  participantId,
                             Instant timestamp,
+                            int     contributionId,
                             String  instruction,
                             Scope   scope )
     {
-        super( participantId, timestamp, instruction );
+        super( participantId, timestamp, contributionId, instruction );
         this.scope = scope;
     }
 
