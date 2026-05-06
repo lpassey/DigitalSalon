@@ -75,10 +75,11 @@ public class ContributionManager
      */
     static final String DEFAULT_SYSTEM_INSTRUCTION =
             "You are participating in a structured multi-participant academic "
-            + "peer review. Participants are identified by their participant ID "
-            + "and timestamp prefix on each contribution. Evaluate arguments on "
-            + "their merits and maintain awareness of the full conversation "
-            + "history.";
+            + "peer review. Participants are identified by their EV number, "
+            + "timestamp, and participant ID in the prefix on each contribution. "
+            + "You may refer back to any prior contribution by its EV number. "
+            + "Evaluate arguments on their merits and maintain awareness of "
+            + "the full conversation history.";
 
     /**
      * Scar text inserted as a transient Exchange when consecutive AI
@@ -94,11 +95,10 @@ public class ContributionManager
      * projection receives the bridge. This allows the service to limp
      * along rather than fail on a bad context.</p>
      *
-     * <p>Attribution is to {@link ContributionRecord#SYSTEM_PARTICIPANT_ID}
-     * so that all three provider clients project this as a user-role Part,
-     * which naturally separates the two consecutive model turns and
-     * satisfies the strict role-alternation constraint enforced by every
-     * LLM provider.</p>
+     * <p>Attribution is to MCP so that all three provider clients project
+     * this as a user-role Part, which naturally separates the two
+     * consecutive model turns and satisfies the strict role-alternation
+     * constraint enforced by every LLM provider.</p>
      */
     static final String LOST_DATA_SCAR_TEXT =
             "[SYSTEM: One or more contributions were lost at this point in "
@@ -191,7 +191,12 @@ public class ContributionManager
      * conversation history, applying the specified context window policy.
      *
      * <p>Each current Contribution produces exactly one Exchange containing
-     * one or more Parts:</p>
+     * one or more Parts. Every Part carries the {@code recordId} of its
+     * originating Contribution so that LLMs can refer back to specific
+     * contributions by EV number in both their own reasoning and in the
+     * structured foreign-event format.</p>
+     *
+     * <p>Part types by contribution kind:</p>
      * <ul>
      *   <li>Scar → {@link TextPart} via
      *       {@link ContributionRecord#getScarDescription()}</li>
@@ -199,26 +204,18 @@ public class ContributionManager
      *   <li>Tool result → {@link ToolResultPart}</li>
      *   <li>AI response → optional {@link InstructionPart}(SYSTEM) +
      *       optional {@link InstructionPart}(CUSTOM) +
-     *       {@link AiResponsePart} carrying modelId, provider,
-     *       thoughtSignature, and previousResponseId</li>
+     *       {@link AiResponsePart} carrying modelId, thoughtSignature,
+     *       and responseId</li>
      *   <li>Human statement → optional {@link FileReferencePart} (first)
      *       + optional {@link TextPart}</li>
      * </ul>
      *
      * <h2>Consecutive AI response detection</h2>
-     * <p>When two consecutive AI-generated contributions share the same
-     * {@code modelId} and both have a non-null {@code responseId}, one or
-     * more contributions were lost between them (e.g. due to a network
-     * failure that prevented the subsequent human turn from being
-     * persisted). This violates the strict role-alternation constraint
-     * enforced by every LLM provider.</p>
-     *
-     * <p>Rather than failing, {@code buildRequest()} inserts a transient
-     * scar Exchange between the two consecutive AI responses. The scar
-     * is constructed in memory and never written to the database —
-     * the true (corrupt) history is preserved, and only the wire-format
-     * projection receives the bridge. This allows the service to limp
-     * along on a degraded context rather than refusing to serve.</p>
+     * <p>When two consecutive AI-generated contributions are detected
+     * (both satisfy {@code isAiGenerated()} and neither is a tool call),
+     * one or more contributions were lost between them. A transient
+     * lost-data scar Exchange is inserted between them in the compiled
+     * Exchange list. The scar is never written to the database.</p>
      *
      * <p>Returns null if the selected contributions produce no Exchanges
      * (e.g. empty Salon).</p>
@@ -270,32 +267,29 @@ public class ContributionManager
         {
             // Consecutive AI response detection.
             //
-            // Condition: two successive AI-generated contributions with the
-            // same modelId and both with a non-null responseId. Tool calls
-            // also satisfy isAiGenerated() (they have modelId + responseId),
-            // so we exclude them explicitly — a tool call between two text
-            // responses is a healthy sequence, not corruption.
+            // Condition: two successive AI-generated contributions, neither
+            // of which is a tool call. Tool calls also satisfy isAiGenerated()
+            // (they have modelId + responseId), so we exclude them explicitly
+            // — a tool call between two text responses is a healthy sequence.
             //
             // We do not restrict the check to matching modelIds because
             // two different models responding back-to-back also violates
             // role alternation for each of them individually. The scar
             // text is generic enough to be informative regardless of which
             // model pair is involved.
-            if (   previousAiContribution != null
+            if (   null != previousAiContribution
                 && contribution.isAiGenerated()
                 && !contribution.isToolCall()
                 && !previousAiContribution.isToolCall() )
             {
                 // Two consecutive AI text responses — insert a transient
-                // lost-data scar Exchange to separate them. The scar
-                // Exchange is attributed to the system participant so that
-                // all provider clients project it as a user-role Part,
-                // satisfying the alternation constraint universally.
+                // lost-data scar Exchange to separate them. recordId = 0
+                // signals that this Part has no corresponding database row.
                 exchanges.add( buildTransientLostDataScar() );
             }
 
             Exchange exchange = compileContribution( contribution );
-            if ( exchange != null )
+            if ( null != exchange )
             {
                 exchanges.add( exchange );
             }
@@ -372,15 +366,14 @@ public class ContributionManager
      *
      * <p>This Exchange is never persisted. It is inserted into the compiled
      * Exchange list only during {@link #buildRequest} when consecutive
-     * AI-generated text responses from the same model are detected,
-     * indicating that one or more contributions were lost between them.</p>
+     * AI-generated text responses are detected, indicating that one or more
+     * contributions were lost between them.</p>
      *
-     * <p>The Exchange contains a single {@link TextPart} attributed to
-     * {@link ContributionRecord#SYSTEM_PARTICIPANT_ID} with timestamp
-     * {@code Instant.now()}. Attribution to the system participant ensures
-     * that all three provider clients (Gemini, Claude, OpenAI) project
-     * this Part into a user-role turn, which separates the two consecutive
-     * model turns and satisfies the universal role-alternation constraint.</p>
+     * <p>The Exchange contains a single {@link TextPart} attributed to MCP
+     * with {@code recordId = 0}, signalling that this Part has no
+     * corresponding database row. All three provider clients project MCP
+     * as a user-role Part, satisfying the universal role-alternation
+     * constraint.</p>
      *
      * @return a transient Exchange containing the lost-data scar TextPart
      */
@@ -390,6 +383,7 @@ public class ContributionManager
         parts.add( new TextPart(
                 ContributionRecord.SYSTEM_PARTICIPANT_ID,
                 Instant.now(),
+                0,
                 LOST_DATA_SCAR_TEXT ) );
         return new Exchange( parts );
     }
@@ -403,6 +397,9 @@ public class ContributionManager
      * Compiles a single {@link ContributionRecord} into an {@link Exchange}.
      * Returns null if the contribution produces no Parts.
      *
+     * <p>Every Part receives {@code contribution.recordId} so that the LLM
+     * can refer back to specific contributions by EV number.</p>
+     *
      * <p>Compilation rules by contribution kind:</p>
      * <ul>
      *   <li><strong>Scar:</strong> one {@link TextPart} containing the
@@ -415,8 +412,8 @@ public class ContributionManager
      *       stored with this contribution, optional
      *       {@link InstructionPart}(CUSTOM) for any custom instruction,
      *       then one {@link AiResponsePart} carrying the response text
-     *       plus all provenance fields (modelId, provider,
-     *       thoughtSignature, previousResponseId).</li>
+     *       plus all provenance fields (modelId, thoughtSignature,
+     *       responseId).</li>
      *   <li><strong>Human statement:</strong> optional
      *       {@link FileReferencePart} (emitted first, so the LLM sees
      *       the file before the comment), then optional
@@ -438,6 +435,7 @@ public class ContributionManager
             throws IOException
     {
         Instant    timestamp = Instant.ofEpochMilli( contribution.timestamp );
+        int        contributionId  = contribution.recordId;
         List<Part> parts     = new ArrayList<>();
 
         if ( contribution.isScar() )
@@ -447,6 +445,7 @@ public class ContributionManager
             parts.add( new TextPart(
                     contribution.participantId,
                     timestamp,
+                    contributionId,
                     contribution.getScarDescription() ) );
         }
         else if ( contribution.isToolCall() )
@@ -454,6 +453,7 @@ public class ContributionManager
             parts.add( new ToolCallPart(
                     contribution.participantId,
                     timestamp,
+                    contributionId,
                     contribution.toolCallId,
                     contribution.toolCallName,
                     contribution.toolParameters,
@@ -464,6 +464,7 @@ public class ContributionManager
             parts.add( new ToolResultPart(
                     contribution.participantId,
                     timestamp,
+                    contributionId,
                     contribution.toolCallName,
                     contribution.toolCallId,
                     contribution.toolParameters,
@@ -474,11 +475,14 @@ public class ContributionManager
             // AI responses may carry system and custom instructions that
             // were in effect when the response was produced. Emit them
             // as InstructionParts so the receiving LLM has full context.
+            // InstructionParts share the recordId of the AI contribution
+            // they are associated with.
             if ( contribution.systemInstruction != null )
             {
                 parts.add( new InstructionPart(
                         "system",
                         timestamp,
+                        contributionId,
                         contribution.systemInstruction,
                         InstructionPart.Scope.SYSTEM ) );
             }
@@ -487,6 +491,7 @@ public class ContributionManager
                 parts.add( new InstructionPart(
                         contribution.participantId,
                         timestamp,
+                        contributionId,
                         contribution.customInstruction,
                         InstructionPart.Scope.CUSTOM ) );
             }
@@ -494,11 +499,12 @@ public class ContributionManager
             // The response text itself, plus all provenance fields needed
             // by AIClient subclasses to reconstruct provider-specific state.
             String utteranceText = contribution.getUtterance();
-            if ( utteranceText != null )
+            if ( null != utteranceText )
             {
                 parts.add( new AiResponsePart(
                         contribution.participantId,
                         timestamp,
+                        contributionId,
                         utteranceText,
                         contribution.modelId,
                         contribution.thoughtSignature,
@@ -515,6 +521,7 @@ public class ContributionManager
                 parts.add( new FileReferencePart(
                         contribution.participantId,
                         timestamp,
+                        contributionId,
                         contribution.localFilePath,
                         deriveMimeType( contribution.originalFilename ) ) );
             }
@@ -524,6 +531,7 @@ public class ContributionManager
                 parts.add( new TextPart(
                         contribution.participantId,
                         timestamp,
+                        contributionId,
                         contribution.getUtterance() ) );
             }
         }
@@ -534,40 +542,6 @@ public class ContributionManager
         }
 
         return new Exchange( parts );
-    }
-
-    /**
-     * Attempts to extract a tool name from a JSON string by looking for
-     * a {@code "name"} key at the top level.
-     *
-     * <p>Deliberately naive for phase 1 — avoids a JSON library dependency.
-     * Will be replaced with Jackson in phase 2.</p>
-     *
-     * @param json the JSON string to search; may be null
-     * @return the tool name if found, or {@code "unknown"} if not
-     */
-    private String extractToolName( String json )
-    {
-        if ( json == null )
-            return "unknown";
-
-        int nameIndex = json.indexOf( "\"name\"" );
-        if ( nameIndex == -1 )
-            return "unknown";
-
-        int colonIndex = json.indexOf( ':', nameIndex );
-        if ( colonIndex == -1 )
-            return "unknown";
-
-        int openQuote = json.indexOf( '"', colonIndex );
-        if ( openQuote == -1 )
-            return "unknown";
-
-        int closeQuote = json.indexOf( '"', openQuote + 1 );
-        if ( closeQuote == -1 )
-            return "unknown";
-
-        return json.substring( openQuote + 1, closeQuote );
     }
 
     /**
