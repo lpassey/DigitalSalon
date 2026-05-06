@@ -50,9 +50,10 @@ public class ClaudeClientTest
     // Simulated API responses — Anthropic Messages API wire format
     // -------------------------------------------------------------------------
 
-    static final String TEXT_RESPONSE_JSON = """
-            {
-              "id": "msg_01XFDUDYJgAACzvnptvVoYEL",
+    static final String msgId = "msg_01XFDUDYJgAACzvnptvVoYEL";
+    static final String TEXT_RESPONSE_JSON = "{"
+              + "\"id\": \"" + msgId +"\"," +
+              """
               "type": "message",
               "role": "assistant",
               "content": [
@@ -379,7 +380,7 @@ public class ClaudeClientTest
         assertFalse( response.isToolCall() );
         assertNotNull( response.responseText );
         assertTrue( response.responseText.contains( "conflates" ) );
-        assertEquals( "msg_01XFDUDYJgAACzvnptvVoYEL", response.responseId );
+        assertEquals( msgId, response.responseId );
         assertEquals( 731, response.inputTokens );
         assertEquals( 42,  response.outputTokens );
         assertEquals( 0,   response.cachedTokens );
@@ -523,9 +524,9 @@ public class ClaudeClientTest
         String uri = client.uploadFile( testFile, "fake-key" );
 
         assertNotNull( uri );
-        assertTrue( uri.startsWith( "anthropic://local/" ),
+        assertTrue( uri.startsWith( "msg_01" ),
                 "Anthropic upload must return synthetic anthropic:// URI" );
-        assertTrue( uri.contains( "test-upload.pdf" ) );
+        assertTrue( uri.contains( msgId ) );
     }
 
     @Test

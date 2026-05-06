@@ -146,7 +146,7 @@ public class MockHttpClient extends HttpClient
     public HttpRequest lastRequest;
 
     /** Fixed response — used when no sequence is provided. */
-    private final MockResponse fixedResponse;
+    public final MockResponse fixedResponse;
 
     /** Response queue — consumed in order when a sequence is provided. */
     private final Queue<MockResponse> responseQueue;

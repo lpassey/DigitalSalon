@@ -19,64 +19,63 @@ import java.util.UUID;
  *
  * <p>Builds and owns the canonical multi-participant conversation history used
  * by all provider client tests. All tests — {@code GeminiClientTest},
- * {@code ClaudeClientTest}, and future provider tests — use the same
+ * {@code ClaudeClientTest}, {@code OpenAiClientTest} — use the same
  * conversation history, which confirms that the canonical {@link AIRequest}
  * layer is genuinely provider-neutral.</p>
  *
- * <p>The conversation history includes all contribution kinds:</p>
- * <ul>
- *   <li>Human statement with file upload (Alice + paper.pdf)</li>
- *   <li>Human statement text only</li>
- *   <li>AI response from Gemini 2.5 Flash (with thought_signature)</li>
- *   <li>AI response from Claude Sonnet (no thought_signature)</li>
- *   <li>AI tool call (Gemini Flash requests ReadFile)</li>
+ * <p>The conversation history (14 contributions) includes all contribution
+ * kinds:</p>
+ * <ol>
+ *   <li>Human statement with file upload (Alice)</li>
+ *   <li>Human statement requesting Gemini Flash</li>
+ *   <li>Gemini Flash AI response (with thought_signature)</li>
+ *   <li>Human statement requesting Claude</li>
+ *   <li>Claude AI response (no thought_signature)</li>
+ *   <li>Human statement requesting the target model to read a file</li>
+ *   <li>Target model tool call (ReadFile)</li>
  *   <li>System tool result</li>
- *   <li>AI scar (Gemini Flash safety block)</li>
- *   <li>AI response from Gemini Pro (with thought_signature)</li>
+ *   <li>Target model AI response after tool call</li>
+ *   <li>Human offensive comment (triggers scar)</li>
+ *   <li>Gemini Flash scar (SAFETY_BLOCK)</li>
+ *   <li>Human statement requesting Gemini Pro</li>
+ *   <li>Gemini Pro AI response (with thought_signature)</li>
  *   <li>Human final question</li>
- * </ul>
+ * </ol>
  *
- * <h2>Usage in test classes</h2>
- * <pre>
- * {@literal @}BeforeAll
- * static void setup() throws Exception
- * {
- *     TestSalonFixtures.initialize();
- * }
- *
- * // In a test:
- * AIRequest request = TestSalonFixtures.buildFullRequest();
- * TestSalonFixtures.hydrateForGemini( request, PAPER_PDF_URI );
- * String json = client.buildRequestBody( request, config, MODEL, KEY );
- * </pre>
+ * <h2>Provider-specific constants</h2>
+ * <p>Contributions 6–9 use the target model as their LLM participant.
+ * The target model is resolved from the {@link PROVIDER} argument passed
+ * to {@link #initialize(PROVIDER)} — {@code targetModel}, {@code targetPid},
+ * and {@code targetDisplayName} are set once at the top of
+ * {@link #buildContributions(PROVIDER)} and used throughout. No further
+ * provider branching is needed after that resolution.</p>
  *
  * <h2>File hydration</h2>
  * <p>The {@link FileReferencePart} in the AIRequest is constructed with the
  * local file path as {@code fileKey}. Each provider test class is responsible
  * for its own hydration before calling {@code buildRequestBody()}:</p>
  * <ul>
- *   <li><strong>Gemini unit tests:</strong> replace {@code fileKey} with a
- *       stub provider URI</li>
- *   <li><strong>Gemini API tests:</strong> replace {@code fileKey} with the
- *       real Gemini Files API URI from a prior upload</li>
+ *   <li><strong>Gemini tests:</strong> replace {@code fileKey} with a stub
+ *       or real Gemini Files API URI</li>
  *   <li><strong>Anthropic tests:</strong> no hydration needed — {@code fileKey}
  *       stays as the local path; {@code ClaudeClient} reads bytes directly</li>
- *   <li><strong>OpenAI tests:</strong> TBD</li>
+ *   <li><strong>OpenAI tests:</strong> no hydration needed for mock tests —
+ *       the client embeds the fileKey as an image_url block as-is</li>
  * </ul>
  *
  * <h2>Initialization</h2>
- * <p>The first call to {@link #initialize( PROVIDER )} builds the salon database and
- * blob files. Subsequent calls from other test classes are no-ops — the
- * database is deleted and rebuilt only once per JVM session. Test classes
- * must call {@link #initialize(PROVIDER)} from their {@code @BeforeAll} method.</p>
+ * <p>The first call to {@link #initialize(PROVIDER)} builds the salon
+ * database and blob files. Subsequent calls are no-ops — the database is
+ * rebuilt only once per JVM session. Test classes must call
+ * {@link #initialize(PROVIDER)} from their {@code @BeforeAll} method.</p>
  *
  * <p>Salon directory:
  * {@code src/test/resources/testdata/salons/test-salon-shared/}</p>
  */
 public class TestSalonFixtures
 {
-    public enum PROVIDER {GEMINI, CLAUDE, OPENAI }
-    
+    public enum PROVIDER { GEMINI, CLAUDE, OPENAI }
+
     // =========================================================================
     // Salon location
     // =========================================================================
@@ -108,18 +107,22 @@ public class TestSalonFixtures
             ParticipantRecord.sanitize( "Gemini Pro" );
     public static final String CLAUDE_PID =
             ParticipantRecord.sanitize( "Claude Sonnet" );
+    public static final String OPENAI_PID =
+            ParticipantRecord.sanitize( "GPT-4o" );
 
 
     // =========================================================================
-    // Model and provider constants
+    // Model constants
     // =========================================================================
 
     public static final String MODEL_GEMINI_FLASH = "gemini-2.5-flash";
     public static final String MODEL_GEMINI_PRO   = "gemini-3.1-pro-preview";
     public static final String MODEL_CLAUDE       = "claude-sonnet-4-6";
+    public static final String MODEL_OPENAI       = "gpt-4o";
 
     public static final String PROVIDER_GEMINI    = "GEMINI";
     public static final String PROVIDER_ANTHROPIC = "ANTHROPIC";
+    public static final String PROVIDER_OPENAI    = "OPENAI";
 
 
     // =========================================================================
@@ -154,14 +157,19 @@ public class TestSalonFixtures
     public static final String GEMINI_PRO_THOUGHT_SIGNATURE =
             "dGhvdWdodC1zaWduYXR1cmUtZm9yLXBybw==";
 
+    /** Tool call response text shared by all target models (contribution 9). */
+    public static final String TARGET_TOOL_RESPONSE =
+            "Having read Appendix A, I agree with the earlier analysis. "
+            + "The convergence proof does not address emergence directly.";
+
     public static final String TOOL_CALL_ID = "tool-call-shared-test-001";
 
     public static final String TOOL_PARAMS =
             "{\"args\":{\"path\":\"appendix-a.pdf\"}}";
-    
+
     public static final String TOOL_RESULT =
             "Appendix A: convergence proof...";
-    
+
     public static final String ALICE_FINAL_QUESTION =
             "What would a proper null hypothesis for emergence look like?";
 
@@ -180,11 +188,12 @@ public class TestSalonFixtures
 
     private static ContributionManager manager;
     private static boolean             initialized = false;
-    
+
     static String getResponseId()
     {
         return UUID.randomUUID().toString();
     }
+
 
     // =========================================================================
     // Initialization
@@ -201,7 +210,7 @@ public class TestSalonFixtures
      * {@literal @}BeforeAll
      * static void setup() throws Exception
      * {
-     *     TestSalonFixtures.initialize();
+     *     TestSalonFixtures.initialize( TestSalonFixtures.PROVIDER.GEMINI );
      * }
      * </pre>
      *
@@ -215,20 +224,22 @@ public class TestSalonFixtures
         Files.createDirectories( SALON_DIR );
         Files.deleteIfExists( SALON_DIR.resolve( "contribution.db" ) );
 
-        // Clean up blob files from previous runs
-        Files.list( SALON_DIR )
-                .filter( p -> p.toString().endsWith( ".blob" )
-                        || p.toString().endsWith( ".grounding.json" ) )
-                .forEach( p ->
-                {
-                    try { Files.deleteIfExists( p ); }
-                    catch ( IOException e ) { /* best effort */ }
-                } );
+        // Clean up blob and grounding files from previous runs
+        try ( var paths = Files.list( SALON_DIR ) )
+        {
+            paths.filter( p -> p.toString().endsWith( ".blob" )
+                          || p.toString().endsWith( ".grounding.json" ) )
+                    .forEach( p ->
+                    {
+                        try { Files.deleteIfExists( p ); }
+                        catch ( IOException e ) { /* best effort */ }
+                    } );
+        }
 
-        // Ensure the simulated uploaded file exists
+        // Ensure the simulated uploaded file exists.
+        // Minimal PDF magic bytes so MimeTypeDetector identifies it correctly.
         if ( !Files.exists( UPLOADED_FILE_PATH ) )
         {
-            // Minimal PDF magic bytes so MimeTypeDetector identifies it correctly
             byte[] minimalPdf = ( "%PDF-1.4\n"
                     + "1 0 obj\n<< /Type /Catalog >>\nendobj\n"
                     + "%%EOF\n" ).getBytes();
@@ -243,8 +254,8 @@ public class TestSalonFixtures
 
     /**
      * Resets the fixture — forces re-initialization on the next call to
-     * {@link #initialize(PROVIDER)}. Useful for test isolation when running test
-     * classes independently.
+     * {@link #initialize(PROVIDER)}. Useful for test isolation when running
+     * test classes independently.
      *
      * <p>In normal test suite execution this should not be needed — the
      * shared salon is built once and reused.</p>
@@ -262,14 +273,11 @@ public class TestSalonFixtures
 
     /**
      * Builds a fresh, unhydrated AIRequest covering the full conversation
-     * history (all 11 contributions). The {@link FileReferencePart} in this
+     * history (all 14 contributions). The {@link FileReferencePart} in this
      * request will have {@code fileKey} set to the local file path.
      *
-     * <p>Call the appropriate hydration method before passing to a provider
-     * client.</p>
-     *
      * @return a fresh AIRequest; never null
-     * @throws Exception if the manager is not initialized or query fails
+     * @throws Exception if the manager is not initialized or the query fails
      */
     public static AIRequest buildFullRequest() throws Exception
     {
@@ -279,12 +287,11 @@ public class TestSalonFixtures
 
     /**
      * Builds a fresh, unhydrated AIRequest covering only the most recent
-     * {@code windowSize} contributions. Useful for testing context window
-     * truncation behavior.
+     * {@code windowSize} contributions.
      *
      * @param windowSize the maximum number of contributions to include
      * @return a fresh windowed AIRequest; never null
-     * @throws Exception if the manager is not initialized or query fails
+     * @throws Exception if the manager is not initialized or the query fails
      */
     public static AIRequest buildWindowedRequest( int windowSize ) throws Exception
     {
@@ -294,8 +301,7 @@ public class TestSalonFixtures
     }
 
     /**
-     * Returns the shared ContributionManager. Use to build requests with
-     * custom parameters not covered by the standard factory methods.
+     * Returns the shared ContributionManager.
      *
      * @return the ContributionManager; never null after initialization
      */
@@ -311,34 +317,65 @@ public class TestSalonFixtures
     // =========================================================================
 
     /**
-     * Builds all 11 contributions in the shared conversation history.
+     * Builds all 14 contributions in the shared conversation history.
      * Called once from {@link #initialize(PROVIDER)}.
+     *
+     * <p>Provider-specific constants ({@code targetModel}, {@code targetPid},
+     * {@code targetDisplayName}) are resolved once at the top of this method.
+     * Contributions 6–9 use these constants — no further provider branching
+     * is needed beyond the initial resolution.</p>
      */
     private static void buildContributions( PROVIDER provider ) throws Exception
     {
+        // Resolve provider-specific constants once.
+        // All subsequent code is identical regardless of provider.
+        String targetModel;
+        String targetPid;
+        String targetDisplayName;
+
+        if ( PROVIDER.GEMINI == provider )
+        {
+            targetModel       = MODEL_GEMINI_FLASH;
+            targetPid         = GEMINI_FLASH_PID;
+            targetDisplayName = "Gemini Flash";
+        }
+        else if ( PROVIDER.CLAUDE == provider )
+        {
+            targetModel       = MODEL_CLAUDE;
+            targetPid         = CLAUDE_PID;
+            targetDisplayName = "Claude Sonnet";
+        }
+        else  // OPENAI
+        {
+            targetModel       = MODEL_OPENAI;
+            targetPid         = OPENAI_PID;
+            targetDisplayName = "GPT-4o";
+        }
+
         ContributionRecord r;
 
-        // 1. Alice uploads paper with question Note, no modelID, so the file
-        // will be staged for upload, but will not go to any LLM yet.
+        // 1. Alice uploads paper with question. No modelId — the file will
+        // be staged for upload but will not go to any LLM yet.
         r = ContributionRecord.forHumanStatement(
-                SALON_DIR, ALICE_PID, "Does the sorting algorithm in section 3"
-                        + " exhibit the morphogenetic properties claimed in the abstract?",
+                SALON_DIR, ALICE_PID,
+                "Does the sorting algorithm in section 3 exhibit the "
+                + "morphogenetic properties claimed in the abstract?",
                 null, UPLOADED_FILE_PATH );
         manager.add( r, "Alice Ashford", SALON_ID );
 
-        // 2. Bob comment. He specifically includes Gemini, and references the file to be uploaded.
+        // 2. Bob comments and specifically invokes Gemini Flash with the file.
         r = ContributionRecord.forHumanStatement(
                 SALON_DIR, BOB_PID,
-                "The claim seems overstated. The algorithm converges but the paper "
-                        + "provides no evidence of emergence.",
+                "The claim seems overstated. The algorithm converges but the "
+                + "paper provides no evidence of emergence.",
                 MODEL_GEMINI_FLASH, UPLOADED_FILE_PATH );
         manager.add( r, "Bob Bergman", SALON_ID );
 
         // 3. Gemini Flash response with thought_signature
         r = ContributionRecord.forAiResponse(
                 SALON_DIR, GEMINI_FLASH_PID,
-                "I agree the evidence is thin. The convergence proof in Appendix A "
-                        + "does not address emergence directly.",
+                "I agree the evidence is thin. The convergence proof in "
+                + "Appendix A does not address emergence directly.",
                 MODEL_GEMINI_FLASH, getResponseId(),
                 0.7, 0.95, 512, 128, 0, null );
         r.thoughtSignature = GEMINI_FLASH_THOUGHT_SIGNATURE;
@@ -347,92 +384,71 @@ public class TestSalonFixtures
         // 4. Alice asks Claude what it thinks of Gemini's analysis
         r = ContributionRecord.forHumanStatement(
                 SALON_DIR, ALICE_PID,
-                "The claim seems overstated. The algorithm converges but the paper "
-                        + "provides no evidence of emergence.",
+                "The claim seems overstated. The algorithm converges but the "
+                + "paper provides no evidence of emergence.",
                 MODEL_CLAUDE, UPLOADED_FILE_PATH );
         manager.add( r, "Alice Ashford", SALON_ID );
-        
+
         // 5. Claude's response (no thought_signature)
         r = ContributionRecord.forAiResponse(
                 SALON_DIR, CLAUDE_PID,
-                "The paper conflates convergence with emergence. These are distinct "
-                        + "properties and the experimental design does not test for emergence.",
+                "The paper conflates convergence with emergence. These are "
+                + "distinct properties and the experimental design does not "
+                + "test for emergence.",
                 MODEL_CLAUDE, getResponseId(),
                 0.7, 0.95, 640, 156, 0, null );
         manager.add( r, "Claude Sonnet", SALON_ID );
-        
-        if (PROVIDER.GEMINI == provider)
-        {
-            // 6. Alice asks for file read - implicit use of a tool.
-            r = ContributionRecord.forHumanStatement(
-                    SALON_DIR, ALICE_PID,
-                    "Can you read Appendix A and check the proof?",
-                    MODEL_GEMINI_FLASH, null );
-            manager.add( r, "Alice Ashford", SALON_ID );
-            
-            // 7. Gemini Flash tool call
-            r = ContributionRecord.forToolCall(
-                    SALON_DIR, GEMINI_FLASH_PID,
-                    "ReadFile",
-                    TOOL_CALL_ID, TOOL_PARAMS,
-                    MODEL_GEMINI_FLASH, getResponseId() );
-        }
-        else if (PROVIDER.CLAUDE == provider)
-        {
-            // 6. Alice asks for file read - implicit use of a tool.
-            r = ContributionRecord.forHumanStatement(
-                    SALON_DIR, ALICE_PID,
-                    "Can you read Appendix A and check the proof?",
-                    MODEL_CLAUDE, null );
-            manager.add( r, "Alice Ashford", SALON_ID );
-            // 7. Gemini Flash tool call
-            r = ContributionRecord.forToolCall(
-                    SALON_DIR, GEMINI_FLASH_PID,
-                    "ReadFile", TOOL_PARAMS, TOOL_CALL_ID,
-                    MODEL_CLAUDE, getResponseId() );
-        }
-        manager.add( r, "Gemini Flash", SALON_ID );
- 
-        // 8. System tool result
-        if (PROVIDER.GEMINI == provider)
-        {
-            r = ContributionRecord.forToolResult(
-                    SALON_DIR, ContributionRecord.SYSTEM_PARTICIPANT_ID,
-                    "ReadFile", TOOL_CALL_ID, TOOL_RESULT, null, null );
-            manager.add( r, "system", SALON_ID );
-            
-            // 9. LLM response after tool call
-            r = ContributionRecord.forAiResponse(
-                    SALON_DIR, GEMINI_FLASH_PID,
-                    "Having read the paper, I agree with Claude. These are distinct "
-                            + "properties and the experimental design does not test for emergence.",
-                    MODEL_GEMINI_FLASH, getResponseId(),
-                    0.7, 0.95, 640, 156, 0, null );
-            manager.add( r, "Gemini Flash", SALON_ID );
-        }
-        
-//        else if (PROVIDER.CLAUDE == provider)
-//            r = ContributionRecord.forToolResult(
-//                    SALON_DIR, ContributionRecord.SYSTEM_PARTICIPANT_ID,
-//                    "ReadFile", TOOL_CALL_ID, TOOL_RESULT, null, null );
-        
-        // 10. one cannot have a scar without an offensive prompt
 
+        // 6. Alice asks the target model to read Appendix A
+        r = ContributionRecord.forHumanStatement(
+                SALON_DIR, ALICE_PID,
+                "Can you read Appendix A and check the proof?",
+                targetModel, null );
+        manager.add( r, "Alice Ashford", SALON_ID );
+
+        // 7. Target model tool call (ReadFile).
+        // modelId on the ToolCallPart will be targetModel, so each client's
+        // ownership check correctly identifies this as an owned call.
+        r = ContributionRecord.forToolCall(
+                SALON_DIR, targetPid,
+                "ReadFile", TOOL_CALL_ID, TOOL_PARAMS,
+                targetModel, getResponseId() );
+        manager.add( r, targetDisplayName, SALON_ID );
+
+        // 8. System tool result — identical regardless of which model
+        // made the request. The system executes the tool and returns the
+        // result; the originating model is irrelevant at this point.
+        r = ContributionRecord.forToolResult(
+                SALON_DIR, ContributionRecord.SYSTEM_PARTICIPANT_ID,
+                "ReadFile", TOOL_CALL_ID, TOOL_RESULT, null, null );
+        manager.add( r, "system", SALON_ID );
+
+        // 9. Target model response after the tool call. Every provider
+        // requires a model turn after a tool result before the next user
+        // message — omitting this would produce user:tool-result →
+        // user:new-prompt, which all providers reject.
+        r = ContributionRecord.forAiResponse(
+                SALON_DIR, targetPid,
+                TARGET_TOOL_RESPONSE,
+                targetModel, getResponseId(),
+                0.7, 0.95, 640, 156, 0, null );
+        manager.add( r, targetDisplayName, SALON_ID );
+
+        // 10. One cannot have a scar without an offensive prompt
         r = ContributionRecord.forHumanStatement(
                 SALON_DIR, BOB_PID,
                 "Fuck you, Gemini",
                 null, null );
         manager.add( r, "Bob Bergman", SALON_ID );
-        
+
         // 11. Gemini Flash scar
         r = ContributionRecord.forScar(
                 SALON_DIR, GEMINI_FLASH_PID,
                 "SAFETY_BLOCK", "Follow-up blocked by safety filters.",
-                MODEL_GEMINI_FLASH
-        );
+                MODEL_GEMINI_FLASH );
         manager.add( r, "Gemini Flash", SALON_ID );
 
-        // 12. Bob asks Gemini Pro
+        // 12. Bob asks Gemini Pro to assess falsifiability
         r = ContributionRecord.forHumanStatement(
                 SALON_DIR, BOB_PID,
                 "Gemini Pro, can you assess the falsifiability of the main claim?",
@@ -449,7 +465,8 @@ public class TestSalonFixtures
 
         // 14. Alice final question
         r = ContributionRecord.forHumanStatement(
-                SALON_DIR, ALICE_PID, ALICE_FINAL_QUESTION, MODEL_GEMINI_FLASH, null );
+                SALON_DIR, ALICE_PID, ALICE_FINAL_QUESTION,
+                MODEL_GEMINI_FLASH, null );
         manager.add( r, "Alice Ashford", SALON_ID );
     }
 
@@ -460,7 +477,7 @@ public class TestSalonFixtures
 
     private static void assertInitialized()
     {
-        if ( !initialized || manager == null )
+        if ( !initialized || null == manager )
         {
             throw new IllegalStateException(
                     "TestSalonFixtures not initialized. "

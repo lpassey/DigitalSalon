@@ -1,13 +1,6 @@
 package com.passkeysoft.digitalsalon.api;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.passkeysoft.digitalsalon.dto.AIRequest;
-import com.passkeysoft.digitalsalon.dto.AIResponse;
-import com.passkeysoft.digitalsalon.dto.AiResponsePart;
-import com.passkeysoft.digitalsalon.dto.Exchange;
-import com.passkeysoft.digitalsalon.dto.FileReferencePart;
-import com.passkeysoft.digitalsalon.dto.GenerationConfig;
-import com.passkeysoft.digitalsalon.dto.Part;
+import com.passkeysoft.digitalsalon.dto.*;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
