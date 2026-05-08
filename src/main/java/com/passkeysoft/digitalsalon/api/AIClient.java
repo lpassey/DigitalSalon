@@ -3,11 +3,9 @@ package com.passkeysoft.digitalsalon.api;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
-import com.passkeysoft.digitalsalon.dto.AIRequest;
-import com.passkeysoft.digitalsalon.dto.ProviderFile;
+import com.passkeysoft.digitalsalon.dto.*;
+
 import java.util.List;
-import com.passkeysoft.digitalsalon.dto.AIResponse;
-import com.passkeysoft.digitalsalon.dto.GenerationConfig;
 
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -268,6 +266,167 @@ public abstract class AIClient
     // -------------------------------------------------------------------------
     // Protected helpers
     // -------------------------------------------------------------------------
+    
+    /**
+     * Produces a provider-neutral XML representation of a sequence of
+     * Exchanges that cannot be passed directly to the target model as
+     * native turns.
+     *
+     * <p>Called by {@code buildRequestBody()} implementations when a run
+     * of non-target-model Exchanges has accumulated in the cache. The
+     * returned string is injected as the text content of a single
+     * user-role turn in the provider's native wire format.</p>
+     *
+     * <p>The XML faithfully represents the conversation as it occurred —
+     * every Exchange in the list appears as one or more {@code <message>}
+     * elements in {@code contribution} order. A FILE and TEXT from the
+     * same contribution share the same {@code contribution} attribute value.
+     * TOOL_CALL and its TOOL_RESULT are always adjacent siblings linked by
+     * {@code tool-call-id}. SCARs immediately follow the contribution that
+     * triggered them.</p>
+     *
+     * <p>Subclasses may override this method to produce a non-XML structure
+     * appropriate for their provider — {@code OpenAiClient} overrides it
+     * to produce a plain-text or JSON representation instead.</p>
+     *
+     * @param exchanges the accumulated non-target Exchanges to collapse;
+     *                  never null, never empty
+     * @return a string containing the collapsed representation; never null
+     */
+    protected String collapseAndBridge( List<Exchange> exchanges )
+    {
+        StringBuilder xml = new StringBuilder();
+        xml.append( "<conversation>\n" );
+        
+        for ( Exchange exchange : exchanges )
+        {
+            for ( Part part : exchange.parts )
+            {
+                appendMessageElement( xml, part );
+            }
+        }
+        
+        xml.append( "</conversation>" );
+        return xml.toString();
+    }
+    
+    /**
+     * Appends a single {@code <message>} element to the XML buffer for the
+     * given Part. The element type and child elements are determined by the
+     * runtime type of the Part.
+     *
+     * @param xml  the buffer to append to
+     * @param part the Part to render as a {@code <message>} element
+     */
+    private void appendMessageElement( StringBuilder xml, Part part )
+    {
+        String type = messageType( part );
+        xml.append( "    <message" )
+                .append( " contribution=\"" ).append( part.contributionId ).append( "\"" )
+                .append( " type=\"" ).append( type ).append( "\"" )
+                .append( " participant=\"" ).append( part.participantId ).append( "\"" )
+                .append( " timestamp=\"" ).append( part.timestamp.toString() ).append( "\"" )
+                .append( ">\n" );
+        
+        if ( part instanceof TextPart tp )
+        {
+            xml.append( "        <![CDATA[" ).append( tp.text ).append( "]]>\n" );
+        }
+        else if ( part instanceof FileReferencePart fp )
+        {
+            xml.append( "        <filename>" )
+                    .append( extractFilename( fp.fileKey ) )
+                    .append( "</filename>\n" );
+            xml.append( "        <mime-type>" ).append( fp.mimeType ).append( "</mime-type>\n" );
+            xml.append( "        <file-ref>" ).append( fp.fileKey ).append( "</file-ref>\n" );
+        }
+        else if ( part instanceof InlineDataPart dp )
+        {
+            xml.append( "        <mime-type>" ).append( dp.mimeType ).append( "</mime-type>\n" );
+            xml.append( "        <data encoding=\"base64\"><![CDATA[" )
+                    .append( java.util.Base64.getEncoder().encodeToString( dp.data ) )
+                    .append( "]]></data>\n" );
+        }
+        else if ( part instanceof ToolCallPart tc )
+        {
+            xml.append( "        <tool-name>" ).append( tc.toolName ).append( "</tool-name>\n" );
+            xml.append( "        <tool-call-id>" ).append( tc.toolCallId ).append( "</tool-call-id>\n" );
+            appendToolArguments( xml, tc.argumentsJson );
+        }
+        else if ( part instanceof ToolResultPart tr )
+        {
+            xml.append( "        <tool-name>" ).append( tr.toolName ).append( "</tool-name>\n" );
+            xml.append( "        <tool-call-id>" ).append( tr.toolCallId ).append( "</tool-call-id>\n" );
+            xml.append( "        <content><![CDATA[" ).append( tr.resultJson ).append( "]]></content>\n" );
+        }
+        else if ( part instanceof AiResponsePart scar )
+        {
+            // AiResponsePart used as SCAR — failureReason carried in text
+            xml.append( "        <failure-reason>" ).append( scar.modelId ).append( "</failure-reason>\n" );
+            xml.append( "        <failure-text><![CDATA[" ).append( scar.text ).append( "]]></failure-text>\n" );
+        }
+        
+        xml.append( "    </message>\n" );
+    }
+    
+    /**
+     * Returns the XML message type string for the given Part.
+     */
+    private String messageType( Part part )
+    {
+        if ( part instanceof FileReferencePart ) return "FILE";
+        if ( part instanceof InlineDataPart )    return "DATA";
+        if ( part instanceof ToolCallPart )      return "TOOL_CALL";
+        if ( part instanceof ToolResultPart )    return "TOOL_RESULT";
+        if ( part instanceof AiResponsePart )    return "SCAR";
+        return "TEXT";
+    }
+    
+    /**
+     * Extracts the filename component from a file key or URI.
+     */
+    private String extractFilename( String fileKey )
+    {
+        if ( fileKey == null ) return "";
+        int slash = fileKey.lastIndexOf( '/' );
+        int backslash = fileKey.lastIndexOf( '\\' );
+        int idx = Math.max( slash, backslash );
+        return idx >= 0 ? fileKey.substring( idx + 1 ) : fileKey;
+    }
+    
+    /**
+     * Parses {@code argumentsJson} and appends individual
+     * {@code <argument name="...">value</argument>} elements.
+     * Falls back to a single {@code <argument>} element if parsing fails.
+     */
+    @SuppressWarnings( "unchecked" )
+    private void appendToolArguments( StringBuilder xml, String argumentsJson )
+    {
+        if ( argumentsJson == null || argumentsJson.isBlank() )
+            return;
+        try
+        {
+            java.util.Map<String, Object> args =
+                    MAPPER.readValue( argumentsJson, java.util.Map.class );
+            // unwrap {"args":{...}} wrapper if present
+            Object inner = args.get( "args" );
+            if ( inner instanceof java.util.Map )
+                args = (java.util.Map<String, Object>) inner;
+            for ( java.util.Map.Entry<String, Object> entry : args.entrySet() )
+            {
+                xml.append( "        <argument name=\"" )
+                        .append( entry.getKey() )
+                        .append( "\">" )
+                        .append( entry.getValue() )
+                        .append( "</argument>\n" );
+            }
+        }
+        catch ( Exception e )
+        {
+            xml.append( "        <argument>" ).append( argumentsJson )
+                    .append( "</argument>\n" );
+        }
+    }
     
     /**
      * Builds the provider HTTP request from a serialized request body.

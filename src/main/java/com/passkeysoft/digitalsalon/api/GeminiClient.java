@@ -320,7 +320,7 @@ public class GeminiClient extends AIClient
 
         // Step 2: Collapse consecutive same-role turns, preserving tool pairs,
         // inserting synthetic bridge turns where needed.
-        List<GeminiContent> contents = collapseAndBridge( rawContents );
+        List<GeminiContent> contents = collapseAndBridge1( rawContents );
 
         // Step 3: Ensure the first turn is a user turn.
         if ( contents.isEmpty() )
@@ -734,7 +734,7 @@ public class GeminiClient extends AIClient
      * <p>Tool call pairs are never collapsed. A user-role turn immediately
      * following a function_response turn gets a synthetic model bridge.</p>
      */
-    private List<GeminiContent> collapseAndBridge(
+    private List<GeminiContent> collapseAndBridge1(
             List<GeminiContent> rawContents )
     {
         List<GeminiContent> result = new ArrayList<>();
