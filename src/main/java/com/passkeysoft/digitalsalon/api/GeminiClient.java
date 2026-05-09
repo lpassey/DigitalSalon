@@ -86,6 +86,318 @@ public class GeminiClient extends AIClient
 
     private static final int DEFAULT_MAX_OUTPUT_TOKENS = 8192;
 
+    private static int nvl( Integer value )
+    {
+        return value != null ? value : 0;
+    }
+
+
+    // =========================================================================
+    // Wire-format model classes — Gemini generateContent request and response
+    //
+    // Package-private for test access. All multi-word JSON field names use
+    // snake_case via @JsonProperty. Null fields are excluded from serialization
+    // via @JsonInclude(NON_NULL) at the class level.
+    // =========================================================================
+
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    static class GeminiGenerateContentRequest
+    {
+        GeminiGenerateContentRequest() {}
+        public List<GeminiContent>              contents;
+
+        @JsonProperty( "generation_config" )
+        public GeminiGenerationConfig           generationConfig;
+
+        public List<GeminiFunctionDeclarations> tools;
+
+        @JsonProperty( "tool_config" )
+        public GeminiToolConfig                 toolConfig;
+
+        @JsonProperty( "system_instruction" )
+        public GeminiContent                    systemInstruction;
+
+        @JsonProperty( "safety_settings" )
+        public List<GeminiSafetySetting>        safetySettings;
+
+        GeminiGenerateContentRequest( List<GeminiContent>              contents,
+                GeminiGenerationConfig           generationConfig,
+                List<GeminiFunctionDeclarations> tools,
+                GeminiToolConfig                 toolConfig,
+                GeminiContent                    systemInstruction )
+        {
+            this.contents          = contents;
+            this.generationConfig  = generationConfig;
+            this.systemInstruction = systemInstruction;
+            this.tools             = tools;
+            this.toolConfig        = toolConfig;
+
+            this.safetySettings = List.of(
+                    new GeminiSafetySetting(
+                            "HARM_CATEGORY_HARASSMENT",        "BLOCK_NONE" ),
+                    new GeminiSafetySetting(
+                            "HARM_CATEGORY_HATE_SPEECH",       "BLOCK_NONE" ),
+                    new GeminiSafetySetting(
+                            "HARM_CATEGORY_SEXUALLY_EXPLICIT", "BLOCK_NONE" ),
+                    new GeminiSafetySetting(
+                            "HARM_CATEGORY_DANGEROUS_CONTENT", "BLOCK_NONE" )
+            );
+        }
+    }
+
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiContent
+    {
+        GeminiContent() {}
+        public String           role;
+        public List<GeminiPart> parts;
+
+        GeminiContent( String role, List<GeminiPart> parts )
+        {
+            this.role  = role;
+            this.parts = parts;
+        }
+    }
+
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiPart
+    {
+        public String text;
+
+        @JsonProperty( "file_data" )
+        public GeminiFileData fileData;
+
+        @JsonProperty( "function_call" )
+        public GeminiFunctionCall functionCall;
+
+        @JsonProperty( "function_response" )
+        public GeminiFunctionResponse functionResponse;
+
+        /**
+         * Gemini 3 thought_signature. May appear on a text Part alongside
+         * the text field, or as a standalone Part. Never set for Gemini 2.5.
+         */
+        @JsonAlias( "thoughtSignature" )
+        public String thought_signature;
+
+        /** True if this Part is a thinking/reasoning block. */
+        public Boolean thought;
+
+        GeminiPart() {}
+        GeminiPart( String text ) { this.text = text; }
+        boolean isThought() { return Boolean.TRUE.equals( thought ); }
+    }
+
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiFileData
+    {
+        GeminiFileData() {}
+        @JsonProperty( "mime_type" ) public String mimeType;
+        @JsonProperty( "file_uri" )  public String fileUri;
+
+        GeminiFileData( String mimeType, String fileUri )
+        {
+            this.mimeType = mimeType;
+            this.fileUri  = fileUri;
+        }
+    }
+
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiFunctionCall
+    {
+        /** Gemini 3 only — null for 2.5, omitted by Jackson. */
+        public String              id;
+        public String              name;
+        public Map<String, Object> args;
+    }
+
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiFunctionResponse
+    {
+        /** Gemini 3 only — null for 2.5, omitted by Jackson. */
+        @JsonProperty( "call_id" )
+        public String              callId;
+        public String              name;
+        public Map<String, Object> response;
+    }
+
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiFunctionDeclarations
+    {
+        @JsonProperty( "function_declarations" )
+        public List<GeminiFunctionDeclaration> functionDeclarations;
+    }
+
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiFunctionDeclaration
+    {
+        public String              name;
+        public String              description;
+        public Map<String, Object> parameters;
+    }
+
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiToolConfig
+    {
+        @JsonProperty( "function_calling_config" )
+        public GeminiFunctionCallingConfig functionCallingConfig;
+    }
+
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiFunctionCallingConfig
+    {
+        public String       mode;
+
+        @JsonProperty( "allowed_function_names" )
+        public List<String> allowedFunctionNames;
+    }
+
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiGenerationConfig
+    {
+        public Double       temperature;
+
+        @JsonProperty( "top_p" )
+        public Double       topP;
+
+        @JsonProperty( "top_k" )
+        public Integer      topK;
+
+        @JsonProperty( "max_output_tokens" )
+        public int          maxOutputTokens;
+
+        @JsonProperty( "stop_sequences" )
+        public List<String> stopSequences;
+
+        public Integer      seed;
+
+        @JsonProperty( "thinking_config" )
+        public GeminiThinkingConfig thinkingConfig;
+    }
+
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiThinkingConfig
+    {
+        // Only one field is populated per request based on model version.
+        // Gemini 2.5: thinking_budget (integer).
+        // Gemini 3.x: thinking_level (string).
+        // Using the wrong one causes a 400 error.
+        @JsonProperty( "thinking_budget" ) public Integer thinkingBudget;
+        @JsonProperty( "thinking_level" )  public String  thinkingLevel;
+    }
+
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiSafetySetting
+    {
+        GeminiSafetySetting() {}
+        public String category;
+        public String threshold;
+
+        GeminiSafetySetting( String category, String threshold )
+        {
+            this.category  = category;
+            this.threshold = threshold;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Response model classes
+    // -------------------------------------------------------------------------
+
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiGenerateContentResponse
+    {
+        GeminiGenerateContentResponse() {}
+        @JsonAlias( "usage_metadata" )
+        public GeminiUsageMetadata   usageMetadata;
+
+        public List<GeminiCandidate> candidates;
+
+        @JsonAlias( "prompt_feedback" )
+        public GeminiPromptFeedback  promptFeedback;
+
+        @JsonAlias( "response_id")
+        public String responseId;
+    }
+
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiCandidate
+    {
+        GeminiCandidate() {}
+        public GeminiContent                          content;
+
+        @JsonProperty( "finishReason" )
+        @JsonAlias( "finish_reason" )
+        public String                                 finishReason;
+
+        @JsonProperty( "groundingMetadata" )
+        @JsonAlias( "grounding_metadata" )
+        public com.fasterxml.jackson.databind.JsonNode groundingMetadata;
+    }
+
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiUsageMetadata
+    {
+        GeminiUsageMetadata() {}
+        @JsonAlias( "prompt_token_count" )
+        public Integer promptTokenCount;
+
+        @JsonAlias( "candidates_token_count" )
+        public Integer candidatesTokenCount;
+
+        @JsonAlias( "cached_content_token_count" )
+        public Integer cachedContentTokenCount;
+    }
+
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiPromptFeedback
+    {
+        GeminiPromptFeedback() {}
+        @JsonProperty( "block_reason" )
+        public String blockReason;
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Private helpers
+    // -------------------------------------------------------------------------
+
+    /**
+     * Retrieves a string value from a map by trying camelCase key first,
+     * then snake_case fallback. Google API responses have been observed
+     * to use either convention depending on which backend serves the request.
+     *
+     * @param map      the map to query
+     * @param camelKey camelCase key name e.g. "displayName"
+     * @param snakeKey snake_case key name e.g. "display_name"
+     * @return the string value, or null if neither key is present
+     */
+    private static String getField( java.util.Map<String, Object> map,
+            String camelKey,
+            String snakeKey )
+    {
+        Object value = map.get( camelKey );
+        if ( value == null )
+            value = map.get( snakeKey );
+        return value instanceof String ? (String) value : null;
+    }
 
     // -------------------------------------------------------------------------
     // Constructors
@@ -160,7 +472,7 @@ public class GeminiClient extends AIClient
     {
         String displayName = localFilePath.getFileName().toString();
         String mimeType = MimeTypeDetector.getMimeType( localFilePath.toFile() );
-        
+
         // ---------------------------------------------------------------
         // Step 1: Start the resumable upload session.
         // POST file metadata to the upload endpoint. The response header
@@ -170,7 +482,7 @@ public class GeminiClient extends AIClient
                 "file", java.util.Map.of(
                         "display_name", displayName,
                         "mime_type", mimeType ) ) );
-        
+
         HttpRequest startRequest = HttpRequest.newBuilder()
                 .uri( java.net.URI.create(
                         GEMINI_UPLOAD_URL + "?key=" + apiKey ) )
@@ -181,7 +493,7 @@ public class GeminiClient extends AIClient
                 .timeout( java.time.Duration.ofSeconds( 30 ) )
                 .POST( HttpRequest.BodyPublishers.ofString( metadataJson ) )
                 .build();
-        
+
         HttpResponse<String> startResponse;
         try
         {
@@ -203,13 +515,13 @@ public class GeminiClient extends AIClient
                             + " for " + displayName
                             + ": " + body );
         }
-        
+
         String sessionUri = startResponse.headers()
                 .firstValue( "X-Goog-Upload-URL" )
                 .orElseThrow( () -> new RuntimeException(
                         "uploadFile: start session response missing "
                                 + "X-Goog-Upload-URL header for " + displayName ) );
-        
+
         // ---------------------------------------------------------------
         // Step 2: Upload the file bytes to the session URI.
         // POST raw bytes with upload offset and finalize command.
@@ -226,7 +538,7 @@ public class GeminiClient extends AIClient
                     "uploadFile: failed to read file " + localFilePath
                             + ": " + e.getMessage(), e );
         }
-        
+
         HttpRequest uploadRequest = HttpRequest.newBuilder()
                 .uri( java.net.URI.create( sessionUri ) )
                 .header( "Content-Type", "application/octet-stream" )
@@ -235,7 +547,7 @@ public class GeminiClient extends AIClient
                 .timeout( java.time.Duration.ofSeconds( 300 ) )
                 .POST( HttpRequest.BodyPublishers.ofByteArray( fileBytes ) )
                 .build();
-        
+
         HttpResponse<String> uploadResponse;
         try
         {
@@ -257,7 +569,7 @@ public class GeminiClient extends AIClient
                             + " for " + displayName
                             + ": " + body );
         }
-        
+
         // Parse the file URI from the response body.
         // Response JSON: { "file": { "uri": "https://...", ... } }
         try
@@ -402,7 +714,7 @@ public class GeminiClient extends AIClient
                                    && rawResponseBody.length() > 500
                                    ? rawResponseBody.substring( 0, 500 ) + "... [truncated]"
                                    : rawResponseBody;
-                
+
                 return AIResponse.forFailure( modelId,
                         "PARSE_ERROR",
                         "Jackson returned null deserializing response. "
@@ -470,7 +782,7 @@ public class GeminiClient extends AIClient
                             toJson( part.functionCall.args ) ) );
                 }
             }
-            
+
             // Capture raw grounding metadata as JSON string for blob storage
             if ( candidate.groundingMetadata != null )
             {
@@ -621,11 +933,11 @@ public class GeminiClient extends AIClient
                     fc.name = toolCall.toolName;
                     if (gemini3)
                         fc.id = toolCall.toolCallId;
-                    
+
                     // argumentsJson may be {"name":"ReadFile","args":{...}}
                     // or just {"path":"..."}. Extract "args" sub-object if present.
                     fc.args = extractArgs( toolCall.argumentsJson );
-                    
+
                     GeminiPart gp = new GeminiPart();
                     gp.functionCall = fc;
                     geminiParts.add( gp );
@@ -643,12 +955,12 @@ public class GeminiClient extends AIClient
                 }
                 else
                 {
-                    
+
                     GeminiFunctionResponse fr = new GeminiFunctionResponse();
                     fr.name = toolResult.toolName;
                     if (gemini3)
                         fr.callId = toolResult.toolCallId;
-                    
+
                     // resultJson may contain a wrapper — extract "response"
                     // sub-object if present, otherwise use as-is.
                     fr.response = extractResponse( toolResult.resultJson );
@@ -924,7 +1236,7 @@ public class GeminiClient extends AIClient
                 GeminiFunctionDeclaration decl = new GeminiFunctionDeclaration();
                 decl.name        = name;
                 decl.description = "Tool used in conversation history.";
-                
+
                 // Infer properties from args actually used in history.
                 // All keys typed as "string", all required — satisfies
                 // Gemini's validation that history args match the schema.
@@ -943,14 +1255,14 @@ public class GeminiClient extends AIClient
                         }
                     }
                 }
-                
+
                 LinkedHashMap<String, Object> parameters = new LinkedHashMap<>();
                 parameters.put( "type", "object" );
                 parameters.put( "properties", properties );
                 if ( !properties.isEmpty() )
                     parameters.put( "required",
                             new ArrayList<>( properties.keySet() ) );
-                
+
                 decl.parameters = parameters;
                 declarations.put( name, decl );
             }
@@ -1144,7 +1456,7 @@ public class GeminiClient extends AIClient
             // Parse the page response
             try
             {
-                
+
                 @SuppressWarnings( "unchecked" )
                 java.util.Map<String, Object> pageMap =
                         MAPPER.readValue( body, java.util.Map.class );
@@ -1185,318 +1497,5 @@ public class GeminiClient extends AIClient
         } while ( pageToken != null );
 
         return Collections.unmodifiableList( allFiles );
-    }
-
-
-    // -------------------------------------------------------------------------
-    // Private helpers
-    // -------------------------------------------------------------------------
-
-    /**
-     * Retrieves a string value from a map by trying camelCase key first,
-     * then snake_case fallback. Google API responses have been observed
-     * to use either convention depending on which backend serves the request.
-     *
-     * @param map      the map to query
-     * @param camelKey camelCase key name e.g. "displayName"
-     * @param snakeKey snake_case key name e.g. "display_name"
-     * @return the string value, or null if neither key is present
-     */
-    private static String getField( java.util.Map<String, Object> map,
-                                    String camelKey,
-                                    String snakeKey )
-    {
-        Object value = map.get( camelKey );
-        if ( value == null )
-            value = map.get( snakeKey );
-        return value instanceof String ? (String) value : null;
-    }
-
-    private static int nvl( Integer value )
-    {
-        return value != null ? value : 0;
-    }
-
-
-    // =========================================================================
-    // Wire-format model classes — Gemini generateContent request and response
-    //
-    // Package-private for test access. All multi-word JSON field names use
-    // snake_case via @JsonProperty. Null fields are excluded from serialization
-    // via @JsonInclude(NON_NULL) at the class level.
-    // =========================================================================
-
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    static class GeminiGenerateContentRequest
-    {
-        GeminiGenerateContentRequest() {}
-        public List<GeminiContent>              contents;
-
-        @JsonProperty( "generation_config" )
-        public GeminiGenerationConfig           generationConfig;
-
-        public List<GeminiFunctionDeclarations> tools;
-
-        @JsonProperty( "tool_config" )
-        public GeminiToolConfig                 toolConfig;
-
-        @JsonProperty( "system_instruction" )
-        public GeminiContent                    systemInstruction;
-
-        @JsonProperty( "safety_settings" )
-        public List<GeminiSafetySetting>        safetySettings;
-
-        GeminiGenerateContentRequest( List<GeminiContent>              contents,
-                                      GeminiGenerationConfig           generationConfig,
-                                      List<GeminiFunctionDeclarations> tools,
-                                      GeminiToolConfig                 toolConfig,
-                                      GeminiContent                    systemInstruction )
-        {
-            this.contents          = contents;
-            this.generationConfig  = generationConfig;
-            this.systemInstruction = systemInstruction;
-            this.tools             = tools;
-            this.toolConfig        = toolConfig;
-
-            this.safetySettings = List.of(
-                    new GeminiSafetySetting(
-                            "HARM_CATEGORY_HARASSMENT",        "BLOCK_NONE" ),
-                    new GeminiSafetySetting(
-                            "HARM_CATEGORY_HATE_SPEECH",       "BLOCK_NONE" ),
-                    new GeminiSafetySetting(
-                            "HARM_CATEGORY_SEXUALLY_EXPLICIT", "BLOCK_NONE" ),
-                    new GeminiSafetySetting(
-                            "HARM_CATEGORY_DANGEROUS_CONTENT", "BLOCK_NONE" )
-            );
-        }
-    }
-    
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    static class GeminiContent
-    {
-        GeminiContent() {}
-        public String           role;
-        public List<GeminiPart> parts;
-
-        GeminiContent( String role, List<GeminiPart> parts )
-        {
-            this.role  = role;
-            this.parts = parts;
-        }
-    }
-    
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    static class GeminiPart
-    {
-        public String text;
-
-        @JsonProperty( "file_data" )
-        public GeminiFileData fileData;
-
-        @JsonProperty( "function_call" )
-        public GeminiFunctionCall functionCall;
-
-        @JsonProperty( "function_response" )
-        public GeminiFunctionResponse functionResponse;
-
-        /**
-         * Gemini 3 thought_signature. May appear on a text Part alongside
-         * the text field, or as a standalone Part. Never set for Gemini 2.5.
-         */
-        @JsonAlias( "thoughtSignature" )
-        public String thought_signature;
-
-        /** True if this Part is a thinking/reasoning block. */
-        public Boolean thought;
-
-        GeminiPart() {}
-        GeminiPart( String text ) { this.text = text; }
-        boolean isThought() { return Boolean.TRUE.equals( thought ); }
-    }
-    
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    static class GeminiFileData
-    {
-        GeminiFileData() {}
-        @JsonProperty( "mime_type" ) public String mimeType;
-        @JsonProperty( "file_uri" )  public String fileUri;
-
-        GeminiFileData( String mimeType, String fileUri )
-        {
-            this.mimeType = mimeType;
-            this.fileUri  = fileUri;
-        }
-    }
-    
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    static class GeminiFunctionCall
-    {
-        /** Gemini 3 only — null for 2.5, omitted by Jackson. */
-        public String              id;
-        public String              name;
-        public Map<String, Object> args;
-    }
-    
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    static class GeminiFunctionResponse
-    {
-        /** Gemini 3 only — null for 2.5, omitted by Jackson. */
-        @JsonProperty( "call_id" )
-        public String              callId;
-        public String              name;
-        public Map<String, Object> response;
-    }
-    
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    static class GeminiFunctionDeclarations
-    {
-        @JsonProperty( "function_declarations" )
-        public List<GeminiFunctionDeclaration> functionDeclarations;
-    }
-    
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    static class GeminiFunctionDeclaration
-    {
-        public String              name;
-        public String              description;
-        public Map<String, Object> parameters;
-    }
-    
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    static class GeminiToolConfig
-    {
-        @JsonProperty( "function_calling_config" )
-        public GeminiFunctionCallingConfig functionCallingConfig;
-    }
-    
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    static class GeminiFunctionCallingConfig
-    {
-        public String       mode;
-
-        @JsonProperty( "allowed_function_names" )
-        public List<String> allowedFunctionNames;
-    }
-    
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    static class GeminiGenerationConfig
-    {
-        public Double       temperature;
-
-        @JsonProperty( "top_p" )
-        public Double       topP;
-
-        @JsonProperty( "top_k" )
-        public Integer      topK;
-
-        @JsonProperty( "max_output_tokens" )
-        public int          maxOutputTokens;
-
-        @JsonProperty( "stop_sequences" )
-        public List<String> stopSequences;
-
-        public Integer      seed;
-
-        @JsonProperty( "thinking_config" )
-        public GeminiThinkingConfig thinkingConfig;
-    }
-    
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    static class GeminiThinkingConfig
-    {
-        // Only one field is populated per request based on model version.
-        // Gemini 2.5: thinking_budget (integer).
-        // Gemini 3.x: thinking_level (string).
-        // Using the wrong one causes a 400 error.
-        @JsonProperty( "thinking_budget" ) public Integer thinkingBudget;
-        @JsonProperty( "thinking_level" )  public String  thinkingLevel;
-    }
-    
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    static class GeminiSafetySetting
-    {
-        GeminiSafetySetting() {}
-        public String category;
-        public String threshold;
-
-        GeminiSafetySetting( String category, String threshold )
-        {
-            this.category  = category;
-            this.threshold = threshold;
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Response model classes
-    // -------------------------------------------------------------------------
-    
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    static class GeminiGenerateContentResponse
-    {
-        GeminiGenerateContentResponse() {}
-        @JsonAlias( "usage_metadata" )
-        public GeminiUsageMetadata   usageMetadata;
-
-        public List<GeminiCandidate> candidates;
-
-        @JsonAlias( "prompt_feedback" )
-        public GeminiPromptFeedback  promptFeedback;
-        
-        @JsonAlias( "response_id")
-        public String responseId;
-    }
-    
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    static class GeminiCandidate
-    {
-        GeminiCandidate() {}
-        public GeminiContent                          content;
-        
-        @JsonProperty( "finishReason" )
-        @JsonAlias( "finish_reason" )
-        public String                                 finishReason;
-        
-        @JsonProperty( "groundingMetadata" )
-        @JsonAlias( "grounding_metadata" )
-        public com.fasterxml.jackson.databind.JsonNode groundingMetadata;
-    }
-    
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    static class GeminiUsageMetadata
-    {
-        GeminiUsageMetadata() {}
-        @JsonAlias( "prompt_token_count" )
-        public Integer promptTokenCount;
-
-        @JsonAlias( "candidates_token_count" )
-        public Integer candidatesTokenCount;
-
-        @JsonAlias( "cached_content_token_count" )
-        public Integer cachedContentTokenCount;
-    }
-    
-    @JsonIgnoreProperties( ignoreUnknown = true )
-    @JsonInclude( JsonInclude.Include.NON_NULL )
-    static class GeminiPromptFeedback
-    {
-        GeminiPromptFeedback() {}
-        @JsonProperty( "block_reason" )
-        public String blockReason;
     }
 }
