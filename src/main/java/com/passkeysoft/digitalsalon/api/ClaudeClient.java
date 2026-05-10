@@ -38,7 +38,9 @@ import java.util.Map;
  * <p>Strict alternating {@code user} / {@code assistant} roles.</p>
  * <ul>
  *   <li>{@link AiResponsePart} with matching modelId → {@code assistant}</li>
- *   <li>Everything else → {@code user}</li>
+ *   <li>{@link ToolCallPart} with matching modelId → {@code assistant}</li>
+ *   <li>Everything else → {@code user} (collapsed into XML via
+ *       {@link #collapseAndBridge(List)})</li>
  * </ul>
  * <p>Tool results travel in a {@code user} message as content blocks of
  * {@code type: "tool_result"} with a {@code tool_use_id} referencing the
@@ -56,6 +58,18 @@ import java.util.Map;
  *   <li>{@code document} — file reference; source type is either
  *       {@code "base64"} (inline bytes) or {@code "file"} (Files API ID)</li>
  * </ul>
+ *
+ * <h2>Exchange iteration strategy</h2>
+ * <p>Exchanges attributable to the target model (via {@link AiResponsePart}
+ * or {@link ToolCallPart} with matching {@code modelId}) are translated
+ * directly to assistant-role {@link ClaudeMessage} objects via
+ * {@link #buildBlocks}. All other Exchanges accumulate in a cache. When an
+ * assistant-role Exchange is encountered, the cache is flushed via
+ * {@link #collapseAndBridge(List)} — producing a single user-role message
+ * containing XML narrative history — before the assistant turn is added.
+ * File references found in cached Exchanges are also accumulated as native
+ * document blocks and prepended to the flushed user message so Claude can
+ * read the actual file content.</p>
  *
  * <h2>Thinking (extended reasoning)</h2>
  * <p>Only available on models where {@link #supportsThinking(String)} is
@@ -540,7 +554,7 @@ public class ClaudeClient extends AIClient
     /**
      * Prefix that all Anthropic Files API file IDs begin with.
      * Used to distinguish a hydrated file ID from a local filesystem path
-     * in {@link #buildBlocks}.
+     * in {@link #buildDocumentBlock}.
      */
     private static final String ANTHROPIC_FILE_ID_PREFIX = "file_";
 
@@ -549,7 +563,7 @@ public class ClaudeClient extends AIClient
      */
     private static final String MULTIPART_BOUNDARY = "DigitalSalonBoundary42";
 
-    private static final int DEFAULT_MAX_TOKENS     = 8192;
+    private static final int DEFAULT_MAX_TOKENS = 8192;
 
     /**
      * Default thinking budget in tokens when reasoning effort is requested
@@ -597,6 +611,17 @@ public class ClaudeClient extends AIClient
      * Builds the Anthropic Messages API JSON request body from a canonical
      * AIRequest and GenerationConfig.
      *
+     * <p>Exchange iteration strategy: Exchanges attributable to the target
+     * model (via {@link AiResponsePart} or {@link ToolCallPart} with matching
+     * {@code modelId}) are translated directly to assistant-role
+     * {@link ClaudeMessage} objects. All other Exchanges accumulate in a
+     * cache. When an assistant-role Exchange is encountered, the cache is
+     * flushed via {@link #collapseAndBridge(List)} — producing a single
+     * user-role message containing XML narrative history — before the
+     * assistant turn is added. File references from cached Exchanges are
+     * accumulated as native document blocks and prepended to the flushed
+     * user message so Claude can read the actual file content.</p>
+     *
      * @param aiRequest        the canonical request
      * @param generationConfig the generation parameters
      * @param modelId          the Claude model to invoke
@@ -611,23 +636,59 @@ public class ClaudeClient extends AIClient
     {
         boolean thinking = supportsThinking( modelId );
 
-        // Step 1: Project roles and build messages from exchanges.
-        List<ClaudeMessage> rawMessages = new ArrayList<>();
+        // Step 1: Walk exchanges, routing assistant-role turns directly and
+        // accumulating user-role turns in a cache for XML collapse.
+        // File references from cached exchanges are accumulated separately
+        // so Claude receives native document blocks alongside the XML narrative.
+        List<ClaudeMessage>     messages      = new ArrayList<>();
+        List<Exchange>          exchangeCache = new ArrayList<>();
+        List<ClaudeBlock>       docBlockCache = new ArrayList<>();
+        List<FileReferencePart> fileRefCache  = new ArrayList<>();
+
         for ( Exchange exchange : aiRequest.exchanges )
         {
-            String            role   = projectRole( exchange, modelId );
-            List<ClaudeBlock> blocks = buildBlocks( exchange, modelId, thinking );
-            if ( !blocks.isEmpty() )
-                rawMessages.add( new ClaudeMessage( role, blocks ) );
+            String role = projectRole( exchange, modelId );
+
+            if ( "assistant".equals( role ) )
+            {
+                // Flush accumulated user-role cache before this assistant turn.
+                flushCache( exchangeCache, docBlockCache, messages );
+
+                // Translate this assistant-role exchange directly.
+                List<ClaudeBlock> blocks = buildBlocks( exchange, modelId,
+                        thinking );
+                if ( !blocks.isEmpty() )
+                    messages.add( new ClaudeMessage( "assistant",
+                            new ArrayList<>( blocks ) ) );
+            }
+            else
+            {
+                // Accumulate file references as native document blocks.
+                // Deduplicate by fileKey — same file should not be passed
+                // twice as a document block in one request.
+                for ( Part part : exchange.parts )
+                {
+                    if ( part instanceof FileReferencePart fileRef )
+                    {
+                        boolean alreadyPresent = fileRefCache.stream()
+                                .anyMatch( fr -> fileRef.fileKey.equals(
+                                        fr.fileKey ) );
+                        if ( !alreadyPresent )
+                        {
+                            fileRefCache.add( fileRef );
+                            docBlockCache.add( buildDocumentBlock( fileRef ) );
+                        }
+                    }
+                }
+                // Accumulate in the exchange cache for XML collapse.
+                exchangeCache.add( exchange );
+            }
         }
 
-        // Step 2: Collapse consecutive same-role messages. Unlike Gemini,
-        // tool pairs do NOT need strict adjacency enforcement here — they
-        // naturally alternate because tool_use is assistant-role and
-        // tool_result is user-role.
-        List<ClaudeMessage> messages = collapseMessages( rawMessages );
+        // Final flush — remaining cached exchanges after the loop ends.
+        flushCache( exchangeCache, docBlockCache, messages );
 
-        // Step 3: Ensure the first message is user role.
+        // Step 2: Ensure the first message is user role.
         if ( messages.isEmpty() )
         {
             messages.add( new ClaudeMessage( "user",
@@ -642,7 +703,7 @@ public class ClaudeClient extends AIClient
                             + "with assistant turn]" ) ) ) );
         }
 
-        // Step 4: Build the request object.
+        // Step 3: Build the request object.
         ClaudeRequest request = new ClaudeRequest();
         request.model     = modelId;
         request.maxTokens = generationConfig != null
@@ -1112,8 +1173,8 @@ public class ClaudeClient extends AIClient
     /**
      * Projects the Anthropic role for an Exchange.
      * AiResponsePart with matching modelId → assistant.
-     * ToolCallPart → assistant.
-     * Everything else → user.
+     * ToolCallPart with matching modelId → assistant.
+     * Everything else → user (will be collapsed into XML narrative).
      */
     private String projectRole( Exchange exchange, String targetModelId )
     {
@@ -1122,10 +1183,57 @@ public class ClaudeClient extends AIClient
             if ( part instanceof AiResponsePart aiPart
                     && targetModelId.equals( aiPart.modelId ) )
                 return "assistant";
-            if ( part instanceof ToolCallPart )
+            if ( part instanceof ToolCallPart tcp
+                    && targetModelId.equals( tcp.participantId ) )
                 return "assistant";
         }
         return "user";
+    }
+
+
+    // =========================================================================
+    // Private — cache flush
+    // =========================================================================
+
+    /**
+     * Flushes the exchange cache and document block cache into a single
+     * user-role {@link ClaudeMessage} and appends it to {@code messages}.
+     *
+     * <p>The flushed user message contains:</p>
+     * <ol>
+     *   <li>All accumulated document blocks from {@code docBlockCache}
+     *       (file references) — placed first so Claude can read the actual
+     *       file content before the XML narrative that references it.</li>
+     *   <li>A single text block containing the XML produced by
+     *       {@link #collapseAndBridge(List)} from the exchange cache.</li>
+     * </ol>
+     *
+     * <p>Does nothing if both caches are empty.</p>
+     *
+     * @param exchangeCache  accumulated non-assistant Exchanges; cleared on return
+     * @param docBlockCache  accumulated document ClaudeBlocks; cleared on return
+     * @param messages       the messages list to append the flushed turn to
+     */
+    private void flushCache( List<Exchange>    exchangeCache,
+                              List<ClaudeBlock> docBlockCache,
+                              List<ClaudeMessage> messages )
+    {
+        if ( exchangeCache.isEmpty() && docBlockCache.isEmpty() )
+            return;
+
+        List<ClaudeBlock> userBlocks = new ArrayList<>( docBlockCache );
+
+        // XML narrative of the collapsed exchange history.
+        if ( !exchangeCache.isEmpty() )
+        {
+            String xml = collapseAndBridge( exchangeCache );
+            userBlocks.add( ClaudeBlock.text( xml ) );
+        }
+
+        messages.add( new ClaudeMessage( "user", userBlocks ) );
+
+        exchangeCache.clear();
+        docBlockCache.clear();
     }
 
 
@@ -1134,29 +1242,71 @@ public class ClaudeClient extends AIClient
     // =========================================================================
 
     /**
-     * Translates the Parts of an Exchange into Anthropic content blocks.
+     * Builds a Claude document content block for a FileReferencePart.
      *
-     * <h2>FileReferencePart handling — dual mode</h2>
      * <p>If {@code fileKey} begins with {@link #ANTHROPIC_FILE_ID_PREFIX}
      * ({@code "file_"}), the file was previously uploaded via the Files API
-     * and is referenced by ID in a {@code {"type":"file","file_id":"..."}}
-     * source. Otherwise, the file is read from the local filesystem and
-     * embedded as base64 in a {@code {"type":"base64",...}} source.</p>
+     * and is referenced by ID. Otherwise, the file is read from the local
+     * filesystem and embedded as base64.</p>
      *
-     * <p>Other key behaviors:</p>
+     * <p>On read failure, returns a text block noting the unavailability
+     * rather than throwing — a missing file should not abort the entire
+     * request.</p>
+     *
+     * @param fileRef the file reference part to convert
+     * @return a document ClaudeBlock; never null
+     */
+    private ClaudeBlock buildDocumentBlock( FileReferencePart fileRef )
+    {
+        if (   fileRef.fileKey != null
+            && fileRef.fileKey.startsWith( ANTHROPIC_FILE_ID_PREFIX ) )
+        {
+            // File was uploaded via the Files API — reference by ID.
+            return ClaudeBlock.documentFileId( fileRef.fileKey );
+        }
+        try
+        {
+            // fileKey is a local filesystem path — read and encode.
+            byte[] bytes = java.nio.file.Files.readAllBytes(
+                    Path.of( fileRef.fileKey ) );
+            String base64 = java.util.Base64.getEncoder()
+                    .encodeToString( bytes );
+            return ClaudeBlock.documentBase64( fileRef.mimeType, base64 );
+        }
+        catch ( java.io.IOException e )
+        {
+            // File not readable — emit a text note rather than failing the request.
+            return ClaudeBlock.text(
+                    "[File not available: " + fileRef.fileKey + "]" );
+        }
+    }
+
+    /**
+     * Translates the Parts of an assistant-role Exchange into Anthropic
+     * content blocks.
+     *
+     * <p>This method is only called for assistant-role exchanges (those
+     * attributable to the target model). User-role exchanges are handled
+     * entirely by {@link #collapseAndBridge(List)} and
+     * {@link #flushCache}.</p>
+     *
+     * <p>Part types handled here:</p>
      * <ul>
      *   <li>{@link AiResponsePart}: if it carries a {@code thoughtSignature},
      *       a {@code thinking} block is prepended before the text block so
-     *       that the model's prior reasoning state is preserved.</li>
+     *       that the model's prior reasoning state is preserved. The text
+     *       is wrapped in a {@code <message>} XML element via
+     *       {@link #formatAsMessage(Part)} for consistent attribution.</li>
      *   <li>{@link ToolCallPart}: becomes a {@code tool_use} block. The
      *       {@code toolCallId} is the Anthropic tool use ID.</li>
-     *   <li>{@link ToolResultPart}: becomes a {@code tool_result} block.
-     *       The {@code toolCallId} references the tool_use block's ID.</li>
-     *   <li>{@link TextPart}: becomes a {@code text} block with attribution
-     *       prefix.</li>
+     *   <li>{@link TextPart}: becomes a {@code text} block wrapped in a
+     *       {@code <message>} XML element via {@link #formatAsMessage(Part)}.</li>
      * </ul>
+     * <p>FileReferencePart, ToolResultPart, and InlineDataPart do not appear
+     * in assistant-role exchanges and are handled by
+     * {@link #buildDocumentBlock} and {@link #flushCache}.</p>
      *
-     * @param exchange      the Exchange to translate
+     * @param exchange      the assistant-role Exchange to translate
      * @param targetModelId the model being invoked
      * @param thinking      true if the model supports extended thinking
      * @return list of ClaudeBlocks, possibly empty
@@ -1169,35 +1319,7 @@ public class ClaudeClient extends AIClient
 
         for ( Part part : exchange.parts )
         {
-            if ( part instanceof FileReferencePart fileRef )
-            {
-                if (   fileRef.fileKey != null
-                    && fileRef.fileKey.startsWith( ANTHROPIC_FILE_ID_PREFIX ) )
-                {
-                    // File was uploaded via the Files API — reference by ID.
-                    blocks.add( ClaudeBlock.documentFileId( fileRef.fileKey ) );
-                }
-                else
-                {
-                    // fileKey is a local filesystem path — read and encode.
-                    try
-                    {
-                        byte[] bytes = java.nio.file.Files.readAllBytes(
-                                Path.of( fileRef.fileKey ) );
-                        String base64 = java.util.Base64.getEncoder()
-                                .encodeToString( bytes );
-                        blocks.add( ClaudeBlock.documentBase64(
-                                fileRef.mimeType, base64 ) );
-                    }
-                    catch ( java.io.IOException e )
-                    {
-                        // File not readable — emit a text note rather than failing
-                        blocks.add( ClaudeBlock.text(
-                                "[File not available: " + fileRef.fileKey + "]" ) );
-                    }
-                }
-            }
-            else if ( part instanceof ToolCallPart toolCall )
+            if ( part instanceof ToolCallPart toolCall )
             {
                 Map<String, Object> args = extractArgs( toolCall.argumentsJson );
                 blocks.add( ClaudeBlock.toolUse(
@@ -1207,6 +1329,8 @@ public class ClaudeClient extends AIClient
             }
             else if ( part instanceof ToolResultPart toolResult )
             {
+                // Tool results from this model's own prior calls are passed
+                // natively as tool_result blocks, not through the XML cache.
                 blocks.add( ClaudeBlock.toolResult(
                         toolResult.toolCallId,
                         toolResult.resultJson ) );
@@ -1222,58 +1346,18 @@ public class ClaudeClient extends AIClient
                     blocks.add( ClaudeBlock.thinking(
                             "", aiPart.thoughtSignature ) );
                 }
-                String attributed = aiPart.formatAttributionPrefix()
-                        + " " + aiPart.text;
-                blocks.add( ClaudeBlock.text( attributed ) );
+                // Wrap text in XML message element for consistent attribution.
+                blocks.add( ClaudeBlock.text( formatAsMessage( part ) ) );
             }
-            else if ( part instanceof TextPart textPart )
+            else if ( part instanceof TextPart )
             {
-                String attributed = textPart.formatAttributionPrefix()
-                        + " " + textPart.text;
-                blocks.add( ClaudeBlock.text( attributed ) );
+                // Wrap text in XML message element for consistent attribution.
+                blocks.add( ClaudeBlock.text( formatAsMessage( part ) ) );
             }
+            // FileReferencePart, InlineDataPart — handled by flushCache().
         }
 
         return blocks;
-    }
-
-
-    // =========================================================================
-    // Private — message collapsing
-    // =========================================================================
-
-    /**
-     * Collapses consecutive same-role messages by merging their content
-     * block lists. Unlike Gemini, there are no tool-pair adjacency
-     * constraints to preserve — tool_use and tool_result blocks naturally
-     * alternate roles (assistant / user).
-     */
-    private List<ClaudeMessage> collapseMessages( List<ClaudeMessage> raw )
-    {
-        List<ClaudeMessage> result = new ArrayList<>();
-
-        for ( ClaudeMessage current : raw )
-        {
-            if ( result.isEmpty() )
-            {
-                result.add( new ClaudeMessage( current.role,
-                        new ArrayList<>( current.content ) ) );
-                continue;
-            }
-
-            ClaudeMessage last = result.getLast();
-            if ( last.role.equals( current.role ) )
-            {
-                last.content.addAll( current.content );
-            }
-            else
-            {
-                result.add( new ClaudeMessage( current.role,
-                        new ArrayList<>( current.content ) ) );
-            }
-        }
-
-        return result;
     }
 
 
