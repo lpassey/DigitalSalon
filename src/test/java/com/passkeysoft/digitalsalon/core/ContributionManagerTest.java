@@ -80,12 +80,12 @@ public class ContributionManagerTest
     static final String ALICE_PID           = ParticipantRecord.sanitize( "Alice Ashford" );
     static final String BOB_PID             = ParticipantRecord.sanitize( "Bob Bergman" );
     static final String CLAUDE_PID          = ParticipantRecord.sanitize( "Claude Sonnet 4.6" );
-    static final String GEMINI_PID          = ParticipantRecord.sanitize( "Gemini Pro" );
+//    static final String GEMINI_PID          = ParticipantRecord.sanitize( "Gemini Pro" );
 
     static final String ALICE_DISPLAY_NAME  = "Alice Ashford";
     static final String BOB_DISPLAY_NAME    = "Bob Bergman";
     static final String CLAUDE_DISPLAY_NAME = "Claude Sonnet 4.6";
-    static final String GEMINI_DISPLAY_NAME = "Gemini Pro";
+//    static final String GEMINI_DISPLAY_NAME = "Gemini Pro";
 
     // -------------------------------------------------------------------------
     // Test content — tests 3–19
@@ -105,7 +105,7 @@ public class ContributionManagerTest
             "{\"content\":\"Appendix B: supplementary data...\"}";
 
     static final String MODEL_ID_CLAUDE    = "claude-sonnet-4-6";
-    static final String MODEL_ID_GEMINI    = "gemini-1.5-pro";
+    static final String MODEL_ID_GEMINI    = "gemini-2.5-flash";
 
     // -------------------------------------------------------------------------
     // Test content — tests 20–25 (consecutive AI response detection)
@@ -118,13 +118,13 @@ public class ContributionManagerTest
 
     static final String CONSEC_AI_PID_FLASH =
             ParticipantRecord.sanitize( "Gemini Flash Consec" );
-    static final String CONSEC_AI_PID_PRO =
-            ParticipantRecord.sanitize( "Gemini Pro Consec" );
+//    static final String CONSEC_AI_PID_PRO =
+//            ParticipantRecord.sanitize( "Gemini Pro Consec" );
     static final String CONSEC_HUMAN_PID =
             ParticipantRecord.sanitize( "Human Consec" );
 
     static final String MODEL_FLASH = "gemini-2.5-flash-consec";
-    static final String MODEL_PRO   = "gemini-3.1-pro-consec";
+//    static final String MODEL_PRO   = "gemini-3.1-pro-consec";
 
     static final String RESPONSE_A = "Consecutive test: first model response.";
     static final String RESPONSE_B =
@@ -312,18 +312,18 @@ public class ContributionManagerTest
         ContributionManager cm      = manager();
         ContributionRecord  contrib = ContributionRecord.forScar(
                 SALON_DIR,
-                GEMINI_PID,
-                "SAFETY_BLOCK",
+                MODEL_ID_GEMINI,
+                "[SAFETY_BLOCK]",
                 "This request was blocked because it contains content that "
                 + "violates Gemini's safety policies regarding academic fraud.",
                 MODEL_ID_GEMINI );
 
-        Acknowledgement ack = cm.add( contrib, GEMINI_DISPLAY_NAME, SALON_ID );
+        Acknowledgement ack = cm.add( contrib, MODEL_ID_GEMINI, SALON_ID );
 
         assertNotEquals( -1, contrib.recordId );
         geminiScarRecordId = contrib.recordId;
         assertTrue( contrib.isScar() );
-        assertEquals( GEMINI_PID, contrib.participantId,
+        assertEquals( MODEL_ID_GEMINI, contrib.participantId,
                 "Scar must be attributed to Gemini, not system" );
         assertNotNull( ack.fullContent,
                 "Scar with explanation must produce a non-null fullContent" );
@@ -536,13 +536,13 @@ public class ContributionManagerTest
         Exchange scarExchange = request.exchanges.get( 2 );
 
         assertEquals( 1, scarExchange.parts.size() );
-        assertEquals( GEMINI_PID, scarExchange.parts.getFirst().participantId );
-        assertInstanceOf( TextPart.class, scarExchange.parts.getFirst() );
+        assertEquals( MODEL_ID_GEMINI, scarExchange.parts.getFirst().participantId );
+        assertInstanceOf( ScarPart.class, scarExchange.parts.getFirst() );
 
-        String scarText = ( ( TextPart ) scarExchange.parts.getFirst() ).text;
-        assertTrue( scarText.startsWith( "[SAFETY_BLOCK]" ),
+        ScarPart scarPart = ( ( ScarPart ) scarExchange.parts.getFirst() );
+        assertTrue( scarPart.failureReason.startsWith( "[SAFETY_BLOCK]" ),
                 "Scar text must begin with [SAFETY_BLOCK]" );
-        assertTrue( scarText.contains( "safety policies" ),
+        assertTrue( scarPart.failureExplanation.contains( "safety policies" ),
                 "Scar text must contain the provider explanation" );
     }
 
@@ -575,7 +575,7 @@ public class ContributionManagerTest
         assertEquals( TOOL_NAME, toolCallPart.toolName );
 
         // Verify modelId is correctly propagated from the contribution record.
-        assertEquals( MODEL_ID_CLAUDE, toolCallPart.modelId,
+        assertEquals( MODEL_ID_CLAUDE, toolCallPart.participantId,
                 "ToolCallPart.modelId must be populated from the contribution" );
     }
 
@@ -670,7 +670,7 @@ public class ContributionManagerTest
                 "=====================================================" );
 
         assertTrue( json.contains( ALICE_PID ) );
-        assertTrue( json.contains( GEMINI_PID ) );
+        assertTrue( json.contains( MODEL_ID_GEMINI ) );
         assertTrue( json.contains( "SAFETY_BLOCK" ) );
         assertTrue( json.contains( TOOL_CALL_ID ) );
     }
