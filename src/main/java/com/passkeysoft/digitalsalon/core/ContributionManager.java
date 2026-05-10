@@ -75,9 +75,9 @@ public class ContributionManager
      */
     static final String DEFAULT_SYSTEM_INSTRUCTION =
             "You are participating in a structured multi-participant academic "
-            + "peer review. Participants are identified by their EV number, "
+            + "peer review. Participants are identified by their contribution number, "
             + "timestamp, and participant ID in the prefix on each contribution. "
-            + "You may refer back to any prior contribution by its EV number. "
+            + "You may refer back to any prior contribution by its contribution number. "
             + "Evaluate arguments on their merits and maintain awareness of "
             + "the full conversation history.";
 
@@ -384,7 +384,7 @@ public class ContributionManager
                 ContributionRecord.SYSTEM_PARTICIPANT_ID,
                 Instant.now(),
                 0,
-                LOST_DATA_SCAR_TEXT ) );
+                LOST_DATA_SCAR_TEXT ));
         return new Exchange( parts );
     }
 
@@ -442,22 +442,23 @@ public class ContributionManager
         {
             // Scars are represented as plain text — the description is
             // formatted for LLM consumption by getScarDescription().
-            parts.add( new TextPart(
-                    contribution.participantId,
-                    timestamp,
-                    contributionId,
-                    contribution.getScarDescription() ) );
+            // was: parts.add( new TextPart( ..., contribution.getScarDescription() ));
+            parts.add( new ScarPart(
+                    contribution.modelId,
+                    Instant.ofEpochMilli( contribution.timestamp ),
+                    contribution.recordId,
+                    contribution.failureReason,
+                    contribution.getScarDescription() ));   // raw explanation, not formatted
         }
         else if ( contribution.isToolCall() )
         {
             parts.add( new ToolCallPart(
-                    contribution.participantId,
+                    contribution.modelId,
                     timestamp,
                     contributionId,
                     contribution.toolCallId,
                     contribution.toolCallName,
-                    contribution.toolParameters,
-                    contribution.modelId ) );
+                    contribution.toolParameters ));
         }
         else if ( contribution.isToolResult() )
         {
@@ -468,7 +469,7 @@ public class ContributionManager
                     contribution.toolCallName,
                     contribution.toolCallId,
                     contribution.toolParameters,
-                    false ) );
+                    false ));
         }
         else if ( contribution.isAiGenerated() )
         {
@@ -484,7 +485,7 @@ public class ContributionManager
                         timestamp,
                         contributionId,
                         contribution.systemInstruction,
-                        InstructionPart.Scope.SYSTEM ) );
+                        InstructionPart.Scope.SYSTEM ));
             }
             if ( contribution.customInstruction != null )
             {
@@ -493,7 +494,7 @@ public class ContributionManager
                         timestamp,
                         contributionId,
                         contribution.customInstruction,
-                        InstructionPart.Scope.CUSTOM ) );
+                        InstructionPart.Scope.CUSTOM ));
             }
 
             // The response text itself, plus all provenance fields needed
@@ -508,7 +509,7 @@ public class ContributionManager
                         utteranceText,
                         contribution.modelId,
                         contribution.thoughtSignature,
-                        contribution.responseId ) );
+                        contribution.responseId ));
             }
         }
         else
@@ -523,7 +524,7 @@ public class ContributionManager
                         timestamp,
                         contributionId,
                         contribution.localFilePath,
-                        deriveMimeType( contribution.originalFilename ) ) );
+                        deriveMimeType( contribution.originalFilename )) );
             }
 
             if ( contribution.hasUtterance() )
@@ -532,7 +533,7 @@ public class ContributionManager
                         contribution.participantId,
                         timestamp,
                         contributionId,
-                        contribution.getUtterance() ) );
+                        contribution.getUtterance() ));
             }
         }
 
@@ -560,15 +561,15 @@ public class ContributionManager
 
         String lower = filename.toLowerCase();
 
-        if ( lower.endsWith( ".pdf" ) )  return "application/pdf";
-        if ( lower.endsWith( ".txt" ) )  return "text/plain";
-        if ( lower.endsWith( ".md" ) )   return "text/markdown";
-        if ( lower.endsWith( ".png" ) )  return "image/png";
+        if ( lower.endsWith( ".pdf" ))  return "application/pdf";
+        if ( lower.endsWith( ".txt" ))  return "text/plain";
+        if ( lower.endsWith( ".md" ))   return "text/markdown";
+        if ( lower.endsWith( ".png" ))  return "image/png";
         if ( lower.endsWith( ".jpg" )
-          || lower.endsWith( ".jpeg" ) ) return "image/jpeg";
-        if ( lower.endsWith( ".json" ) ) return "application/json";
-        if ( lower.endsWith( ".csv" ) )  return "text/csv";
-        if ( lower.endsWith( ".html" ) ) return "text/html";
+          || lower.endsWith( ".jpeg" )) return "image/jpeg";
+        if ( lower.endsWith( ".json" )) return "application/json";
+        if ( lower.endsWith( ".csv" ))  return "text/csv";
+        if ( lower.endsWith( ".html" )) return "text/html";
 
         return "application/octet-stream";
     }
