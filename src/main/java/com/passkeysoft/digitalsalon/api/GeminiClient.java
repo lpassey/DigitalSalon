@@ -53,20 +53,19 @@ import java.time.Duration;
  *   <li>Strict role alternation — contents must strictly alternate user/model</li>
  *   <li>First and last turn must be user</li>
  *   <li>Tool call pairs must remain as separate sequential Content objects</li>
- *   <li>User-role content following a function_response turn gets a synthetic
- *       model bridge turn inserted to restore alternation</li>
  * </ul>
  *
  * <h2>Role projection</h2>
  * <ul>
  *   <li>{@link AiResponsePart} whose {@code modelId} matches target → model</li>
- *   <li>{@link ToolCallPart} → model</li>
- *   <li>Everything else → user</li>
+ *   <li>{@link ToolCallPart} whose {@code modelId} matches target → model</li>
+ *   <li>Everything else → user (collapsed into XML via collapseAndBridge())</li>
  * </ul>
  */
 public class GeminiClient extends AIClient
 {
     private enum ROLE { user, model }
+
     // -------------------------------------------------------------------------
     // Constants
     // -------------------------------------------------------------------------
@@ -399,6 +398,54 @@ public class GeminiClient extends AIClient
         return value instanceof String ? (String) value : null;
     }
 
+    /**
+     * Extracts the args map from a tool parameters JSON string.
+     * If the JSON has the form {@code {"name":"...","args":{...}}}, returns
+     * the value of the {@code "args"} key. Otherwise returns the whole map.
+     *
+     * @param json the tool parameters JSON string; may be null
+     * @return the args map, or an empty map if parsing fails
+     */
+    @SuppressWarnings( "unchecked" )
+    private Map<String, Object> extractArgs( String json )
+    {
+        if ( json == null || json.isBlank() )
+            return Map.of();
+        try
+        {
+            Map<String, Object> map = MAPPER.readValue( json, Map.class );
+            Object args = map.get( "args" );
+            return ( args instanceof Map ) ? (Map<String, Object>) args : map;
+        }
+        catch ( Exception e )
+        {
+            return Map.of();
+        }
+    }
+
+    /**
+     * Extracts the response map from a tool result JSON string.
+     *
+     * @param content the tool result content string; may not be null
+     * @return the response map, or an empty map if parsing fails
+     */
+    private Map<String, Object> extractResponse( String content )
+    {
+        if ( content == null || content.isBlank() )
+            return Map.of();
+        try
+        {
+            Map<String, Object> map = new HashMap<>();
+            map.put( "content", content );
+            return map;
+        }
+        catch ( Exception e )
+        {
+            return Map.of();
+        }
+    }
+
+
     // -------------------------------------------------------------------------
     // Constructors
     // -------------------------------------------------------------------------
@@ -606,6 +653,17 @@ public class GeminiClient extends AIClient
      * <p>Precondition: all {@link FileReferencePart} instances have been
      * hydrated by MCP — {@code fileKey} is a full Gemini file URI.</p>
      *
+     * <p>Exchange iteration strategy: Exchanges attributable to this model
+     * (via {@link AiResponsePart} or {@link ToolCallPart} with matching
+     * {@code modelId}) are translated directly to model-role
+     * {@link GeminiContent} objects. All other Exchanges accumulate in a
+     * cache. When a model-role Exchange is encountered, the cache is flushed
+     * via {@link #collapseAndBridge(List)} — producing a single user-role
+     * turn containing XML narrative history — before the model turn is
+     * added. File references and tool results found in cached Exchanges are
+     * also accumulated in a {@code GeminiPart} list and prepended to the
+     * flushed user turn so Gemini can actually read the referenced content.</p>
+     *
      * @param aiRequest        the canonical, fully hydrated request
      * @param generationConfig the generation parameters for this turn
      * @param modelId          the Gemini model to invoke
@@ -620,26 +678,90 @@ public class GeminiClient extends AIClient
     {
         boolean gemini3 = isGemini3( modelId );
 
-        // Step 1: Project roles and translate Exchanges to GeminiContents.
-        List<GeminiContent> rawContents = new ArrayList<>();
+        // Step 1: Walk exchanges, routing model-role turns directly and
+        // accumulating user-role turns in a cache for XML collapse.
+        // File references and tool results from cached exchanges are
+        // accumulated separately so Gemini can read the actual content.
+        List<GeminiContent> contents        = new ArrayList<>();
+        List<Exchange>      exchangeCache   = new ArrayList<>();
+        List<GeminiPart>    geminiPartsCache = new ArrayList<>();
+        List<FileReferencePart> fileRefCache = new ArrayList<>();
+        // Tracks tool call IDs issued by the target model in this request.
+        // Used to determine whether a ToolResultPart should be emitted
+        // natively or go into the XML narrative.
+        Set<String> nativeToolCallIds = new HashSet<>();
+        
         for ( Exchange exchange : aiRequest.exchanges )
         {
-            ROLE           role  = projectRole( exchange, modelId );
-            List<GeminiPart> parts = buildGeminiParts( exchange, role, gemini3 );
-            if ( !parts.isEmpty() )
-                rawContents.add( new GeminiContent( role.name(), parts ) );
+            ROLE role  = projectRole( exchange, modelId );
+            if ( role == ROLE.model )
+            {
+                // Flush the accumulated user-role cache before this model turn.
+                flushCache( exchangeCache, geminiPartsCache, contents );
+                for ( Part part : exchange.parts )
+                {
+                    if ( part instanceof ToolCallPart tc && tc.toolCallId != null )
+                        nativeToolCallIds.add( tc.toolCallId );
+                }
+                // Translate this model-role exchange directly to GeminiContent.
+                List<GeminiPart> parts = buildGeminiParts( exchange, ROLE.model, gemini3 );
+                if ( !parts.isEmpty() )
+                    contents.add( new GeminiContent( "model", new ArrayList<>( parts ) ) );
+            }
+            else
+            {
+                boolean addToExchangeCache = true;
+                
+                // Also accumulate any file references and tool results as
+                // native GeminiParts so Gemini can read the actual content.
+                for ( Part part : exchange.parts )
+                {
+                    if ( part instanceof FileReferencePart fileRef )
+                    {
+                        // Deduplicate by fileUri — Gemini reads the file for
+                        // every file_data part present, wasting tokens on duplicates.
+                        String uri = fileRef.fileKey;
+                        boolean alreadyPresent = fileRefCache.stream()
+                                .anyMatch( gp -> uri.equals( gp.fileKey ) );
+                        if ( !alreadyPresent )
+                        {
+                            fileRefCache.add( fileRef );
+                            GeminiPart gp = new GeminiPart();
+                            gp.fileData = new GeminiFileData( fileRef.mimeType, uri );
+                            geminiPartsCache.add( gp );
+                        }
+                    }
+                    else if ( part instanceof ToolResultPart toolResult
+                            && nativeToolCallIds.contains( toolResult.toolCallId ))
+                    {
+                        // Tool results from other models must appear as native
+                        // function_response parts so Gemini's tool call
+                        // validation is satisfied.
+                        GeminiFunctionResponse fr = new GeminiFunctionResponse();
+                        fr.name = toolResult.toolName;
+                        if ( gemini3 )
+                            fr.callId = toolResult.toolCallId;
+                        fr.response = extractResponse( toolResult.resultJson );
+                        GeminiPart gp = new GeminiPart();
+                        gp.functionResponse = fr;
+                        geminiPartsCache.add( gp );
+                        addToExchangeCache = false;
+                    }
+                }
+                // Accumulate in the exchange cache for XML collapse.
+                if (addToExchangeCache)
+                    exchangeCache.add( exchange );
+            }
         }
 
-        // Step 2: Collapse consecutive same-role turns, preserving tool pairs,
-        // inserting synthetic bridge turns where needed.
-        List<GeminiContent> contents = collapseAndBridge1( rawContents );
+        // Final flush — any remaining cached exchanges after the loop ends.
+        flushCache( exchangeCache, geminiPartsCache, contents );
 
-        // Step 3: Ensure the first turn is a user turn.
+        // Step 2: Ensure the first turn is a user turn.
         if ( contents.isEmpty() )
         {
             contents.add( new GeminiContent( "user",
-                    List.of( new GeminiPart(
-                            "[System: empty conversation]" ) ) ) );
+                    List.of( new GeminiPart( "[System: empty conversation]" ) ) ) );
         }
         else if ( "model".equals( contents.getFirst().role ) )
         {
@@ -649,7 +771,7 @@ public class GeminiClient extends AIClient
                             + "with model turn]" ) ) ) );
         }
 
-        // Step 4: Inject thought_signature for Gemini 3 models.
+        // Step 3: Inject thought_signature for Gemini 3 models.
         if ( gemini3 )
         {
             String sig = extractThoughtSignature( aiRequest, modelId );
@@ -657,7 +779,7 @@ public class GeminiClient extends AIClient
                 injectThoughtSignature( contents, sig );
         }
 
-        // Step 5: Build system instruction.
+        // Step 4: Build system instruction.
         GeminiContent systemInstruction = null;
         if ( aiRequest.systemInstruction != null
                 && !aiRequest.systemInstruction.isBlank() )
@@ -667,18 +789,18 @@ public class GeminiClient extends AIClient
                     List.of( new GeminiPart( aiRequest.systemInstruction ) ) );
         }
 
-        // Step 6: Build generation config.
+        // Step 5: Build generation config.
         GeminiGenerationConfig geminiGenConfig =
                 buildGeminiGenerationConfig( generationConfig, gemini3 );
 
-        // Step 7: Build tools registry.
+        // Step 6: Build tools registry.
         List<GeminiFunctionDeclarations> tools = buildGeminiTools( aiRequest );
 
-        // Step 8: Build tool_config from GenerationConfig.
+        // Step 7: Build tool_config from GenerationConfig.
         GeminiToolConfig toolConfig =
                 tools.isEmpty() ? null : buildToolConfig( generationConfig );
 
-        // Step 9: Assemble and serialize.
+        // Step 8: Assemble and serialize.
         GeminiGenerateContentRequest request = new GeminiGenerateContentRequest(
                 contents,
                 geminiGenConfig,
@@ -866,7 +988,7 @@ public class GeminiClient extends AIClient
     /**
      * Projects the Gemini role for an Exchange.
      * AiResponsePart with matching modelId → model.
-     * ToolCallPart → model.
+     * ToolCallPart with matching modelId → model.
      * Everything else → user.
      */
     private ROLE projectRole( Exchange exchange, String targetModelId )
@@ -878,10 +1000,58 @@ public class GeminiClient extends AIClient
                 return ROLE.model;
 
             if (   part instanceof ToolCallPart tcp
-                && targetModelId.equals( tcp.modelId ) )
+                && targetModelId.equals( tcp.participantId ) )  // For ToolCallParts the participantId is the modelId
                 return ROLE.model;
         }
         return ROLE.user;
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Private — cache flush
+    // -------------------------------------------------------------------------
+
+    /**
+     * Flushes the exchange cache and GeminiParts cache into a single user-role
+     * {@link GeminiContent} and appends it to {@code contents}.
+     *
+     * <p>The flushed user turn contains:</p>
+     * <ol>
+     *   <li>All accumulated {@link GeminiPart}s from {@code geminiPartsCache}
+     *       (file references and tool results) — placed first so Gemini
+     *       processes them before the narrative text.</li>
+     *   <li>A single text {@link GeminiPart} containing the XML produced by
+     *       {@link #collapseAndBridge(List)} from the exchange cache.</li>
+     * </ol>
+     *
+     * <p>Does nothing if both caches are empty.</p>
+     *
+     * @param exchangeCache    accumulated non-model Exchanges; cleared on return
+     * @param geminiPartsCache accumulated file/tool-result GeminiParts; cleared on return
+     * @param contents         the contents list to append the flushed turn to
+     */
+    private void flushCache( List<Exchange>   exchangeCache,
+                             List<GeminiPart> geminiPartsCache,
+                             List<GeminiContent> contents )
+    {
+        if ( exchangeCache.isEmpty() && geminiPartsCache.isEmpty() )
+            return;
+        
+        // File references and tool results first — Gemini must see the
+        // actual content before the XML narrative that references it.
+        List<GeminiPart> userParts = new ArrayList<>( geminiPartsCache );
+
+        // XML narrative of the collapsed exchange history.
+        if ( !exchangeCache.isEmpty() )
+        {
+            String xml = collapseAndBridge( exchangeCache );
+            userParts.add( new GeminiPart( xml ) );
+        }
+
+        contents.add( new GeminiContent( "user", userParts ) );
+
+        exchangeCache.clear();
+        geminiPartsCache.clear();
     }
 
 
@@ -890,14 +1060,21 @@ public class GeminiClient extends AIClient
     // -------------------------------------------------------------------------
 
     /**
-     * Translates the Parts of an Exchange into Gemini wire-format Parts.
+     * Translates the Parts of a model-role Exchange into Gemini wire-format
+     * Parts.
+     *
+     * <p>This method is only called for model-role exchanges (those
+     * attributable to the target model). User-role exchanges are handled
+     * entirely by {@link #collapseAndBridge(List)} and
+     * {@link #flushCache}.</p>
      *
      * <p>ToolCallPart: argumentsJson may contain a full
      * {@code {"name":"...","args":{...}}} wrapper — if so, only the
      * {@code args} sub-object is used. This unwrapping is GeminiClient's
      * responsibility; ContributionManager stays canonical.</p>
      *
-     * @param exchange the Exchange to translate
+     * @param exchange the model-role Exchange to translate
+     * @param role     the projected role (always ROLE.model for this path)
      * @param gemini3  true if the target model is Gemini 3.x
      * @return list of GeminiParts, possibly empty
      */
@@ -908,212 +1085,34 @@ public class GeminiClient extends AIClient
 
         for ( Part part : exchange.parts )
         {
-            if ( part instanceof FileReferencePart fileRef )
+            if ( part instanceof ToolCallPart toolCall )
             {
-                // fileKey is the full URI returned by uploadFile()
-                GeminiFileData fileData = new GeminiFileData(
-                        fileRef.mimeType, fileRef.fileKey );
+                GeminiFunctionCall fc = new GeminiFunctionCall();
+                fc.name = toolCall.toolName;
+                if (gemini3)
+                    fc.id = toolCall.toolCallId;
+                
+                // argumentsJson may be {"name":"ReadFile","args":{...}}
+                // or just {"path":"..."}. Extract "args" sub-object if present.
+                fc.args = extractArgs( toolCall.argumentsJson );
+                
                 GeminiPart gp = new GeminiPart();
-                gp.fileData = fileData;
+                gp.functionCall = fc;
                 geminiParts.add( gp );
             }
-            else if ( part instanceof ToolCallPart toolCall )
+            else if ( part instanceof AiResponsePart aiPart )
             {
-                if (role == ROLE.user)
-                {
-                    String attributed = toolCall.formatAttributionPrefix()
-                            + " [TOOL CALL: " + toolCall.toolName
-                            + "| ARGS: " + toolCall.argumentsJson
-                            + "]";
-                    geminiParts.add( new GeminiPart( attributed ) );
-                }
-                else
-                {
-                    GeminiFunctionCall fc = new GeminiFunctionCall();
-                    fc.name = toolCall.toolName;
-                    if (gemini3)
-                        fc.id = toolCall.toolCallId;
-
-                    // argumentsJson may be {"name":"ReadFile","args":{...}}
-                    // or just {"path":"..."}. Extract "args" sub-object if present.
-                    fc.args = extractArgs( toolCall.argumentsJson );
-
-                    GeminiPart gp = new GeminiPart();
-                    gp.functionCall = fc;
-                    geminiParts.add( gp );
-                }
-            }
-            else if ( part instanceof ToolResultPart toolResult )
-            {
-                if (role == ROLE.user)
-                {
-                    String attributed = toolResult.formatAttributionPrefix()
-                            + " [TOOL RESULTS: " + toolResult.toolName
-                            + "| RESULTS: " + toolResult.resultJson
-                            + "]";
-                    geminiParts.add( new GeminiPart( attributed ) );
-                }
-                else
-                {
-
-                    GeminiFunctionResponse fr = new GeminiFunctionResponse();
-                    fr.name = toolResult.toolName;
-                    if (gemini3)
-                        fr.callId = toolResult.toolCallId;
-
-                    // resultJson may contain a wrapper — extract "response"
-                    // sub-object if present, otherwise use as-is.
-                    fr.response = extractResponse( toolResult.resultJson );
-                    GeminiPart gp = new GeminiPart();
-                    gp.functionResponse = fr;
-                    geminiParts.add( gp );
-                }
+                geminiParts.add( new GeminiPart( formatAsMessage( part ) ) );
             }
             else if ( part instanceof TextPart textPart )
             {
-                String attributed = textPart.formatAttributionPrefix()
-                        + " " + textPart.text;
-                geminiParts.add( new GeminiPart( attributed ) );
+                geminiParts.add( new GeminiPart( formatAsMessage( part ) ) );
             }
+            // FileReferencePart, ToolResultPart, InlineDataPart do not appear
+            // in model-role exchanges and are handled by flushCache().
         }
-
         return geminiParts;
     }
-
-    /**
-     * Extracts the args map from a tool parameters JSON string.
-     * If the JSON has the form {@code {"name":"...","args":{...}}}, returns
-     * the value of the {@code "args"} key. Otherwise returns the whole map.
-     *
-     * @param json the tool parameters JSON string; may be null
-     * @return the args map, or an empty map if parsing fails
-     */
-    @SuppressWarnings( "unchecked" )
-    private Map<String, Object> extractArgs( String json )
-    {
-        if ( json == null || json.isBlank() )
-            return Map.of();
-        try
-        {
-            Map<String, Object> map = MAPPER.readValue( json, Map.class );
-            Object args = map.get( "args" );
-            return ( args instanceof Map ) ? (Map<String, Object>) args : map;
-        }
-        catch ( Exception e )
-        {
-            return Map.of();
-        }
-    }
-
-    /**
-     * Extracts the response map from a tool result JSON string.
-     * If the JSON has the form {@code {"name":"...","response":{...}}},
-     * returns the value of the {@code "response"} key. Otherwise returns
-     * the whole map.
-     *
-     * @param content the tool result content string; may not be null
-     * @return the response map, or an empty map if parsing fails
-     */
-    private Map<String, Object> extractResponse( String content )
-    {
-        if ( content == null || content.isBlank() )
-            return Map.of();
-        try
-        {
-            Map<String, Object> map = new HashMap<>();
-            map.put( "content", content );  //MAPPER.readValue( json, Map.class );
-            return map;
-//            Object response = map.get( "response" );
-//            return ( response instanceof Map )
-//                    ? (Map<String, Object>) response
-//                    : map;
-        }
-        catch ( Exception e )
-        {
-            return Map.of();
-        }
-    }
-
-
-    // -------------------------------------------------------------------------
-    // Private — role collapse and bridge
-    // -------------------------------------------------------------------------
-
-    /**
-     * Collapses consecutive same-role Contents and inserts synthetic model
-     * bridge turns where needed to maintain strict role alternation.
-     *
-     * <p>Tool call pairs are never collapsed. A user-role turn immediately
-     * following a function_response turn gets a synthetic model bridge.</p>
-     */
-    private List<GeminiContent> collapseAndBridge1(
-            List<GeminiContent> rawContents )
-    {
-        List<GeminiContent> result = new ArrayList<>();
-
-        for ( GeminiContent current : rawContents )
-        {
-            if ( result.isEmpty() )
-            {
-                result.add( new GeminiContent( current.role,
-                        new ArrayList<>( current.parts ) ) );
-                continue;
-            }
-
-            GeminiContent last = result.getLast();
-            if ( last.role.equals( current.role ))
-            {
-                if ("user".equals( current.role ))
-                {
-                    // User parts can usually be safely added to a single turn
-                    for (GeminiPart part : current.parts)
-                    {
-                        repeat:
-                        if (part.fileData != null
-                                && part.fileData.fileUri != null
-                                && !part.fileData.fileUri.isBlank()
-                        )
-                        {
-                            // however, if it's a filedata part, check for duplicates
-                            for (GeminiPart oldPart : last.parts)
-                            {
-                                if (part.fileData.fileUri.equals( oldPart.fileData.fileUri ))
-                                    break repeat;
-                            }
-                            last.parts.add( part );
-                        }
-                        else
-                            // Not filedata, just add it.
-                            last.parts.add( part );
-                    }
-                }
-                // As a consequence of the second if statement, if two model
-                // messages occur consecutively the second will be omitted.
-            }
-            else    // different roles, start a new turn
-            {
-                result.add( new GeminiContent( current.role,
-                        new ArrayList<>( current.parts ) ) );
-            }
-        }
-
-        return result;
-    }
-
-    /*
-    // TODO: obsolete methods preserved here for short-term history
-    private boolean isFunctionCallTurn( GeminiContent content )
-    {
-        if ( content.parts == null || content.parts.isEmpty() ) return false;
-        return content.parts.stream().allMatch( p -> p.functionCall != null );
-    }
-
-    private boolean isFunctionResponseTurn( GeminiContent content )
-    {
-        if ( content.parts == null || content.parts.isEmpty() ) return false;
-        return content.parts.stream().allMatch( p -> p.functionResponse != null );
-    }
-    */
 
 
     // -------------------------------------------------------------------------
@@ -1456,7 +1455,6 @@ public class GeminiClient extends AIClient
             // Parse the page response
             try
             {
-
                 @SuppressWarnings( "unchecked" )
                 java.util.Map<String, Object> pageMap =
                         MAPPER.readValue( body, java.util.Map.class );

@@ -11,10 +11,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 
 /**
  * AIClient implementation for the Anthropic Messages API.
@@ -644,7 +641,11 @@ public class ClaudeClient extends AIClient
         List<Exchange>          exchangeCache = new ArrayList<>();
         List<ClaudeBlock>       docBlockCache = new ArrayList<>();
         List<FileReferencePart> fileRefCache  = new ArrayList<>();
-
+        // Tracks tool call IDs issued by the target model in this request.
+        // Used to determine whether a ToolResultPart should be emitted
+        // natively or go into the XML narrative.
+        Set<String> nativeToolCallIds = new HashSet<>();
+        
         for ( Exchange exchange : aiRequest.exchanges )
         {
             String role = projectRole( exchange, modelId );
@@ -653,7 +654,14 @@ public class ClaudeClient extends AIClient
             {
                 // Flush accumulated user-role cache before this assistant turn.
                 flushCache( exchangeCache, docBlockCache, messages );
-
+                
+                // Track tool call IDs so matching tool results can be
+                // identified as native when encountered later.
+                for ( Part part : exchange.parts )
+                {
+                    if ( part instanceof ToolCallPart tc && tc.toolCallId != null )
+                        nativeToolCallIds.add( tc.toolCallId );
+                }
                 // Translate this assistant-role exchange directly.
                 List<ClaudeBlock> blocks = buildBlocks( exchange, modelId,
                         thinking );
@@ -663,6 +671,8 @@ public class ClaudeClient extends AIClient
             }
             else
             {
+                boolean addToExchangeCache = true;
+                
                 // Accumulate file references as native document blocks.
                 // Deduplicate by fileKey — same file should not be passed
                 // twice as a document block in one request.
@@ -679,9 +689,18 @@ public class ClaudeClient extends AIClient
                             docBlockCache.add( buildDocumentBlock( fileRef ) );
                         }
                     }
+                    else if ( part instanceof ToolResultPart tr
+                            && nativeToolCallIds.contains( tr.toolCallId ) )
+                    {
+                        // Matching tool call was native — emit result natively.
+                        docBlockCache.add( ClaudeBlock.toolResult(
+                                tr.toolCallId, tr.resultJson ) );
+                        addToExchangeCache = false;
+                    }
                 }
                 // Accumulate in the exchange cache for XML collapse.
-                exchangeCache.add( exchange );
+                if (addToExchangeCache)
+                    exchangeCache.add( exchange );
             }
         }
 
@@ -695,9 +714,9 @@ public class ClaudeClient extends AIClient
                     List.of( ClaudeBlock.text(
                             "[System: empty conversation]" ) ) ) );
         }
-        else if ( "assistant".equals( messages.get( 0 ).role ) )
+        else if ( "assistant".equals( messages.getFirst().role ) )
         {
-            messages.add( 0, new ClaudeMessage( "user",
+            messages.addFirst( new ClaudeMessage( "user",
                     List.of( ClaudeBlock.text(
                             "[System: conversation history begins "
                             + "with assistant turn]" ) ) ) );
