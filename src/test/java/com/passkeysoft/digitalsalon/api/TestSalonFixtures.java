@@ -157,11 +157,6 @@ public class TestSalonFixtures
     public static final String GEMINI_PRO_THOUGHT_SIGNATURE =
             "dGhvdWdodC1zaWduYXR1cmUtZm9yLXBybw==";
 
-    /** Tool call response text shared by all target models (contribution 9). */
-    public static final String TARGET_TOOL_RESPONSE =
-            "Having read Appendix A, I agree with the earlier analysis. "
-            + "The convergence proof does not address emergence directly.";
-
     public static final String TOOL_CALL_ID = "tool-call-shared-test-001";
 
     public static final String TOOL_PARAMS =
@@ -429,7 +424,8 @@ public class TestSalonFixtures
         // user:new-prompt, which all providers reject.
         r = ContributionRecord.forAiResponse(
                 SALON_DIR, targetPid,
-                TARGET_TOOL_RESPONSE,
+                "Having read Appendix A, I agree with the earlier analysis. "
+                        + "The convergence proof does not address emergence directly.",
                 targetModel, getResponseId(),
                 0.7, 0.95, 640, 156, 0, null );
         manager.add( r, targetDisplayName, SALON_ID );
