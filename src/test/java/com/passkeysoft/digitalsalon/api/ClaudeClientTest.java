@@ -423,7 +423,7 @@ public class ClaudeClientTest
         assertTrue( response.isToolCall() );
         assertEquals( 1, response.toolCalls.size() );
 
-        AIResponse.ToolCallResult toolCall = response.toolCalls.get( 0 );
+        AIResponse.ToolCallResult toolCall = response.toolCalls.getFirst();
         assertEquals( "toolu_01A09q90qw90lq917835lq9", toolCall.toolCallId,
                 "toolCallId must be populated from tool_use id — "
                 + "Anthropic tool use IDs are stable and must be round-tripped" );

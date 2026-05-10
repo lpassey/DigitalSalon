@@ -119,10 +119,9 @@ public class TestSalonFixtures
     public static final String MODEL_GEMINI_PRO   = "gemini-3.1-pro-preview";
     public static final String MODEL_CLAUDE       = "claude-sonnet-4-6";
     public static final String MODEL_OPENAI       = "gpt-4o";
-
-    public static final String PROVIDER_GEMINI    = "GEMINI";
-    public static final String PROVIDER_ANTHROPIC = "ANTHROPIC";
-    public static final String PROVIDER_OPENAI    = "OPENAI";
+    
+    /** Foreign model used to test XML rendering of non-target tool calls. */
+    public static final String MODEL_GROK          = "grok-4-0709";
 
 
     // =========================================================================
@@ -416,7 +415,7 @@ public class TestSalonFixtures
         r = ContributionRecord.forToolResult(
                 SALON_DIR, ContributionRecord.SYSTEM_PARTICIPANT_ID,
                 "ReadFile", TOOL_CALL_ID, TOOL_RESULT, null, null );
-        manager.add( r, "system", SALON_ID );
+        manager.add( r, "mcp", SALON_ID );
 
         // 9. Target model response after the tool call. Every provider
         // requires a model turn after a tool result before the next user
@@ -458,8 +457,45 @@ public class TestSalonFixtures
                 0.8, 0.95, 800, 96, 0, null );
         r.thoughtSignature = GEMINI_PRO_THOUGHT_SIGNATURE;
         manager.add( r, "Gemini Pro", SALON_ID );
-
-        // 14. Alice final question
+        
+        // 14. Alice asks Grok to search the web. MODEL_GROK is a foreign model
+        // for both Gemini and Claude clients — neither owns this tool call,
+        // so both will express it and its result in XML narrative rather
+        // than as native tool_use / tool_result blocks.
+        r = ContributionRecord.forHumanStatement(
+                SALON_DIR, ALICE_PID,
+                "Grok, can you search the web for recent papers on "
+                        + "morphogenetic emergence?",
+                MODEL_GROK, null );
+        manager.add( r, "Alice Ashford", SALON_ID );
+        
+        // 15. Grok tool call (WebSearch) — foreign to both Gemini and Claude.
+        r = ContributionRecord.forToolCall(
+                SALON_DIR, MODEL_GROK,
+                "WebSearch", "foreign-test-001",
+                "{\"args\":{\"query\":\"morphogenesis emergence algorithms\"}}",
+                MODEL_GROK, getResponseId() );
+        manager.add( r, "Grok", SALON_ID );
+        
+        // 16. MCP tool result for Grok's WebSearch.
+        r = ContributionRecord.forToolResult(
+                SALON_DIR, ContributionRecord.SYSTEM_PARTICIPANT_ID,
+                "WebSearch", "foreign-test-001",
+                "WebSearch results: 3 recent papers found on morphogenetic "
+                        + "emergence in sorting algorithms.",
+                null, null );
+        manager.add( r, "system", SALON_ID );
+        
+        // 17. Grok text response after the WebSearch.
+        r = ContributionRecord.forAiResponse(
+                SALON_DIR, MODEL_GROK,
+                "Based on the search results, recent literature supports the view "
+                        + "that emergence requires explicit measurement criteria beyond convergence.",
+                MODEL_GROK, getResponseId(),
+                0.7, 0.95, 400, 80, 0, null );
+        manager.add( r, "Grok", SALON_ID );
+        
+        // 18. Alice final question
         r = ContributionRecord.forHumanStatement(
                 SALON_DIR, ALICE_PID, ALICE_FINAL_QUESTION,
                 MODEL_GEMINI_FLASH, null );

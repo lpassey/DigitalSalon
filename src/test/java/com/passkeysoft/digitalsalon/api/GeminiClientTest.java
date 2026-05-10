@@ -124,11 +124,11 @@ public class GeminiClientTest
 
     @Test
     @Order( 1 )
-    void buildRequest_fullHistory_returns11Exchanges() throws Exception
+    void buildRequest_fullHistory_returns14Exchanges() throws Exception
     {
         AIRequest request = TestSalonFixtures.buildFullRequest();
         assertNotNull( request );
-        assertEquals( 14, request.exchanges.size() );
+        assertEquals( 18, request.exchanges.size() );
     }
 
     @Test
@@ -141,7 +141,7 @@ public class GeminiClientTest
         Exchange exchange = request.exchanges.get( 2 );
         assertEquals( 1, exchange.parts.size() );
 
-        Part part = exchange.parts.get( 0 );
+        Part part = exchange.parts.getFirst();
         assertInstanceOf( AiResponsePart.class, part );
 
         AiResponsePart aiPart = (AiResponsePart) part;
@@ -326,7 +326,7 @@ public class GeminiClientTest
         assertNotNull( parsed.systemInstruction );
         assertNotNull( parsed.systemInstruction.parts );
         assertFalse( parsed.systemInstruction.parts.isEmpty() );
-        assertTrue( parsed.systemInstruction.parts.get( 0 ).text
+        assertTrue( parsed.systemInstruction.parts.getFirst().text
                 .contains( "peer review" ) );
     }
 
@@ -489,7 +489,7 @@ public class GeminiClientTest
         assertTrue( response.isToolCall() );
         assertEquals( 1, response.toolCalls.size() );
 
-        AIResponse.ToolCallResult toolCall = response.toolCalls.get( 0 );
+        AIResponse.ToolCallResult toolCall = response.toolCalls.getFirst();
         assertEquals( "ReadFile", toolCall.toolName );
         assertNotNull( toolCall.toolCallId,
                 "Gemini public API should return a random UUID on function_call" );
