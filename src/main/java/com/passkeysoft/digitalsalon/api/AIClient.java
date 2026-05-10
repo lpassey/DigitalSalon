@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.passkeysoft.digitalsalon.dto.*;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import java.net.http.HttpClient;
@@ -277,17 +278,16 @@ public abstract class AIClient
      * returned string is injected as the text content of a single
      * user-role turn in the provider's native wire format.</p>
      *
-     * <p>The XML faithfully represents the conversation as it occurred —
-     * every Exchange in the list appears as one or more {@code <message>}
-     * elements in {@code contribution} order. A FILE and TEXT from the
-     * same contribution share the same {@code contribution} attribute value.
-     * TOOL_CALL and its TOOL_RESULT are always adjacent siblings linked by
-     * {@code tool-call-id}. SCARs immediately follow the contribution that
-     * triggered them.</p>
+     * <p>FILE and TEXT parts within the same Exchange are combined into a
+     * single {@code <message type="TEXT">} element. Each file reference
+     * appears as a {@code <file-name>} child element, followed by the
+     * CDATA text body. If an Exchange has file references but no text,
+     * a synthetic "A file was uploaded." text is used. File references
+     * without an accompanying text part still produce a combined message
+     * rather than a standalone FILE message.</p>
      *
      * <p>Subclasses may override this method to produce a non-XML structure
-     * appropriate for their provider — {@code OpenAiClient} overrides it
-     * to produce a plain-text or JSON representation instead.</p>
+     * appropriate for their provider.</p>
      *
      * @param exchanges the accumulated non-target Exchanges to collapse;
      *                  never null, never empty
@@ -300,14 +300,87 @@ public abstract class AIClient
         
         for ( Exchange exchange : exchanges )
         {
+            // --- Collect parts by type within this Exchange ---
+            List<FileReferencePart> fileRefs  = new ArrayList<>();
+            TextPart                textPart  = null;
+            List<Part>              otherParts = new ArrayList<>();
+            
             for ( Part part : exchange.parts )
             {
+                if ( part instanceof FileReferencePart frp )
+                    fileRefs.add( frp );
+                else if ( part instanceof TextPart tp )
+                    textPart = tp;
+                else
+                    otherParts.add( part );
+            }
+            
+            // --- Emit non FILE+TEXT parts
+            for ( Part part : otherParts )
+            {
                 appendMessageElement( xml, part );
+            }
+            
+            // --- Emit combined FILE+TEXT message if any file refs present ---
+            if ( !fileRefs.isEmpty() )
+            {
+                // Use existing text if present; synthesize if not.
+                String text = (textPart != null)
+                              ? textPart.text
+                              : "A file was uploaded.";
+                
+                // Attribution comes from the text part if present,
+                // otherwise from the first file ref part.
+                Part attribution = (textPart != null)
+                                   ? textPart
+                                   : fileRefs.getFirst();
+                
+                appendFileTextMessage( xml, fileRefs, text, attribution );
+            }
+            else if ( textPart != null )
+            {
+                // Plain text message — no file references in this Exchange.
+                appendMessageElement( xml, textPart );
             }
         }
         
         xml.append( "</conversation>" );
         return xml.toString();
+    }
+    
+    /**
+     * Appends a combined file-and-text {@code <message>} element.
+     * {@code <file-name>} children appear first (in encounter order),
+     * followed by the CDATA text body.
+     *
+     * @param xml         the buffer to append to
+     * @param fileRefs    the file reference parts to emit as {@code <file-name>} children
+     * @param text        the text content for the CDATA body
+     * @param attribution the Part whose contributionId, participantId, and
+     *                    timestamp are used for the message attributes
+     */
+    private void appendFileTextMessage( StringBuilder         xml,
+            List<FileReferencePart> fileRefs,
+            String                text,
+            Part                  attribution )
+    {
+        xml.append( "    <message" )
+                .append( " contribution=\"" ).append( attribution.contributionId ).append( "\"" )
+                .append( " type=\"TEXT\"" )
+                .append( " participant=\"" ).append( attribution.participantId ).append( "\"" )
+                .append( " timestamp=\"" ).append( attribution.timestamp ).append( "\"" )
+                .append( ">\n" );
+        
+        // File references first, text last.
+        for ( FileReferencePart fileRef : fileRefs )
+        {
+            xml.append( "        <file-name>" )
+                    .append( extractFilename( fileRef.fileKey ) )
+                    .append( "</file-name>\n" );
+        }
+        
+        xml.append( "        <![CDATA[" ).append( text ).append( "]]>\n" );
+        xml.append( "    </message>\n" );
     }
     
     /**
@@ -359,15 +432,45 @@ public abstract class AIClient
             xml.append( "        <tool-call-id>" ).append( tr.toolCallId ).append( "</tool-call-id>\n" );
             xml.append( "        <content><![CDATA[" ).append( tr.resultJson ).append( "]]></content>\n" );
         }
-        else if ( part instanceof AiResponsePart scar )
+        else if ( part instanceof ScarPart scar )
         {
-            // AiResponsePart used as SCAR — failureReason carried in text
-            xml.append( "        <failure-reason>" ).append( scar.modelId ).append( "</failure-reason>\n" );
-            xml.append( "        <failure-text><![CDATA[" ).append( scar.text ).append( "]]></failure-text>\n" );
+            xml.append( "        <failure-reason>" )
+                    .append( scar.failureReason )
+                    .append( "</failure-reason>\n" );
+            if ( scar.failureExplanation != null )
+            {
+                xml.append( "        <failure-text><![CDATA[" )
+                        .append( scar.failureExplanation )
+                        .append( "]]></failure-text>\n" );
+            }
         }
-        
         xml.append( "    </message>\n" );
     }
+    
+    /**
+     * Formats a Part as a complete XML {@code <message>} element.
+     *
+     * <p>This is the canonical attribution format for all non-target
+     * exchanges passed to a provider. The returned string is a complete
+     * self-contained {@code <message>} element consistent with the
+     * {@code <conversation>} schema produced by
+     * {@link #collapseAndBridge(List)}.</p>
+     *
+     * <p>Subclasses may override this method to produce a provider-specific
+     * attribution format. {@code ChatCompletionsClient} overrides it to
+     * produce the {@code [EV | timestamp | participant]} prefix format
+     * instead of XML.</p>
+     *
+     * @param part the Part to format; must not be null
+     * @return a complete {@code <message>} element string
+     */
+    protected String formatAsMessage( Part part )
+    {
+        StringBuilder sb = new StringBuilder();
+        appendMessageElement( sb, part );
+        return sb.toString();
+    }
+    
     
     /**
      * Returns the XML message type string for the given Part.
@@ -378,7 +481,8 @@ public abstract class AIClient
         if ( part instanceof InlineDataPart )    return "DATA";
         if ( part instanceof ToolCallPart )      return "TOOL_CALL";
         if ( part instanceof ToolResultPart )    return "TOOL_RESULT";
-        if ( part instanceof AiResponsePart )    return "SCAR";
+        if ( part instanceof ScarPart )          return "SCAR";
+        // default
         return "TEXT";
     }
     
