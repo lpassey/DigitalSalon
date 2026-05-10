@@ -106,9 +106,8 @@ public class AiResponsePart extends TextPart
                 ? text.substring( 0, 60 ) + "..."
                 : text;
         return String.format(
-                "AiResponsePart[%s / %s ]: %s",
+                "AiResponsePart[%s]: %s",
                 modelId,
-                formatAttributionPrefix(),
                 preview );
     }
 }

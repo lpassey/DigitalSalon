@@ -47,41 +47,30 @@ public class ToolCallPart extends Part
      * Must conform to the tool's declared input schema.
      */
     public final String argumentsJson;
-    
-    /**
-     * The model ID that issued this tool call. Used by AIClient subclasses
-     * to determine tool call ownership — a tool call is owned by the target
-     * model if this field matches the model being invoked. Nullable for
-     * legacy contributions predating §4.10.
-     */
-    public final String modelId;
-    
+ 
     /**
      * Constructs a ToolCallPart with the given attribution, timestamp,
      * contribution ID, tool call ID, tool name, arguments, and model ID.
      *
-     * @param participantId  the AI participant that is requesting the
+     * @param modelId  the AI participant that is requesting the
      *                       tool invocation
      * @param timestamp      when this tool call was made
      * @param contributionId       the database record ID of this contribution
      * @param toolCallId     unique ID linking this call to its result
      * @param toolName       the name of the tool to invoke
      * @param argumentsJson  the tool arguments as a JSON string
-     * @param modelId        the model that issued this tool call; nullable
      */
-    public ToolCallPart( String participantId,
+    public ToolCallPart( String modelId,
                          Instant timestamp,
                          int     contributionId,
                          String toolCallId,
                          String toolName,
-                         String argumentsJson,
-                         String  modelId )
+                         String argumentsJson )
     {
-        super( participantId, timestamp, contributionId );
+        super( modelId, timestamp, contributionId );
         this.toolCallId     = toolCallId;
         this.toolName       = toolName;
         this.argumentsJson  = argumentsJson;
-        this.modelId = modelId;
     }
 
     @Override

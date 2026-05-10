@@ -109,7 +109,7 @@ public class InstructionPart extends TextPart
         return String.format(
                 "InstructionPart[%s @ %s]: %s",
                 scope,
-                formatAttributionPrefix(),
+                participantId,
                 preview );
     }
 }
