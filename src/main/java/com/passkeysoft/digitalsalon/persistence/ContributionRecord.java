@@ -85,7 +85,7 @@ public class ContributionRecord extends Record<ContributionRecord>
      * participants use their own participant IDs even when fulfilling tool
      * requests.
      */
-    public static final String SYSTEM_PARTICIPANT_ID = "system";
+    public static final String SYSTEM_PARTICIPANT_ID = "mcp";
     
     
     // -------------------------------------------------------------------------
