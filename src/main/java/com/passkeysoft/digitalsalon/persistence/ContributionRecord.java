@@ -466,7 +466,7 @@ public class ContributionRecord extends Record<ContributionRecord>
         }
          */
         ContributionRecord record = new ContributionRecord( salonDirectory );
-        record.participantId  = participantId;
+        record.participantId  = modelId;
         record.toolCallId     = toolCallId;
         record.toolCallName   = toolCallName;
         record.toolParameters = toolParameters;
