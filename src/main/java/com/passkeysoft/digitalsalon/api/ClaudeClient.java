@@ -34,25 +34,27 @@ import java.util.*;
  * <h2>Role convention</h2>
  * <p>Strict alternating {@code user} / {@code assistant} roles.</p>
  * <ul>
- *   <li>{@link AiResponsePart} with matching modelId → {@code assistant}</li>
- *   <li>{@link ToolCallPart} with matching modelId → {@code assistant}</li>
- *   <li>Everything else → {@code user} (collapsed into XML via
+ *   <li>{@link AiResponsePart} with matching modelId &rarr; {@code assistant}</li>
+ *   <li>{@link ToolCallPart} with matching modelId &rarr; {@code assistant}</li>
+ *   <li>Everything else &rarr; {@code user} (collapsed into XML via
  *       {@link #collapseAndBridge(List)})</li>
  * </ul>
  * <p>Tool results travel in a {@code user} message as content blocks of
  * {@code type: "tool_result"} with a {@code tool_use_id} referencing the
- * corresponding tool call.</p>
+ * corresponding tool call &mdash; but only when the matching tool call was itself
+ * native (i.e., made by the target model). Tool results whose matching call
+ * was made by another model appear in the XML narrative only.</p>
  *
  * <h2>Content block types</h2>
  * <ul>
- *   <li>{@code text} — plain text; may carry {@code citations} (ignored)</li>
- *   <li>{@code thinking} — extended reasoning block; carries opaque
+ *   <li>{@code text} &mdash; plain text; may carry {@code citations} (ignored)</li>
+ *   <li>{@code thinking} &mdash; extended reasoning block; carries opaque
  *       {@code thinking} text and a {@code signature} for round-tripping</li>
- *   <li>{@code tool_use} — tool call from the model; carries {@code id},
+ *   <li>{@code tool_use} &mdash; tool call from the model; carries {@code id},
  *       {@code name}, and {@code input} map</li>
- *   <li>{@code tool_result} — tool result from the client; carries
+ *   <li>{@code tool_result} &mdash; tool result from the client; carries
  *       {@code tool_use_id} and {@code content}</li>
- *   <li>{@code document} — file reference; source type is either
+ *   <li>{@code document} &mdash; file reference; source type is either
  *       {@code "base64"} (inline bytes) or {@code "file"} (Files API ID)</li>
  * </ul>
  *
@@ -62,18 +64,27 @@ import java.util.*;
  * directly to assistant-role {@link ClaudeMessage} objects via
  * {@link #buildBlocks}. All other Exchanges accumulate in a cache. When an
  * assistant-role Exchange is encountered, the cache is flushed via
- * {@link #collapseAndBridge(List)} — producing a single user-role message
- * containing XML narrative history — before the assistant turn is added.
+ * {@link #collapseAndBridge(List)} &mdash; producing a single user-role message
+ * containing XML narrative history &mdash; before the assistant turn is added.
  * File references found in cached Exchanges are also accumulated as native
  * document blocks and prepended to the flushed user message so Claude can
  * read the actual file content.</p>
+ *
+ * <h2>Native tool result handling</h2>
+ * <p>When the target model makes a tool call, the tool call ID is saved in
+ * {@code nativeToolCallIds}. When the matching {@link ToolResultPart} is
+ * encountered, it is emitted natively into {@code docBlockCache} rather than
+ * into the XML narrative &mdash; avoiding double-billing for potentially large tool
+ * results. Tool results whose matching call was made by another model (and
+ * therefore does not appear in {@code nativeToolCallIds}) go into the exchange
+ * cache and appear in the XML in full.</p>
  *
  * <h2>Thinking (extended reasoning)</h2>
  * <p>Only available on models where {@link #supportsThinking(String)} is
  * true (Claude 3.5 Sonnet and newer, Claude 3.7 Sonnet and newer).
  * When enabled, thinking blocks appear in the response before text blocks.
  * The {@code signature} on each thinking block must be round-tripped in
- * subsequent requests — it is stored as {@code thoughtSignature} in
+ * subsequent requests &mdash; it is stored as {@code thoughtSignature} in
  * {@link AIResponse} and {@link com.passkeysoft.digitalsalon.persistence.ContributionRecord}.</p>
  *
  * <h2>Tool use</h2>
@@ -87,12 +98,12 @@ import java.util.*;
  * {@code type: "tool_result"} content blocks in a user message, with
  * {@code tool_use_id} matching the tool call's {@code id}.</p>
  *
- * <p>Unlike Gemini, Anthropic DOES use tool call IDs — the {@code id}
+ * <p>Unlike Gemini, Anthropic DOES use tool call IDs &mdash; the {@code id}
  * field on tool_use blocks is stable and must be round-tripped in
  * tool_result blocks. {@link AIResponse.ToolCallResult#toolCallId} is
  * populated from this field.</p>
  *
- * <h2>File references — dual-mode handling</h2>
+ * <h2>File references &mdash; dual-mode handling</h2>
  * <p>Anthropic supports two ways to reference files in document blocks:</p>
  * <ul>
  *   <li><strong>Base64 inline</strong>: file bytes are read from the local
@@ -123,7 +134,7 @@ import java.util.*;
 public class ClaudeClient extends AIClient
 {
     // =========================================================================
-    // Wire-format inner classes — declared before fields per §4.19
+    // Wire-format inner classes &mdash; declared before fields per §4.19
     // =========================================================================
 
     // -------------------------------------------------------------------------
@@ -225,7 +236,7 @@ public class ClaudeClient extends AIClient
 
         /**
          * For type=document: the document source. May be a base64 source
-         * or a Files API file reference — see {@link ClaudeDocumentSource}.
+         * or a Files API file reference &mdash; see {@link ClaudeDocumentSource}.
          */
         public ClaudeDocumentSource source;
 
@@ -295,10 +306,10 @@ public class ClaudeClient extends AIClient
     /**
      * The source of a document content block. Supports two variants:
      * <ul>
-     *   <li>{@code type: "base64"} — inline base64-encoded file bytes.
+     *   <li>{@code type: "base64"} &mdash; inline base64-encoded file bytes.
      *       Used when the file has not been uploaded to the Files API,
      *       or when the Files API is not in use.</li>
-     *   <li>{@code type: "file"} — reference to a file previously uploaded
+     *   <li>{@code type: "file"} &mdash; reference to a file previously uploaded
      *       via the Anthropic Files API. Only the {@code file_id} field is
      *       populated. Requires the {@code anthropic-beta: files-api-2025-04-14}
      *       header on the messages request.</li>
@@ -434,7 +445,7 @@ public class ClaudeClient extends AIClient
 
         /**
          * Whether this file can be downloaded. Only files created by the
-         * code execution tool or skills are downloadable — uploaded files
+         * code execution tool or skills are downloadable &mdash; uploaded files
          * are not.
          */
         public Boolean downloadable;
@@ -553,7 +564,7 @@ public class ClaudeClient extends AIClient
      * Used to distinguish a hydrated file ID from a local filesystem path
      * in {@link #buildDocumentBlock}.
      */
-    private static final String ANTHROPIC_FILE_ID_PREFIX = "file_";
+//    private static final String ANTHROPIC_FILE_ID_PREFIX = "file_";
 
     /**
      * Boundary string for multipart/form-data file upload requests.
@@ -611,13 +622,21 @@ public class ClaudeClient extends AIClient
      * <p>Exchange iteration strategy: Exchanges attributable to the target
      * model (via {@link AiResponsePart} or {@link ToolCallPart} with matching
      * {@code modelId}) are translated directly to assistant-role
-     * {@link ClaudeMessage} objects. All other Exchanges accumulate in a
-     * cache. When an assistant-role Exchange is encountered, the cache is
-     * flushed via {@link #collapseAndBridge(List)} — producing a single
-     * user-role message containing XML narrative history — before the
-     * assistant turn is added. File references from cached Exchanges are
-     * accumulated as native document blocks and prepended to the flushed
-     * user message so Claude can read the actual file content.</p>
+     * {@link ClaudeMessage} objects via {@link #buildBlocks}. All other
+     * Exchanges accumulate in a cache. When an assistant-role Exchange is
+     * encountered, the cache is flushed via {@link #collapseAndBridge(List)}
+     * &mdash; producing a single user-role message containing XML narrative history
+     * &mdash; before the assistant turn is added.</p>
+     *
+     * <p>File references found in cached Exchanges are accumulated as native
+     * document blocks and prepended to the flushed user message so Claude can
+     * read the actual file content. Each unique file is included only once per
+     * request to avoid double-billing (deduplicated by {@code fileKey}).</p>
+     *
+     * <p>Tool results whose matching tool call was made by the target model
+     * are emitted natively as {@code tool_result} blocks alongside the XML,
+     * avoiding double-billing for large tool results. Tool results whose
+     * matching call was made by another model go into the XML in full.</p>
      *
      * @param aiRequest        the canonical request
      * @param generationConfig the generation parameters
@@ -641,9 +660,11 @@ public class ClaudeClient extends AIClient
         List<Exchange>          exchangeCache = new ArrayList<>();
         List<ClaudeBlock>       docBlockCache = new ArrayList<>();
         List<FileReferencePart> fileRefCache  = new ArrayList<>();
+
         // Tracks tool call IDs issued by the target model in this request.
         // Used to determine whether a ToolResultPart should be emitted
-        // natively or go into the XML narrative.
+        // natively (matching call was by this model) or in the XML narrative
+        // (matching call was by another model).
         Set<String> nativeToolCallIds = new HashSet<>();
         
         for ( Exchange exchange : aiRequest.exchanges )
@@ -662,9 +683,9 @@ public class ClaudeClient extends AIClient
                     if ( part instanceof ToolCallPart tc && tc.toolCallId != null )
                         nativeToolCallIds.add( tc.toolCallId );
                 }
-                // Translate this assistant-role exchange directly.
-                List<ClaudeBlock> blocks = buildBlocks( exchange, modelId,
-                        thinking );
+
+                // Translate this assistant-role exchange directly to blocks.
+                List<ClaudeBlock> blocks = buildBlocks( exchange, modelId, thinking );
                 if ( !blocks.isEmpty() )
                     messages.add( new ClaudeMessage( "assistant",
                             new ArrayList<>( blocks ) ) );
@@ -674,15 +695,18 @@ public class ClaudeClient extends AIClient
                 boolean addToExchangeCache = true;
                 
                 // Accumulate file references as native document blocks.
-                // Deduplicate by fileKey — same file should not be passed
+                // Deduplicate by fileKey &mdash; same file should not be passed
                 // twice as a document block in one request.
                 for ( Part part : exchange.parts )
                 {
                     if ( part instanceof FileReferencePart fileRef )
                     {
+                        // Deduplicate by fileKey &mdash; same file should not be
+                        // passed twice as a document block in one request,
+                        // as Claude reads the file for every document block
+                        // present, wasting tokens on duplicates.
                         boolean alreadyPresent = fileRefCache.stream()
-                                .anyMatch( fr -> fileRef.fileKey.equals(
-                                        fr.fileKey ) );
+                                .anyMatch( fr -> fileRef.fileKey.equals( fr.fileKey ) );
                         if ( !alreadyPresent )
                         {
                             fileRefCache.add( fileRef );
@@ -692,7 +716,10 @@ public class ClaudeClient extends AIClient
                     else if ( part instanceof ToolResultPart tr
                             && nativeToolCallIds.contains( tr.toolCallId ) )
                     {
-                        // Matching tool call was native — emit result natively.
+                        // The matching tool call was made by this model &mdash;
+                        // emit the result natively to avoid double-billing
+                        // for potentially large tool result content.
+                        // The exchange is NOT added to the XML cache.
                         docBlockCache.add( ClaudeBlock.toolResult(
                                 tr.toolCallId, tr.resultJson ) );
                         addToExchangeCache = false;
@@ -704,7 +731,7 @@ public class ClaudeClient extends AIClient
             }
         }
 
-        // Final flush — remaining cached exchanges after the loop ends.
+        // Final flush &mdash; remaining cached exchanges after the loop ends.
         flushCache( exchangeCache, docBlockCache, messages );
 
         // Step 2: Ensure the first message is user role.
@@ -747,7 +774,7 @@ public class ClaudeClient extends AIClient
             request.stopSequences = generationConfig.stopSequences;
         }
 
-        // Thinking config — only for supporting models.
+        // Thinking config &mdash; only for supporting models.
         if ( thinking && generationConfig != null
                 && generationConfig.reasoningEffort != null )
         {
@@ -764,7 +791,7 @@ public class ClaudeClient extends AIClient
             request.thinking = new ClaudeThinking( budget );
         }
 
-        // Tools — currently active tools only (no history re-declaration needed).
+        // Tools &mdash; currently active tools only (no history re-declaration needed).
         if ( aiRequest.tools != null && !aiRequest.tools.isEmpty() )
             request.tools = buildClaudeTools( aiRequest.tools );
 
@@ -871,7 +898,7 @@ public class ClaudeClient extends AIClient
                 cachedTokens = nvl( response.usage.cacheReadInputTokens );
             }
 
-            String responseText = textBuilder.length() > 0
+            String responseText = !textBuilder.isEmpty()
                     ? textBuilder.toString() : null;
 
             if ( !toolCalls.isEmpty() )
@@ -897,7 +924,7 @@ public class ClaudeClient extends AIClient
      *
      * <p>The {@code anthropic-beta: files-api-2025-04-14} header is included
      * on all messages requests so that file ID references in document blocks
-     * are accepted. Including it unconditionally is safe — Anthropic ignores
+     * are accepted. Including it unconditionally is safe &mdash; Anthropic ignores
      * beta headers for features not being used in the request.</p>
      */
     @Override
@@ -922,8 +949,8 @@ public class ClaudeClient extends AIClient
      * <p>Uses a {@code multipart/form-data} POST to
      * {@code https://api.anthropic.com/v1/files}. The
      * {@code anthropic-beta: files-api-2025-04-14} header is required.
-     * The response JSON contains an {@code id} field — e.g.,
-     * {@code "file_011CNha8iCJcU1wXNR6q4V8w"} — which is returned as the
+     * The response JSON contains an {@code id} field &mdash; e.g.,
+     * {@code "file_011CNha8iCJcU1wXNR6q4V8w"} &mdash; which is returned as the
      * provider file reference for storage in the MCP's file ID cache.</p>
      *
      * <p>Unlike Gemini, Anthropic files do not expire automatically. They
@@ -980,8 +1007,7 @@ public class ClaudeClient extends AIClient
 
         byte[] body = new byte[
                 headerBytes.length + fileBytes.length + footerBytes.length ];
-        System.arraycopy( headerBytes, 0, body, 0,
-                          headerBytes.length );
+        System.arraycopy( headerBytes, 0, body, 0,  headerBytes.length );
         System.arraycopy( fileBytes,   0, body, headerBytes.length,
                           fileBytes.length );
         System.arraycopy( footerBytes, 0, body, headerBytes.length + fileBytes.length,
@@ -1126,14 +1152,14 @@ public class ClaudeClient extends AIClient
                     {
                         if ( null != file.id && null != file.filename )
                         {
-                            // Anthropic file IDs are the canonical reference —
+                            // Anthropic file IDs are the canonical reference &mdash;
                             // there is no separate URI. Expiry is not applicable.
                             allFiles.add( new ProviderFile(
                                     file.id,        // uri
                                     file.filename,  // displayName
                                     file.id,        // name (same as uri)
                                     file.mimeType,  // mimeType
-                                    null            // expirationTime — files persist until deleted
+                                    null            // expirationTime &mdash; files persist until deleted
                             ) );
                         }
                     }
@@ -1163,7 +1189,7 @@ public class ClaudeClient extends AIClient
 
 
     // =========================================================================
-    // Private — model version predicate
+    // Private &mdash; model version predicate
     // =========================================================================
 
     /**
@@ -1186,14 +1212,14 @@ public class ClaudeClient extends AIClient
 
 
     // =========================================================================
-    // Private — role projection
+    // Private &mdash; role projection
     // =========================================================================
 
     /**
      * Projects the Anthropic role for an Exchange.
-     * AiResponsePart with matching modelId → assistant.
-     * ToolCallPart with matching modelId → assistant.
-     * Everything else → user (will be collapsed into XML narrative).
+     * AiResponsePart with matching modelId &rarr; assistant.
+     * ToolCallPart with matching modelId &rarr; assistant.
+     * Everything else &rarr; user (will be collapsed into XML narrative).
      */
     private String projectRole( Exchange exchange, String targetModelId )
     {
@@ -1204,6 +1230,7 @@ public class ClaudeClient extends AIClient
                 return "assistant";
             if ( part instanceof ToolCallPart tcp
                     && targetModelId.equals( tcp.participantId ) )
+                // For ToolCallParts the participantId is the modelId
                 return "assistant";
         }
         return "user";
@@ -1211,7 +1238,7 @@ public class ClaudeClient extends AIClient
 
 
     // =========================================================================
-    // Private — cache flush
+    // Private &mdash; cache flush
     // =========================================================================
 
     /**
@@ -1221,7 +1248,7 @@ public class ClaudeClient extends AIClient
      * <p>The flushed user message contains:</p>
      * <ol>
      *   <li>All accumulated document blocks from {@code docBlockCache}
-     *       (file references) — placed first so Claude can read the actual
+     *       (file references) &mdash; placed first so Claude can read the actual
      *       file content before the XML narrative that references it.</li>
      *   <li>A single text block containing the XML produced by
      *       {@link #collapseAndBridge(List)} from the exchange cache.</li>
@@ -1230,11 +1257,12 @@ public class ClaudeClient extends AIClient
      * <p>Does nothing if both caches are empty.</p>
      *
      * @param exchangeCache  accumulated non-assistant Exchanges; cleared on return
-     * @param docBlockCache  accumulated document ClaudeBlocks; cleared on return
+     * @param docBlockCache  accumulated document and tool_result ClaudeBlocks;
+     *                       cleared on return
      * @param messages       the messages list to append the flushed turn to
      */
     private void flushCache( List<Exchange>    exchangeCache,
-                              List<ClaudeBlock> docBlockCache,
+                             List<ClaudeBlock> docBlockCache,
                               List<ClaudeMessage> messages )
     {
         if ( exchangeCache.isEmpty() && docBlockCache.isEmpty() )
@@ -1257,19 +1285,19 @@ public class ClaudeClient extends AIClient
 
 
     // =========================================================================
-    // Private — block construction
+    // Private &mdash; block construction
     // =========================================================================
 
     /**
      * Builds a Claude document content block for a FileReferencePart.
      *
-     * <p>If {@code fileKey} begins with {@link #ANTHROPIC_FILE_ID_PREFIX}
+     * <p>If {@code fileKey} begins with "file_"
      * ({@code "file_"}), the file was previously uploaded via the Files API
      * and is referenced by ID. Otherwise, the file is read from the local
      * filesystem and embedded as base64.</p>
      *
      * <p>On read failure, returns a text block noting the unavailability
-     * rather than throwing — a missing file should not abort the entire
+     * rather than throwing &mdash; a missing file should not abort the entire
      * request.</p>
      *
      * @param fileRef the file reference part to convert
@@ -1278,14 +1306,14 @@ public class ClaudeClient extends AIClient
     private ClaudeBlock buildDocumentBlock( FileReferencePart fileRef )
     {
         if (   fileRef.fileKey != null
-            && fileRef.fileKey.startsWith( ANTHROPIC_FILE_ID_PREFIX ) )
+            && fileRef.fileKey.startsWith( "file_" ) )
         {
-            // File was uploaded via the Files API — reference by ID.
+            // File was uploaded via the Files API &mdash; reference by ID.
             return ClaudeBlock.documentFileId( fileRef.fileKey );
         }
         try
         {
-            // fileKey is a local filesystem path — read and encode.
+            // fileKey is a local filesystem path &mdash; read and encode.
             byte[] bytes = java.nio.file.Files.readAllBytes(
                     Path.of( fileRef.fileKey ) );
             String base64 = java.util.Base64.getEncoder()
@@ -1294,7 +1322,7 @@ public class ClaudeClient extends AIClient
         }
         catch ( java.io.IOException e )
         {
-            // File not readable — emit a text note rather than failing the request.
+            // File not readable &mdash; emit a text note rather than failing the request.
             return ClaudeBlock.text(
                     "[File not available: " + fileRef.fileKey + "]" );
         }
@@ -1373,7 +1401,9 @@ public class ClaudeClient extends AIClient
                 // Wrap text in XML message element for consistent attribution.
                 blocks.add( ClaudeBlock.text( formatAsMessage( part ) ) );
             }
-            // FileReferencePart, InlineDataPart — handled by flushCache().
+            // FileReferencePart, ToolResultPart, InlineDataPart, ScarPart &mdash;
+            // handled by buildDocumentBlock() and flushCache() for user-role
+            // exchanges. Not expected in assistant-role exchanges.
         }
 
         return blocks;
@@ -1381,12 +1411,12 @@ public class ClaudeClient extends AIClient
 
 
     // =========================================================================
-    // Private — tools
+    // Private &mdash; tools
     // =========================================================================
 
     /**
      * Builds the Anthropic tools array from the provided tool definitions.
-     * Unlike Gemini, only currently active tools are declared — no history
+     * Unlike Gemini, only currently active tools are declared &mdash; no history
      * re-declaration required.
      */
     private List<ClaudeTool> buildClaudeTools( List<ToolDefinition> toolDefinitions )
@@ -1410,7 +1440,7 @@ public class ClaudeClient extends AIClient
             }
             else
             {
-                // Minimal schema — accepts any input
+                // Minimal schema &mdash; accepts any input
                 tool.inputSchema = Map.of( "type", "object",
                                            "properties", Map.of() );
             }
@@ -1435,7 +1465,7 @@ public class ClaudeClient extends AIClient
 
 
     // =========================================================================
-    // Private — argument extraction
+    // Private &mdash; argument extraction
     // =========================================================================
 
     /**
@@ -1461,7 +1491,7 @@ public class ClaudeClient extends AIClient
 
 
     // =========================================================================
-    // Private — error type mapping
+    // Private &mdash; error type mapping
     // =========================================================================
 
     /**
