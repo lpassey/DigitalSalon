@@ -375,7 +375,7 @@ public abstract class AIClient
         for ( FileReferencePart fileRef : fileRefs )
         {
             xml.append( "        <file-name>" )
-                    .append( extractFilename( fileRef.fileKey ) )
+                    .append(  fileRef.fileName )
                     .append( "</file-name>\n" );
         }
         
@@ -408,7 +408,7 @@ public abstract class AIClient
         else if ( part instanceof FileReferencePart fp )
         {
             xml.append( "        <filename>" )
-                    .append( extractFilename( fp.fileKey ) )
+                    .append( fp.fileName )
                     .append( "</filename>\n" );
             xml.append( "        <mime-type>" ).append( fp.mimeType ).append( "</mime-type>\n" );
             xml.append( "        <file-ref>" ).append( fp.fileKey ).append( "</file-ref>\n" );
@@ -489,14 +489,14 @@ public abstract class AIClient
     /**
      * Extracts the filename component from a file key or URI.
      */
-    private String extractFilename( String fileKey )
-    {
-        if ( fileKey == null ) return "";
-        int slash = fileKey.lastIndexOf( '/' );
-        int backslash = fileKey.lastIndexOf( '\\' );
-        int idx = Math.max( slash, backslash );
-        return idx >= 0 ? fileKey.substring( idx + 1 ) : fileKey;
-    }
+//    private String extractFilename( String fileKey )
+//    {
+//        if ( fileKey == null ) return "";
+//        int slash = fileKey.lastIndexOf( '/' );
+//        int backslash = fileKey.lastIndexOf( '\\' );
+//        int idx = Math.max( slash, backslash );
+//        return idx >= 0 ? fileKey.substring( idx + 1 ) : fileKey;
+//    }
     
     /**
      * Parses {@code argumentsJson} and appends individual
