@@ -524,7 +524,8 @@ public class ContributionManager
                         timestamp,
                         contributionId,
                         contribution.localFilePath,
-                        deriveMimeType( contribution.originalFilename )) );
+                        deriveMimeType( contribution.originalFilename ),
+                        contribution.originalFilename ));
             }
 
             if ( contribution.hasUtterance() )
