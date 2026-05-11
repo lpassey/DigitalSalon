@@ -37,7 +37,14 @@ public class FileReferencePart extends Part
      * {@code "text/plain"}.
      */
     public String mimeType;
-
+    
+    /** The original human-readable filename, e.g. {@code "paper.pdf"}.
+     *  Preserved here because {@code fileKey} is replaced with a provider
+     *  URI by MCP before send() — after hydration the original name is
+     *  no longer recoverable from fileKey. Used by collapseAndBridge()
+     *  to populate {@code <file-name>} elements in the XML narrative. */
+    public String fileName;
+    
     /**
      * Constructs a FileReferencePart with the given attribution, timestamp,
      * record ID, file key, and MIME type.
@@ -52,11 +59,13 @@ public class FileReferencePart extends Part
                               Instant timestamp,
                               int     contributionId,
                               String fileKey,
-                              String mimeType )
+                              String mimeType,
+                              String fileName )
     {
         super( participantId, timestamp, contributionId );
         this.fileKey  = fileKey;
         this.mimeType = mimeType;
+        this.fileName = fileName;
     }
 
     @Override
