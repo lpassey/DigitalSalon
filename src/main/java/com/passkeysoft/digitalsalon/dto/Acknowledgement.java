@@ -7,7 +7,7 @@ import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 
 /**
  * Canonical broadcast message returned by
- * {@link ContributionManager#add(ContributionRecord, String, String)}
+ * {@link ContributionManager#acknowledge(ContributionRecord, String, String)}
  * and forwarded by {@link MasterControlProgram} to all logged-in human
  * participants in the Salon.
  *
@@ -27,50 +27,50 @@ public class Acknowledgement
      * Clients may use this to request the full contribution content.
      */
     public final int contributionRecordId;
-    
+
     /**
      * The participant who authored the contribution.
      * {@code "system"} for tool responses and scars.
      */
     public final String participantId;
-    
+
     /**
      * The display name of the authoring participant, included so the
      * client does not need a separate lookup to render a notification.
      */
     public final String displayName;
-    
+
 
     /**
      * The contribution timestamp, epoch millis.
      */
     public final long timestamp;
-    
+
     /**
      *  The contribution content for display in
      * notifications.
      */
     public final String fullContent;
-    
+
     /**
      * The ID of the Salon in which this contribution was made. Used by
      * {@link MasterControlProgram} to identify which participants should
      * receive this broadcast.
      */
     public final String salonId;
-    
+
     /**
      * The ID of the model to include in this conversation. If non-null
      * the {@link MasterControlProgram} will create an AIRequest object and
      * send it to this model.
      */
     public final String modelId;
-    
+
     /**
      * Maximum number of characters included in {@code contentPreview}.
      */
     private static final int PREVIEW_MAX_CHARS = 120;
-    
+
     /**
      * Constructs an Acknowledgement from the given parameters.
      *
@@ -98,7 +98,7 @@ public class Acknowledgement
         this.salonId              = salonId;
         this.fullContent          = fullContent;
         this.modelId              = modelId;
-     /*
+      /*
         if ( fullContent != null )
         {
             this.contentPreview = fullContent.length() <= PREVIEW_MAX_CHARS
