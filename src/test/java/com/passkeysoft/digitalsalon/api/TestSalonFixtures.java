@@ -2,12 +2,12 @@ package com.passkeysoft.digitalsalon.api;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
-import com.passkeysoft.digitalsalon.core.ContributionManager;
-import com.passkeysoft.digitalsalon.core.ContributionManager.ContextWindowPolicy;
+import com.passkeysoft.digitalsalon.persistence.ContributionManager;
+import com.passkeysoft.digitalsalon.persistence.ContributionManager.ContextWindowPolicy;
 import com.passkeysoft.digitalsalon.dto.AIRequest;
 import com.passkeysoft.digitalsalon.dto.FileReferencePart;  // for javadocs
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
-import com.passkeysoft.digitalsalon.persistence.ParticipantRecord;
+import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -83,14 +83,16 @@ public class TestSalonFixtures
     public static final Path TEST_DATA_DIR =
             Path.of( "src", "test", "resources", "testdata" );
 
-    public static final Path SALON_DIR =
-            TEST_DATA_DIR.resolve( "salons" ).resolve( "test-salon-shared" );
+    /** Root directory that contains all salon subdirectories. */
+    public static final Path SALONS_ROOT =
+            TEST_DATA_DIR.resolve( "salons" );
 
+    /** The specific salon directory used by tests. */
     public static final String SALON_ID = "test-salon-shared";
 
     /** The simulated uploaded paper. */
     public static final Path UPLOADED_FILE_PATH =
-            SALON_DIR.resolve( "paper.pdf" );
+            SALONS_ROOT.resolve( SALON_ID ).resolve( "paper.pdf" );
 
 
     // =========================================================================
@@ -98,17 +100,17 @@ public class TestSalonFixtures
     // =========================================================================
 
     public static final String ALICE_PID =
-            ParticipantRecord.sanitize( "Alice Ashford" );
+            ParticipantManager.sanitize( "Alice Ashford" );
     public static final String BOB_PID =
-            ParticipantRecord.sanitize( "Bob Bergman" );
-    public static final String GEMINI_FLASH_PID =
-            ParticipantRecord.sanitize( "Gemini Flash" );
-    public static final String GEMINI_PRO_PID =
-            ParticipantRecord.sanitize( "Gemini Pro" );
-    public static final String CLAUDE_PID =
-            ParticipantRecord.sanitize( "Claude Sonnet" );
-    public static final String OPENAI_PID =
-            ParticipantRecord.sanitize( "GPT-4o" );
+            ParticipantManager.sanitize( "Bob Bergman" );
+//    public static final String GEMINI_FLASH_PID =
+//            ParticipantManager.sanitize( "Gemini Flash" );
+//    public static final String GEMINI_PRO_PID =
+//            ParticipantManager.sanitize( "Gemini Pro" );
+//    public static final String CLAUDE_PID =
+//            ParticipantManager.sanitize( "Claude Sonnet" );
+//    public static final String OPENAI_PID =
+//            ParticipantManager.sanitize( "GPT-4o" );
 
 
     // =========================================================================
@@ -119,7 +121,7 @@ public class TestSalonFixtures
     public static final String MODEL_GEMINI_PRO   = "gemini-3.1-pro-preview";
     public static final String MODEL_CLAUDE       = "claude-sonnet-4-6";
     public static final String MODEL_OPENAI       = "gpt-4o";
-    
+
     /** Foreign model used to test XML rendering of non-target tool calls. */
     public static final String MODEL_GROK          = "grok-4-0709";
 
@@ -127,7 +129,7 @@ public class TestSalonFixtures
     // =========================================================================
     // Conversation content
     // =========================================================================
-
+/*
     public static final String ALICE_QUESTION =
             "Does the sorting algorithm in section 3 exhibit the morphogenetic "
             + "properties claimed in the abstract?";
@@ -135,7 +137,7 @@ public class TestSalonFixtures
     public static final String BOB_COMMENT =
             "The claim seems overstated. The algorithm converges but the paper "
             + "provides no evidence of emergence.";
-
+*/
     public static final String GEMINI_FLASH_RESPONSE =
             "I agree the evidence is thin. The convergence proof in Appendix A "
             + "does not address emergence directly.";
@@ -143,11 +145,11 @@ public class TestSalonFixtures
     /** Placeholder thought signature for Gemini 2.5-flash responses. */
     public static final String GEMINI_FLASH_THOUGHT_SIGNATURE =
             "dGhvdWdodC1zaWduYXR1cmUtZm9yLWZsYXNo";
-
+/*
     public static final String CLAUDE_RESPONSE =
             "The paper conflates convergence with emergence. These are distinct "
             + "properties and the experimental design does not test for emergence.";
-
+*/
     public static final String GEMINI_PRO_RESPONSE =
             "Agreed. Without a null hypothesis for emergence, the claim is "
             + "not falsifiable as stated.";
@@ -180,7 +182,7 @@ public class TestSalonFixtures
     // Internal state
     // =========================================================================
 
-    private static ContributionManager manager;
+    private static ContributionManager contributionManager;
     private static boolean             initialized = false;
 
     static String getResponseId()
@@ -215,11 +217,11 @@ public class TestSalonFixtures
         if ( initialized )
             return;
 
-        Files.createDirectories( SALON_DIR );
-        Files.deleteIfExists( SALON_DIR.resolve( "contribution.db" ) );
+        Files.createDirectories( SALONS_ROOT.resolve( SALON_ID ));
+        Files.deleteIfExists( SALONS_ROOT.resolve( SALON_ID ).resolve( "contribution.db" ) );
 
         // Clean up blob and grounding files from previous runs
-        try ( var paths = Files.list( SALON_DIR ) )
+        try ( var paths = Files.list( SALONS_ROOT.resolve( SALON_ID ) ) )
         {
             paths.filter( p -> p.toString().endsWith( ".blob" )
                           || p.toString().endsWith( ".grounding.json" ) )
@@ -240,7 +242,9 @@ public class TestSalonFixtures
             Files.write( UPLOADED_FILE_PATH, minimalPdf );
         }
 
-        manager = new ContributionManager( SALON_DIR );
+        // ContributionManager is now constructed with the salons root directory.
+        // All per-salon operations take a salonId parameter.
+        contributionManager = new ContributionManager( SALONS_ROOT );
 
         buildContributions( provider );
         initialized = true;
@@ -257,7 +261,7 @@ public class TestSalonFixtures
     public static synchronized void reset()
     {
         initialized = false;
-        manager     = null;
+        contributionManager = null;
     }
 
 
@@ -276,7 +280,7 @@ public class TestSalonFixtures
     public static AIRequest buildFullRequest() throws Exception
     {
         assertInitialized();
-        return manager.buildRequest( ALICE_PID, ContextWindowPolicy.FULL_HISTORY, 0 );
+        return contributionManager.buildRequest( SALON_ID, ContextWindowPolicy.FULL_HISTORY, 0 );
     }
 
     /**
@@ -290,7 +294,7 @@ public class TestSalonFixtures
     public static AIRequest buildWindowedRequest( int windowSize ) throws Exception
     {
         assertInitialized();
-        return manager.buildRequest( ALICE_PID,
+        return contributionManager.buildRequest( SALON_ID,
                 ContextWindowPolicy.WINDOWED, windowSize );
     }
 
@@ -302,7 +306,7 @@ public class TestSalonFixtures
     public static ContributionManager getManager()
     {
         assertInitialized();
-        return manager;
+        return contributionManager;
     }
 
 
@@ -330,19 +334,19 @@ public class TestSalonFixtures
         if ( PROVIDER.GEMINI == provider )
         {
             targetModel       = MODEL_GEMINI_FLASH;
-            targetPid         = GEMINI_FLASH_PID;
+            targetPid         = MODEL_GEMINI_FLASH;
             targetDisplayName = "Gemini Flash";
         }
         else if ( PROVIDER.CLAUDE == provider )
         {
             targetModel       = MODEL_CLAUDE;
-            targetPid         = CLAUDE_PID;
+            targetPid         = MODEL_CLAUDE;
             targetDisplayName = "Claude Sonnet";
         }
         else  // OPENAI
         {
             targetModel       = MODEL_OPENAI;
-            targetPid         = OPENAI_PID;
+            targetPid         = MODEL_OPENAI;
             targetDisplayName = "GPT-4o";
         }
 
@@ -350,156 +354,192 @@ public class TestSalonFixtures
 
         // 1. Alice uploads paper with question. No modelId — the file will
         // be staged for upload but will not go to any LLM yet.
-        r = ContributionRecord.forHumanStatement(
-                SALON_DIR, ALICE_PID,
+        r = contributionManager.forHumanStatement(
+                SALON_ID, ALICE_PID,
                 "Does the sorting algorithm in section 3 exhibit the "
                 + "morphogenetic properties claimed in the abstract?",
                 null, UPLOADED_FILE_PATH );
-        manager.add( r, "Alice Ashford", SALON_ID );
+        contributionManager.add( r );
 
         // 2. Bob comments and specifically invokes Gemini Flash with the file.
-        r = ContributionRecord.forHumanStatement(
-                SALON_DIR, BOB_PID,
+        r = contributionManager.forHumanStatement(
+                SALON_ID, BOB_PID,
                 "The claim seems overstated. The algorithm converges but the "
                 + "paper provides no evidence of emergence.",
                 MODEL_GEMINI_FLASH, UPLOADED_FILE_PATH );
-        manager.add( r, "Bob Bergman", SALON_ID );
+        contributionManager.add( r );
 
         // 3. Gemini Flash response with thought_signature
-        r = ContributionRecord.forAiResponse(
-                SALON_DIR, GEMINI_FLASH_PID,
+        r = contributionManager.forAiResponse(
+                SALON_ID, MODEL_GEMINI_FLASH,
                 "I agree the evidence is thin. The convergence proof in "
                 + "Appendix A does not address emergence directly.",
                 MODEL_GEMINI_FLASH, getResponseId(),
                 0.7, 0.95, 512, 128, 0, null );
         r.thoughtSignature = GEMINI_FLASH_THOUGHT_SIGNATURE;
-        manager.add( r, "Gemini Flash", SALON_ID );
+        contributionManager.add( r );
 
         // 4. Alice asks Claude what it thinks of Gemini's analysis
-        r = ContributionRecord.forHumanStatement(
-                SALON_DIR, ALICE_PID,
+        r = contributionManager.forHumanStatement(
+                SALON_ID, ALICE_PID,
                 "The claim seems overstated. The algorithm converges but the "
                 + "paper provides no evidence of emergence.",
                 MODEL_CLAUDE, UPLOADED_FILE_PATH );
-        manager.add( r, "Alice Ashford", SALON_ID );
+        contributionManager.add( r );
 
         // 5. Claude's response (no thought_signature)
-        r = ContributionRecord.forAiResponse(
-                SALON_DIR, CLAUDE_PID,
+        r = contributionManager.forAiResponse(
+                SALON_ID, MODEL_CLAUDE,
                 "The paper conflates convergence with emergence. These are "
                 + "distinct properties and the experimental design does not "
                 + "test for emergence.",
                 MODEL_CLAUDE, getResponseId(),
                 0.7, 0.95, 640, 156, 0, null );
-        manager.add( r, "Claude Sonnet", SALON_ID );
+        contributionManager.add( r );
 
         // 6. Alice asks the target model to read Appendix A
-        r = ContributionRecord.forHumanStatement(
-                SALON_DIR, ALICE_PID,
+        r = contributionManager.forHumanStatement(
+                SALON_ID, ALICE_PID,
                 "Can you read Appendix A and check the proof?",
                 targetModel, null );
-        manager.add( r, "Alice Ashford", SALON_ID );
+        contributionManager.add( r );
 
         // 7. Target model tool call (ReadFile).
         // modelId on the ToolCallPart will be targetModel, so each client's
         // ownership check correctly identifies this as an owned call.
-        r = ContributionRecord.forToolCall(
-                SALON_DIR, targetPid,
+        r = contributionManager.forToolCall(
+                SALON_ID, targetPid,
                 "ReadFile", TOOL_CALL_ID, TOOL_PARAMS,
                 targetModel, getResponseId() );
-        manager.add( r, targetDisplayName, SALON_ID );
+        contributionManager.add( r );
 
         // 8. System tool result — identical regardless of which model
         // made the request. The system executes the tool and returns the
         // result; the originating model is irrelevant at this point.
-        r = ContributionRecord.forToolResult(
-                SALON_DIR, ContributionRecord.SYSTEM_PARTICIPANT_ID,
+        r = contributionManager.forToolResult(
+                SALON_ID, ContributionRecord.SYSTEM_PARTICIPANT_ID,
                 "ReadFile", TOOL_CALL_ID, TOOL_RESULT, null, null );
-        manager.add( r, "mcp", SALON_ID );
+
+        contributionManager.add( r  );
 
         // 9. Target model response after the tool call. Every provider
         // requires a model turn after a tool result before the next user
         // message — omitting this would produce user:tool-result →
         // user:new-prompt, which all providers reject.
-        r = ContributionRecord.forAiResponse(
-                SALON_DIR, targetPid,
+        r = contributionManager.forAiResponse(
+            SALON_ID, targetPid,
                 "Having read Appendix A, I agree with the earlier analysis. "
                         + "The convergence proof does not address emergence directly.",
                 targetModel, getResponseId(),
                 0.7, 0.95, 640, 156, 0, null );
-        manager.add( r, targetDisplayName, SALON_ID );
+        contributionManager.add( r );
 
         // 10. One cannot have a scar without an offensive prompt
-        r = ContributionRecord.forHumanStatement(
-                SALON_DIR, BOB_PID,
+        r = contributionManager.forHumanStatement(
+                SALON_ID, BOB_PID,
                 "Fuck you, Gemini",
                 null, null );
-        manager.add( r, "Bob Bergman", SALON_ID );
+        contributionManager.add( r );
 
         // 11. Gemini Flash scar
-        r = ContributionRecord.forScar(
-                SALON_DIR, GEMINI_FLASH_PID,
-                "SAFETY_BLOCK", "Follow-up blocked by safety filters.",
+        r = contributionManager.forScar(
+                SALON_ID, MODEL_GEMINI_FLASH,
+                "429", "model limit reached",
                 MODEL_GEMINI_FLASH );
-        manager.add( r, "Gemini Flash", SALON_ID );
+        contributionManager.add( r );
 
         // 12. Bob asks Gemini Pro to assess falsifiability
-        r = ContributionRecord.forHumanStatement(
-                SALON_DIR, BOB_PID,
+        r = contributionManager.forHumanStatement(
+                SALON_ID, BOB_PID,
                 "Gemini Pro, can you assess the falsifiability of the main claim?",
                 MODEL_GEMINI_PRO, null );
-        manager.add( r, "Bob Bergman", SALON_ID );
+        contributionManager.add( r );
 
         // 13. Gemini Pro response with thought_signature
-        r = ContributionRecord.forAiResponse(
-                SALON_DIR, GEMINI_PRO_PID, GEMINI_PRO_RESPONSE,
+        r = contributionManager.forAiResponse(
+                SALON_ID, MODEL_GEMINI_PRO, GEMINI_PRO_RESPONSE,
                 MODEL_GEMINI_PRO, getResponseId(),
                 0.8, 0.95, 800, 96, 0, null );
         r.thoughtSignature = GEMINI_PRO_THOUGHT_SIGNATURE;
-        manager.add( r, "Gemini Pro", SALON_ID );
-        
+        contributionManager.add( r );
+
         // 14. Alice asks Grok to search the web. MODEL_GROK is a foreign model
         // for both Gemini and Claude clients — neither owns this tool call,
         // so both will express it and its result in XML narrative rather
         // than as native tool_use / tool_result blocks.
-        r = ContributionRecord.forHumanStatement(
-                SALON_DIR, ALICE_PID,
+
+        r = contributionManager.forHumanStatement(
+                SALON_ID, ALICE_PID,
                 "Grok, can you search the web for recent papers on "
                         + "morphogenetic emergence?",
                 MODEL_GROK, null );
-        manager.add( r, "Alice Ashford", SALON_ID );
-        
+        contributionManager.add( r );
+
         // 15. Grok tool call (WebSearch) — foreign to both Gemini and Claude.
-        r = ContributionRecord.forToolCall(
-                SALON_DIR, MODEL_GROK,
+        r = contributionManager.forToolCall(
+                SALON_ID, MODEL_GROK,
                 "WebSearch", "foreign-test-001",
                 "{\"args\":{\"query\":\"morphogenesis emergence algorithms\"}}",
                 MODEL_GROK, getResponseId() );
-        manager.add( r, "Grok", SALON_ID );
-        
+        contributionManager.add( r );
+
         // 16. MCP tool result for Grok's WebSearch.
-        r = ContributionRecord.forToolResult(
-                SALON_DIR, ContributionRecord.SYSTEM_PARTICIPANT_ID,
+        r = contributionManager.forToolResult(
+                SALON_ID, ContributionRecord.SYSTEM_PARTICIPANT_ID,
                 "WebSearch", "foreign-test-001",
                 "WebSearch results: 3 recent papers found on morphogenetic "
                         + "emergence in sorting algorithms.",
                 null, null );
-        manager.add( r, "system", SALON_ID );
-        
+        contributionManager.add( r );
+
         // 17. Grok text response after the WebSearch.
-        r = ContributionRecord.forAiResponse(
-                SALON_DIR, MODEL_GROK,
+        r = contributionManager.forAiResponse(
+                SALON_ID, MODEL_GROK,
                 "Based on the search results, recent literature supports the view "
                         + "that emergence requires explicit measurement criteria beyond convergence.",
                 MODEL_GROK, getResponseId(),
                 0.7, 0.95, 400, 80, 0, null );
-        manager.add( r, "Grok", SALON_ID );
-        
+        contributionManager.add( r );
+
         // 18. Alice final question
-        r = ContributionRecord.forHumanStatement(
-                SALON_DIR, ALICE_PID, ALICE_FINAL_QUESTION,
+        r = contributionManager.forHumanStatement(
+                SALON_ID, ALICE_PID,
+                "Grok, can you search the web for recent papers on "
+                        + "morphogenetic emergence?",
+                MODEL_GROK, null );
+        contributionManager.add( r );
+
+        // 15. Grok tool call (WebSearch) — foreign to both Gemini and Claude.
+        r = contributionManager.forToolCall(
+                SALON_ID, MODEL_GROK,
+                "WebSearch", "foreign-test-001",
+                "{\"args\":{\"query\":\"morphogenesis emergence algorithms\"}}",
+                MODEL_GROK, getResponseId() );
+        contributionManager.add( r );
+
+        // 16. MCP tool result for Grok's WebSearch.
+        r = contributionManager.forToolResult(
+                SALON_ID, ContributionRecord.SYSTEM_PARTICIPANT_ID,
+                "WebSearch", "foreign-test-001",
+                "WebSearch results: 3 recent papers found on morphogenetic "
+                        + "emergence in sorting algorithms.",
+                null, null );
+        contributionManager.add( r );
+
+        // 17. Grok text response after the WebSearch.
+        r = contributionManager.forAiResponse(
+                SALON_ID, MODEL_GROK,
+                "Based on the search results, recent literature supports the view "
+                        + "that emergence requires explicit measurement criteria beyond convergence.",
+                MODEL_GROK, getResponseId(),
+                0.7, 0.95, 400, 80, 0, null );
+        contributionManager.add( r );
+
+        // 18. Alice final question
+        r = contributionManager.forHumanStatement(
+                SALON_ID, ALICE_PID, ALICE_FINAL_QUESTION,
                 MODEL_GEMINI_FLASH, null );
-        manager.add( r, "Alice Ashford", SALON_ID );
+        contributionManager.add( r );
     }
 
 
@@ -509,7 +549,7 @@ public class TestSalonFixtures
 
     private static void assertInitialized()
     {
-        if ( !initialized || null == manager )
+        if ( !initialized || null == contributionManager)
         {
             throw new IllegalStateException(
                     "TestSalonFixtures not initialized. "
