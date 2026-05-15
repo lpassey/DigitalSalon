@@ -1,0 +1,986 @@
+package com.passkeysoft.digitalsalon.persistence;
+
+import com.passkeysoft.digitalsalon.dto.AIRequest;
+import com.passkeysoft.digitalsalon.dto.Acknowledgement;
+import com.passkeysoft.digitalsalon.dto.AiResponsePart;
+import com.passkeysoft.digitalsalon.dto.Exchange;
+import com.passkeysoft.digitalsalon.dto.FileReferencePart;
+import com.passkeysoft.digitalsalon.dto.InstructionPart;
+import com.passkeysoft.digitalsalon.dto.Part;
+import com.passkeysoft.digitalsalon.dto.ScarPart;
+import com.passkeysoft.digitalsalon.dto.TextPart;
+import com.passkeysoft.digitalsalon.dto.ToolCallPart;
+import com.passkeysoft.digitalsalon.dto.ToolResultPart;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Manages contribution persistence and AIRequest compilation for all Salons.
+ *
+ * <p>A single {@code ContributionManager} instance serves the entire
+ * application. It is constructed with the root directory that contains
+ * all Salon subdirectories. Each operation that touches a specific Salon's
+ * database takes a {@code salonId} parameter; the manager resolves the
+ * full path internally as {@code salonsRootDirectory/salonId}.</p>
+ *
+ * <p>This is the sole entry point for creating and querying
+ * {@link ContributionRecord} instances. Factory methods for each
+ * contribution kind live here rather than on {@code ContributionRecord}
+ * so that the salon path is resolved in exactly one place and callers
+ * never handle raw paths.</p>
+ *
+ * <p>Responsibilities:</p>
+ * <ul>
+ *   <li>Resolving Salon paths from Salon IDs</li>
+ *   <li>Constructing {@link ContributionRecord} instances via factory
+ *       methods, including blob I/O at construction time</li>
+ *   <li>Persisting new Contributions</li>
+ *   <li>Returning an {@link Acknowledgement} after each successful
+ *       persist, for broadcast to human participants</li>
+ *   <li>Querying contribution history by Salon</li>
+ *   <li>Applying {@link ContextWindowPolicy} to select Contributions
+ *       before AIRequest compilation</li>
+ *   <li>Building a canonical {@link AIRequest} from selected
+ *       Contributions, encoding all provenance fields into the
+ *       appropriate Part subclasses</li>
+ * </ul>
+ *
+ * <p>Responsibilities explicitly excluded:</p>
+ * <ul>
+ *   <li>Provider role enforcement — that belongs to AIClient subclasses</li>
+ *   <li>LLM API calls — that belongs to AIClient subclasses</li>
+ *   <li>Broadcasting — that belongs to MasterControlProgram</li>
+ * </ul>
+ */
+public class ContributionManager
+{
+    // -------------------------------------------------------------------------
+    // Constants
+    // -------------------------------------------------------------------------
+
+    /**
+     * Context window policy determining which Contributions are included
+     * when building an AIRequest.
+     */
+    public enum ContextWindowPolicy
+    {
+        /** Include all current (non-superseded) Contributions. */
+        FULL_HISTORY,
+
+        /**
+         * Include only the most recent {@code windowSize} current
+         * Contributions. Applied to Contributions before Exchange
+         * compilation; windowing never operates on compiled Exchanges.
+         */
+        WINDOWED,
+
+        /** Reserved — not yet implemented. */
+        MOST_RECENT
+    }
+
+    /**
+     * Default system instruction for phase 1. Establishes the LLM's role
+     * as a participant in structured academic peer review.
+     *
+     * <p>Note: prompt engineering for adversarial review personas —
+     * overcoming consensus bias and diplomatic hedging — is deferred to
+     * phase 2. This placeholder is intentionally neutral.</p>
+     */
+    static final String DEFAULT_SYSTEM_INSTRUCTION =
+            "You are participating in a structured multi-participant academic "
+            + "peer review. Participants are identified by their contribution "
+            + "number, timestamp, and participant ID in the prefix on each "
+            + "contribution. You may refer back to any prior contribution by "
+            + "its contribution number. Evaluate arguments on their merits "
+            + "and maintain awareness of the full conversation history.";
+
+    /**
+     * Scar text inserted as a transient Exchange when consecutive AI
+     * responses from the same model are detected in the contribution
+     * history. This condition indicates that one or more contributions
+     * were lost between these two responses — likely due to a network
+     * failure or a crash that prevented the subsequent human turn and
+     * any tool call/result pairs from being persisted.
+     *
+     * <p>The scar is transient — it is constructed in memory during
+     * {@link #buildRequest} and never written to the database. The
+     * database retains the true history; only the wire-format projection
+     * receives the bridge, allowing the service to continue rather than
+     * fail on a corrupt context.</p>
+     *
+     * <p>Attribution is to MCP so that all three provider clients project
+     * this as a user-role Part, which naturally separates the two
+     * consecutive model turns and satisfies the strict role-alternation
+     * constraint enforced by every LLM provider.</p>
+     */
+    static final String LOST_DATA_SCAR_TEXT =
+            "[SYSTEM: One or more contributions were lost at this point in "
+            + "the conversation — likely due to a network failure or service "
+            + "interruption. The preceding context may be incomplete. Please "
+            + "treat any apparent discontinuity in the conversation as a "
+            + "known data loss event and continue accordingly.]";
+
+
+    // -------------------------------------------------------------------------
+    // Initialized-directory tracking — package-private for ContributionRecord
+    // -------------------------------------------------------------------------
+
+    /**
+     * Tracks which Salon paths have had their contributions table verified
+     * to exist in this JVM session. Package-private so that
+     * {@link ContributionRecord}'s constructor can call
+     * {@link #isInitialized} and {@link #markInitialized} without
+     * exposing this state publicly.
+     */
+    private static final Set<Path> initializedPaths =
+            Collections.synchronizedSet( new HashSet<>() );
+
+    /** Returns true if the contributions table for this path is known to exist. */
+    static boolean isInitialized( Path salonPath )
+    {
+        return initializedPaths.contains( salonPath );
+    }
+
+    /** Records that the contributions table for this path has been verified. */
+    static void markInitialized( Path salonPath )
+    {
+        initializedPaths.add( salonPath );
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Instance state
+    // -------------------------------------------------------------------------
+
+    /**
+     * The root directory that contains all Salon subdirectories.
+     * Each Salon's path is resolved as {@code salonsRootDirectory/salonId}.
+     */
+    private final Path salonsRootDirectory;
+
+
+    // -------------------------------------------------------------------------
+    // Constructor
+    // -------------------------------------------------------------------------
+
+    /**
+     * Constructs a ContributionManager rooted at the given directory.
+     * The contributions table for each Salon is initialized lazily on
+     * first use — no explicit setup call is required here.
+     *
+     * @param salonsRootDirectory absolute path to the directory that
+     *                            contains all Salon subdirectories
+     */
+    public ContributionManager( Path salonsRootDirectory )
+    {
+        this.salonsRootDirectory = salonsRootDirectory;
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Path resolution — private
+    // -------------------------------------------------------------------------
+
+    /**
+     * Resolves the absolute path for a specific Salon's directory.
+     *
+     * @param salonId the Salon identifier
+     * @return absolute path to the Salon's directory
+     */
+    private Path salonPath( String salonId )
+    {
+        return salonsRootDirectory.resolve( salonId );
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Factory methods — construct ContributionRecords for each kind
+    // -------------------------------------------------------------------------
+
+    /**
+     * Creates a ContributionRecord for a human statement: a text utterance,
+     * a file upload, or both simultaneously. At least one of
+     * {@code utteranceText} and {@code filePath} must be non-null.
+     *
+     * @param salonId       the Salon this contribution belongs to
+     * @param participantId the human participant's ID
+     * @param utteranceText the natural language text, or null if none
+     * @param modelId       the model that should respond; null if no LLM
+     *                      response is needed
+     * @param filePath      path to the uploaded file, or null if none
+     * @return a new ContributionRecord for a human statement
+     * @throws IOException              if the blob file cannot be written
+     * @throws IllegalArgumentException if both utteranceText and filePath
+     *                                  are null
+     */
+    public ContributionRecord forHumanStatement(
+            String salonId,
+            String participantId,
+            String utteranceText,
+            String modelId,
+            Path   filePath ) throws IOException
+    {
+        if ( utteranceText == null && filePath == null )
+        {
+            throw new IllegalArgumentException(
+                    "forHumanStatement() requires at least one of "
+                    + "utteranceText or filePath to be non-null." );
+        }
+
+        ContributionRecord record = new ContributionRecord( salonPath( salonId ) );
+        record.participantId = participantId;
+        record.modelId       = modelId;
+        record.setUtterance( utteranceText );
+
+        if ( filePath != null )
+        {
+            record.localFilePath    = filePath.toString();
+            record.originalFilename = filePath.getFileName().toString();
+        }
+
+        return record;
+    }
+
+    /**
+     * Creates a ContributionRecord for an AI-generated text response.
+     *
+     * <p>After calling this method and before calling {@link ContributionRecord#save()},
+     * the following fields may be set directly as needed:
+     * {@code thoughtSignature}, {@code systemInstruction},
+     * {@code customInstruction}.</p>
+     *
+     * <p>If {@code groundingMetadata} is non-null, it is written to a blob
+     * file. A write failure logs a warning but does not fail the record —
+     * grounding metadata is supplementary provenance.</p>
+     *
+     * @param salonId           the Salon this contribution belongs to
+     * @param participantId     the AI participant's ID (equals modelId)
+     * @param utteranceText     the LLM's response text
+     * @param modelId           the model identifier
+     * @param responseId        opaque provider response ID; must not be null
+     * @param temperature       the temperature parameter used
+     * @param topP              the top_p parameter used
+     * @param inputTokens       number of input tokens consumed
+     * @param outputTokens      number of output tokens produced
+     * @param cachedTokens      number of tokens served from cache
+     * @param groundingMetadata raw grounding metadata JSON, or null
+     * @return a new ContributionRecord for an AI response
+     * @throws IOException if the utterance blob file cannot be written
+     */
+    public ContributionRecord forAiResponse(
+            String  salonId,
+            String  participantId,
+            String  utteranceText,
+            String  modelId,
+            String  responseId,
+            Double  temperature,
+            Double  topP,
+            Integer inputTokens,
+            Integer outputTokens,
+            Integer cachedTokens,
+            String  groundingMetadata ) throws IOException
+    {
+        ContributionRecord record = new ContributionRecord( salonPath( salonId ) );
+        record.participantId = modelId;
+        record.modelId       = modelId;
+        record.responseId    = responseId;
+        record.temperature   = temperature;
+        record.topP          = topP;
+        record.inputTokens   = inputTokens;
+        record.outputTokens  = outputTokens;
+        record.cachedTokens  = cachedTokens;
+        record.setUtterance( utteranceText );
+        record.setGroundingMetadata( groundingMetadata );
+        return record;
+    }
+
+    /**
+     * Creates a ContributionRecord for an LLM tool call.
+     *
+     * @param salonId        the Salon this contribution belongs to
+     * @param participantId  the AI participant requesting the invocation
+     *                       (equals modelId)
+     * @param toolCallName   the name of the tool being called
+     * @param toolCallId     unique ID linking this call to its result
+     * @param toolParameters the tool arguments as a JSON string
+     * @param modelId        the model that issued the tool call
+     * @param responseId     opaque provider response ID
+     * @return a new ContributionRecord for a tool call
+     */
+    public ContributionRecord forToolCall(
+            String salonId,
+            String participantId,
+            String toolCallName,
+            String toolCallId,
+            String toolParameters,
+            String modelId,
+            String responseId )
+    {
+        ContributionRecord record = new ContributionRecord( salonPath( salonId ) );
+        record.participantId  = participantId;
+        record.toolCallName   = toolCallName;
+        record.toolCallId     = toolCallId;
+        record.toolParameters = toolParameters;
+        record.modelId        = modelId;
+        record.responseId     = responseId;
+        return record;
+    }
+
+    /**
+     * Creates a ContributionRecord for a tool result. The result may be
+     * authored by the system or by a human HITL participant. At least one
+     * of {@code toolResultJson}, {@code utteranceText}, or {@code filePath}
+     * must be non-null.
+     *
+     * @param salonId        the Salon this contribution belongs to
+     * @param participantId  the participant returning the result;
+     *                       {@link ContributionRecord#SYSTEM_PARTICIPANT_ID}
+     *                       for automated results, or a human participant
+     *                       ID for HITL
+     * @param toolName       the name of the tool whose result this is
+     * @param toolCallId     unique ID matching the originating tool call
+     * @param toolResultJson the tool result as a JSON string, or null
+     * @param utteranceText  optional natural language context, or null
+     * @param filePath       optional path to an uploaded file, or null
+     * @return a new ContributionRecord for a tool result
+     * @throws IOException if the utterance blob file cannot be written
+     */
+    public ContributionRecord forToolResult(
+            String salonId,
+            String participantId,
+            String toolName,
+            String toolCallId,
+            String toolResultJson,
+            String utteranceText,
+            Path   filePath ) throws IOException
+    {
+        ContributionRecord record = new ContributionRecord( salonPath( salonId ) );
+        record.participantId  = participantId;
+        record.toolCallName   = toolName;
+        record.toolCallId     = toolCallId;
+        record.toolParameters = toolResultJson;
+        record.setUtterance( utteranceText );
+
+        if ( filePath != null )
+        {
+            record.localFilePath    = filePath.toString();
+            record.originalFilename = filePath.getFileName().toString();
+        }
+
+        return record;
+    }
+
+    /**
+     * Creates a ContributionRecord for a scar — a synthetic failure record
+     * written when an LLM invocation fails. Scars are attributed to the AI
+     * participant that failed, never to
+     * {@link ContributionRecord#SYSTEM_PARTICIPANT_ID}.
+     *
+     * @param salonId            the Salon this contribution belongs to
+     * @param participantId      the AI participant that failed
+     * @param failureReason      the failure reason code: NETWORK_ERROR,
+     *                           SAFETY_BLOCK, MODEL_REFUSAL, INVALID_REQUEST,
+     *                           TOOL_FAILURE, STALE_FILE_ID, PARSE_ERROR
+     * @param failureExplanation the provider's explanation, or null
+     * @param modelId            the model that was invoked
+     * @return a new ContributionRecord for a scar
+     * @throws IOException if the utterance blob file cannot be written
+     */
+    public ContributionRecord forScar(
+            String salonId,
+            String participantId,
+            String failureReason,
+            String failureExplanation,
+            String modelId ) throws IOException
+    {
+        ContributionRecord record = new ContributionRecord( salonPath( salonId ) );
+        record.participantId = participantId;
+        record.failureReason = failureReason;
+        record.modelId       = modelId;
+        record.setUtterance( failureExplanation );
+        return record;
+    }
+
+
+    // -------------------------------------------------------------------------
+    // add() — persist a contribution and return an Acknowledgement
+    // -------------------------------------------------------------------------
+
+    /**
+     * Persists the given Contribution to the Salon's database and returns
+     * a boolean indicating success.
+     *
+     * <p>The Contribution must have been constructed by one of the factory
+     * methods on this class. {@code contribution.recordId} must be {@code -1}
+     * on entry.</p>
+     *
+     * @param contribution the Contribution to persist; must have
+     *                     {@code recordId == -1}
+     * @return true if the contribution was successfully persisted
+     * @throws SQLException if the database insert fails
+     */
+    public boolean add( ContributionRecord contribution )
+            throws SQLException
+    {
+        if ( contribution.recordId != -1 )
+            return false;
+
+        contribution.save();
+        return contribution.recordId > 0;
+    }
+
+
+    // -------------------------------------------------------------------------
+    // acknowledge() — construct Acknowledgements for broadcast or display
+    // -------------------------------------------------------------------------
+
+    /**
+     * Constructs and returns an {@link Acknowledgement} for the given
+     * contribution record. Called by the MCP after a successful
+     * {@link #add(ContributionRecord)} for conversation-visible contributions.
+     *
+     * @param contribution the persisted contribution
+     * @param displayName  the display name of the authoring participant
+     * @param salonId      the Salon ID
+     * @return an Acknowledgement suitable for broadcast
+     * @throws IOException if the utterance blob file cannot be read
+     */
+    public Acknowledgement acknowledge( ContributionRecord contribution,
+                                        String displayName,
+                                        String salonId )
+            throws IOException
+    {
+        return new Acknowledgement(
+                contribution.recordId,
+                contribution.participantId,
+                displayName,
+                contribution.timestamp,
+                contribution.getUtterance(),
+                salonId,
+                contribution.modelId );
+    }
+
+    /**
+     * Returns a paginated list of Acknowledgements for display in the UI.
+     *
+     * <p>Used at login time to populate the initial conversation view and
+     * on scroll-up to load older contributions. Each Acknowledgement in the
+     * returned list corresponds to one persisted Contribution.</p>
+     *
+     * <p>A {@code startRecordId} of {@code -1} starts from the most recent
+     * contribution and works backwards. Any other value starts from that
+     * record ID. The {@code recordId} of the last item in the returned list
+     * serves as the cursor for the next paginated request.</p>
+     *
+     * @param salonId       the Salon to query
+     * @param startRecordId the record ID to start from, or {@code -1} for
+     *                      the most recent
+     * @param count         the maximum number of Acknowledgements to return;
+     *                      values less than 1 are treated as 1
+     * @return a list of Acknowledgements in chronological order
+     * @throws SQLException if the query fails
+     * @throws IOException  if a blob utterance cannot be read
+     */
+    public List<Acknowledgement> acknowledge( String salonId,
+                                              int startRecordId,
+                                              int count )
+            throws SQLException, IOException
+    {
+        if ( count < 1 )
+            count = 1;
+
+        List<ContributionRecord> contributions =
+                findForAcknowledge( salonId, startRecordId, count );
+
+        List<Acknowledgement> results = new ArrayList<>( contributions.size() );
+        for ( ContributionRecord contribution : contributions )
+        {
+            results.add( new Acknowledgement(
+                    contribution.recordId,
+                    contribution.participantId,
+                    null,               // displayName requires a ParticipantManager
+                    contribution.timestamp,     // lookup — left null here; MCP resolves
+                    contribution.getUtterance(),
+                    salonId,
+                    contribution.modelId ) );
+        }
+        return results;
+    }
+
+
+    // -------------------------------------------------------------------------
+    // buildRequest() — compile contributions into an AIRequest
+    // -------------------------------------------------------------------------
+
+    /**
+     * Builds a canonical {@link AIRequest} from the Salon's current
+     * conversation history, applying the specified context window policy.
+     *
+     * <p>Each current Contribution produces exactly one Exchange containing
+     * one or more Parts. Every Part carries the {@code recordId} of its
+     * originating Contribution so that LLMs can refer back to specific
+     * contributions by number.</p>
+     *
+     * <p>Part types by contribution kind:</p>
+     * <ul>
+     *   <li>Scar → {@link ScarPart}</li>
+     *   <li>Tool call → {@link ToolCallPart}</li>
+     *   <li>Tool result → {@link ToolResultPart}</li>
+     *   <li>AI response → optional {@link InstructionPart}(SYSTEM) +
+     *       optional {@link InstructionPart}(CUSTOM) +
+     *       {@link AiResponsePart}</li>
+     *   <li>Human statement → optional {@link FileReferencePart} (first)
+     *       + optional {@link TextPart}</li>
+     * </ul>
+     *
+     * <h2>Consecutive AI response detection</h2>
+     * <p>When two consecutive AI-generated contributions are detected
+     * (both satisfy {@code isAiGenerated()} and neither is a tool call),
+     * one or more contributions were lost between them. A transient
+     * lost-data scar Exchange is inserted between them in the compiled
+     * Exchange list. The scar is never written to the database.</p>
+     *
+     * <p>Returns null if the selected contributions produce no Exchanges
+     * (empty Salon).</p>
+     *
+     * @param salonId                 the Salon to compile
+     * @param policy                  the context window policy to apply
+     * @param windowSize              contributions to include when policy
+     *                                is {@link ContextWindowPolicy#WINDOWED}
+     * @return a canonical AIRequest, or null if no Exchanges were produced
+     * @throws SQLException if the Contribution query fails
+     * @throws IOException  if a blob file cannot be read during compilation
+     */
+    public AIRequest buildRequest( String salonId,
+                                   ContextWindowPolicy policy,
+                                   int windowSize )
+            throws SQLException, IOException
+    {
+        List<ContributionRecord> contributions;
+
+        switch ( policy )
+        {
+            case FULL_HISTORY ->
+                contributions = findAllCurrent( salonId );
+
+            case WINDOWED ->
+                contributions = findMostRecentCurrent( salonId, windowSize );
+
+            default ->
+                throw new IllegalArgumentException(
+                        "Unknown ContextWindowPolicy: " + policy );
+        }
+
+        List<Exchange> exchanges = new ArrayList<>();
+
+        // previousAiContribution tracks the last AI-generated contribution
+        // seen, for consecutive-response detection. Advanced only for
+        // AI-generated contributions; reset to null for human turns, tool
+        // results, and persisted scars.
+        ContributionRecord previousAiContribution = null;
+
+        for ( ContributionRecord contribution : contributions )
+        {
+            // Consecutive AI response detection.
+            // Condition: two successive AI-generated contributions, neither
+            // of which is a tool call. Tool calls also satisfy isAiGenerated()
+            // (they have modelId + responseId), so we exclude them explicitly
+            // — a tool call between two text responses is a healthy sequence.
+            //
+            // We do not restrict the check to matching modelIds because
+            // two different models responding back-to-back also violates
+            // role alternation for each of them individually. The scar
+            // text is generic enough to be informative regardless of which
+            // model pair is involved.
+            if (    null != previousAiContribution
+                 && contribution.isAiGenerated()
+                 && !contribution.isToolCall()
+                 && !previousAiContribution.isToolCall() )
+            {
+                exchanges.add( buildTransientLostDataScar() );
+            }
+
+            Exchange exchange = compileContribution( contribution );
+            if ( null != exchange )
+                exchanges.add( exchange );
+
+            if ( contribution.isAiGenerated() )
+                previousAiContribution = contribution;
+            else
+                previousAiContribution = null;
+        }
+
+        if ( exchanges.isEmpty() )
+            return null;
+
+        return new AIRequest(
+                DEFAULT_SYSTEM_INSTRUCTION,
+                exchanges,
+                Collections.emptyList(),
+                Collections.emptyList(),
+                null );
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Query methods — moved from ContributionRecord static methods
+    // -------------------------------------------------------------------------
+
+    /**
+     * Returns all contributions in the Salon in record_id order, including
+     * superseded contributions.
+     *
+     * @param salonId the Salon to query
+     * @return a List of all contributions; empty if none
+     * @throws SQLException if the query fails
+     */
+    public List<ContributionRecord> findAll( String salonId )
+            throws SQLException
+    {
+        String sql = "SELECT * FROM contributions ORDER BY record_id";
+        return new ContributionRecord( salonPath( salonId ) ).findWhere( sql );
+    }
+
+    /**
+     * Returns all current (non-superseded) contributions in conversation
+     * order.
+     *
+     * @param salonId the Salon to query
+     * @return a List of current contributions oldest-first; empty if none
+     * @throws SQLException if the query fails
+     */
+    public List<ContributionRecord> findAllCurrent( String salonId )
+            throws SQLException
+    {
+        String sql = "SELECT * FROM contributions"
+                + " WHERE superseded_by_id = -1"
+                + " ORDER BY record_id";
+        return new ContributionRecord( salonPath( salonId ) ).findWhere( sql );
+    }
+
+    /**
+     * Returns the most recent {@code windowSize} current contributions
+     * in chronological order.
+     *
+     * @param salonId    the Salon to query
+     * @param windowSize the maximum number of contributions to return
+     * @return a List of the most recent current contributions, oldest-first
+     * @throws SQLException if the query fails
+     */
+    public List<ContributionRecord> findMostRecentCurrent( String salonId,
+                                                            int    windowSize )
+            throws SQLException
+    {
+        String sql = "SELECT * FROM ("
+                + " SELECT * FROM contributions"
+                + " WHERE superseded_by_id = -1"
+                + " ORDER BY record_id DESC"
+                + " LIMIT ?"
+                + ") ORDER BY record_id";
+        return new ContributionRecord( salonPath( salonId ) )
+                .findWhere( sql, windowSize );
+    }
+
+    /**
+     * Returns both contributions linked by the given tool call ID.
+     *
+     * @param salonId    the Salon to query
+     * @param toolCallId the tool call ID to look up
+     * @return a List containing the matched pair; may be empty or contain
+     *         only one entry if the pair is incomplete
+     * @throws SQLException if the query fails
+     */
+    public List<ContributionRecord> findByToolCallId( String salonId,
+                                                       String toolCallId )
+            throws SQLException
+    {
+        String sql = "SELECT * FROM contributions"
+                + " WHERE tool_call_id = ?"
+                + " ORDER BY record_id";
+        return new ContributionRecord( salonPath( salonId ) )
+                .findWhere( sql, toolCallId );
+    }
+
+    /**
+     * Returns all contributions by the specified participant in the given
+     * Salon, including superseded versions, in chronological order.
+     *
+     * @param salonId       the Salon to query
+     * @param participantId the participant whose contributions to retrieve
+     * @return a List of all contributions by that participant
+     * @throws SQLException if the query fails
+     */
+    public List<ContributionRecord> findByParticipant( String salonId,
+                                                        String participantId )
+            throws SQLException
+    {
+        String sql = "SELECT * FROM contributions"
+                + " WHERE participant_id = ?"
+                + " ORDER BY record_id";
+        return new ContributionRecord( salonPath( salonId ) )
+                .findWhere( sql, participantId );
+    }
+
+    /**
+     * Returns a page of contributions for Acknowledgement construction,
+     * used by the paginated {@link #acknowledge(String, int, int)} method.
+     * Starts from {@code startRecordId} (or the most recent if {@code -1})
+     * and returns up to {@code count} contributions in chronological order.
+     *
+     * @param salonId       the Salon to query
+     * @param startRecordId the record ID to start from, or {@code -1}
+     * @param count         the maximum number of contributions to return
+     * @return a List of contributions in chronological order
+     * @throws SQLException if the query fails
+     */
+    private List<ContributionRecord> findForAcknowledge( String salonId,
+                                                          int    startRecordId,
+                                                          int    count )
+            throws SQLException
+    {
+        String sql;
+        if ( startRecordId == -1 )
+        {
+            // Most recent 'count' contributions, returned in chronological order.
+            sql = "SELECT * FROM ("
+                    + " SELECT * FROM contributions"
+                    + " ORDER BY record_id DESC"
+                    + " LIMIT ?"
+                    + ") ORDER BY record_id";
+            return new ContributionRecord( salonPath( salonId ) )
+                    .findWhere( sql, count );
+        }
+        else
+        {
+            // 'count' contributions starting from startRecordId, chronological.
+            sql = "SELECT * FROM contributions"
+                    + " WHERE record_id >= ?"
+                    + " ORDER BY record_id"
+                    + " LIMIT ?";
+            return new ContributionRecord( salonPath( salonId ) )
+                    .findWhere( sql, startRecordId, count );
+        }
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Accessor
+    // -------------------------------------------------------------------------
+
+    /**
+     * Returns the root directory that contains all Salon subdirectories.
+     *
+     * <p>Getter is provided because {@code salonsRootDirectory} is a
+     * {@code private final} field — the value is fixed at construction
+     * and must be readable by callers (e.g. MCP) that need to pass the
+     * root to other components.</p>
+     *
+     * @return absolute path to the salons root directory
+     */
+    public Path getSalonsRootDirectory()
+    {
+        return salonsRootDirectory;
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Private — transient scar construction
+    // -------------------------------------------------------------------------
+
+    /**
+     * Builds a transient in-memory Exchange representing a lost-data scar.
+     * Never persisted — inserted into the compiled Exchange list only when
+     * consecutive AI-generated text responses are detected.
+     *
+     * <p>Attributed to MCP ({@code recordId = 0}) so all three provider
+     * clients project this as a user-role Part, satisfying the universal
+     * role-alternation constraint.</p>
+     *
+     * @return a transient Exchange containing the lost-data scar TextPart
+     */
+    private Exchange buildTransientLostDataScar()
+    {
+        List<Part> parts = new ArrayList<>();
+        parts.add( new TextPart(
+                ContributionRecord.SYSTEM_PARTICIPANT_ID,
+                Instant.now(),
+                0,
+                LOST_DATA_SCAR_TEXT ) );
+        return new Exchange( parts );
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Private — contribution compilation
+    // -------------------------------------------------------------------------
+
+    /**
+     * Compiles a single {@link ContributionRecord} into an {@link Exchange}.
+     * Returns null if the contribution produces no Parts.
+     *
+     * <p>Every Part receives {@code contribution.recordId} so that the LLM
+     * can refer back to specific contributions by number.</p>
+     *
+     * <p>Compilation rules by contribution kind:</p>
+     * <ul>
+     *   <li><strong>Scar:</strong> one {@link ScarPart}.</li>
+     *   <li><strong>Tool call:</strong> one {@link ToolCallPart}.</li>
+     *   <li><strong>Tool result:</strong> one {@link ToolResultPart}.</li>
+     *   <li><strong>AI response:</strong> optional
+     *       {@link InstructionPart}(SYSTEM), optional
+     *       {@link InstructionPart}(CUSTOM), then one
+     *       {@link AiResponsePart}.</li>
+     *   <li><strong>Human statement:</strong> optional
+     *       {@link FileReferencePart} (first), then optional
+     *       {@link TextPart}.</li>
+     * </ul>
+     *
+     * <p>Note on ordering: {@code isScar()} is tested first because a scar
+     * may also have {@code modelId} non-null. {@code isToolCall()} is tested
+     * before {@code isAiGenerated()} because tool calls satisfy
+     * {@code isAiGenerated()} and must not be handled as text responses.</p>
+     *
+     * @param contribution the contribution to compile
+     * @return an Exchange, or null if no Parts were produced
+     * @throws IOException if a blob utterance cannot be read
+     */
+    private Exchange compileContribution( ContributionRecord contribution )
+            throws IOException
+    {
+        Instant    timestamp       = Instant.ofEpochMilli( contribution.timestamp );
+        int        contributionId  = contribution.recordId;
+        List<Part> parts           = new ArrayList<>();
+
+        if ( contribution.isScar() )
+        {
+            parts.add( new ScarPart(
+                    contribution.modelId,
+                    timestamp,
+                    contributionId,
+                    contribution.failureReason,
+                    contribution.getScarDescription() ) );
+        }
+        else if ( contribution.isToolCall() )
+        {
+            parts.add( new ToolCallPart(
+                    contribution.modelId,
+                    timestamp,
+                    contributionId,
+                    contribution.toolCallId,
+                    contribution.toolCallName,
+                    contribution.toolParameters ) );
+        }
+        else if ( contribution.isToolResult() )
+        {
+            parts.add( new ToolResultPart(
+                    contribution.participantId,
+                    timestamp,
+                    contributionId,
+                    contribution.toolCallName,
+                    contribution.toolCallId,
+                    contribution.toolParameters,
+                    false ) );
+        }
+        else if ( contribution.isAiGenerated() )
+        {
+            // Emit system and custom instructions as InstructionParts so
+            // the receiving LLM has full provenance context.
+            if ( contribution.systemInstruction != null )
+            {
+                parts.add( new InstructionPart(
+                        "system",
+                        timestamp,
+                        contributionId,
+                        contribution.systemInstruction,
+                        InstructionPart.Scope.SYSTEM ) );
+            }
+            if ( contribution.customInstruction != null )
+            {
+                parts.add( new InstructionPart(
+                        contribution.participantId,
+                        timestamp,
+                        contributionId,
+                        contribution.customInstruction,
+                        InstructionPart.Scope.CUSTOM ) );
+            }
+
+            String utteranceText = contribution.getUtterance();
+            if ( null != utteranceText )
+            {
+                parts.add( new AiResponsePart(
+                        contribution.participantId,
+                        timestamp,
+                        contributionId,
+                        utteranceText,
+                        contribution.modelId,
+                        contribution.thoughtSignature,
+                        contribution.responseId ) );
+            }
+        }
+        else
+        {
+            // Human statement: file reference first so the LLM sees the file
+            // before the comment about it.
+            if ( contribution.hasFile() )
+            {
+                parts.add( new FileReferencePart(
+                        contribution.participantId,
+                        timestamp,
+                        contributionId,
+                        contribution.localFilePath,
+                        deriveMimeType( contribution.originalFilename ),
+                        contribution.originalFilename ) );
+            }
+
+            if ( contribution.hasUtterance() )
+            {
+                parts.add( new TextPart(
+                        contribution.participantId,
+                        timestamp,
+                        contributionId,
+                        contribution.getUtterance() ) );
+            }
+        }
+
+        if ( parts.isEmpty() )
+            return null;
+
+        return new Exchange( parts );
+    }
+
+    /**
+     * Derives a MIME type from a filename based on its extension.
+     *
+     * <p>Phase 1 covers the most common file types for academic peer
+     * review. A more complete implementation is deferred to phase 2.</p>
+     *
+     * @param filename the original filename; may be null
+     * @return the derived MIME type string
+     */
+    private String deriveMimeType( String filename )
+    {
+        if ( filename == null )
+            return "application/octet-stream";
+
+        String lower = filename.toLowerCase();
+
+        if ( lower.endsWith( ".pdf" ))  return "application/pdf";
+        if ( lower.endsWith( ".txt" ))  return "text/plain";
+        if ( lower.endsWith( ".md" ))   return "text/markdown";
+        if ( lower.endsWith( ".png" ))  return "image/png";
+        if ( lower.endsWith( ".jpg" )
+          || lower.endsWith( ".jpeg" )) return "image/jpeg";
+        if ( lower.endsWith( ".json" )) return "application/json";
+        if ( lower.endsWith( ".csv" ))  return "text/csv";
+        if ( lower.endsWith( ".html" )) return "text/html";
+
+        return "application/octet-stream";
+    }
+}
