@@ -272,25 +272,12 @@ public class ContributionRecord extends Record<ContributionRecord>
      *                               first use
      */
     ContributionRecord( Path salonPath )
+            throws SQLException
     {
         this.salonPath = salonPath;
         this.timestamp = Instant.now().toEpochMilli();
-
-        if ( !ContributionManager.isInitialized( salonPath ) )
-        {
-            try
-            {
-                ensureTableExists();
-                ContributionManager.markInitialized( salonPath );
-            }
-            catch ( SQLException exception )
-            {
-                throw new IllegalStateException(
-                        "Failed to initialize contributions table in: "
-                        + salonPath, exception );
-            }
-        }
-    }
+        ensureTableExists();
+     }
 
 
     // -------------------------------------------------------------------------
@@ -498,6 +485,14 @@ public class ContributionRecord extends Record<ContributionRecord>
     @Override
     protected Path getDatabasePath()
     {
+        try
+        {
+            Files.createDirectories( salonPath );
+        }
+        catch (IOException e)
+        {
+            throw new RuntimeException( e );
+        }
         return salonPath.resolve( "contribution.db" );
     }
 
