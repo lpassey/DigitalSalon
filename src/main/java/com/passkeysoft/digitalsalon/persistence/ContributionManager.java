@@ -12,14 +12,13 @@ import com.passkeysoft.digitalsalon.dto.TextPart;
 import com.passkeysoft.digitalsalon.dto.ToolCallPart;
 import com.passkeysoft.digitalsalon.dto.ToolResultPart;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
  * Manages contribution persistence and AIRequest compilation for all Salons.
@@ -127,34 +126,6 @@ public class ContributionManager
             + "treat any apparent discontinuity in the conversation as a "
             + "known data loss event and continue accordingly.]";
 
-
-    // -------------------------------------------------------------------------
-    // Initialized-directory tracking — package-private for ContributionRecord
-    // -------------------------------------------------------------------------
-
-    /**
-     * Tracks which Salon paths have had their contributions table verified
-     * to exist in this JVM session. Package-private so that
-     * {@link ContributionRecord}'s constructor can call
-     * {@link #isInitialized} and {@link #markInitialized} without
-     * exposing this state publicly.
-     */
-    private static final Set<Path> initializedPaths =
-            Collections.synchronizedSet( new HashSet<>() );
-
-    /** Returns true if the contributions table for this path is known to exist. */
-    static boolean isInitialized( Path salonPath )
-    {
-        return initializedPaths.contains( salonPath );
-    }
-
-    /** Records that the contributions table for this path has been verified. */
-    static void markInitialized( Path salonPath )
-    {
-        initializedPaths.add( salonPath );
-    }
-
-
     // -------------------------------------------------------------------------
     // Instance state
     // -------------------------------------------------------------------------
@@ -180,6 +151,12 @@ public class ContributionManager
      */
     public ContributionManager( Path salonsRootDirectory )
     {
+        try
+        {
+            Files.createDirectories( salonsRootDirectory );
+        }
+        catch (IOException ignore)
+        { }
         this.salonsRootDirectory = salonsRootDirectory;
     }
 
@@ -188,16 +165,16 @@ public class ContributionManager
     // Path resolution — private
     // -------------------------------------------------------------------------
 
-    /**
-     * Resolves the absolute path for a specific Salon's directory.
-     *
-     * @param salonId the Salon identifier
-     * @return absolute path to the Salon's directory
-     */
-    private Path salonPath( String salonId )
-    {
-        return salonsRootDirectory.resolve( salonId );
-    }
+//    /**
+//     * Resolves the absolute path for a specific Salon's directory.
+//     *
+//     * @param salonId the Salon identifier
+//     * @return absolute path to the Salon's directory
+//     */
+//    private Path salonsRootDirectory.resolve( String salonId )
+//    {
+//        return salonsRootDirectory.resolve( salonId );
+//    }
 
 
     // -------------------------------------------------------------------------
@@ -225,16 +202,9 @@ public class ContributionManager
             String participantId,
             String utteranceText,
             String modelId,
-            Path   filePath ) throws IOException
+            Path   filePath ) throws SQLException, IOException
     {
-        if ( utteranceText == null && filePath == null )
-        {
-            throw new IllegalArgumentException(
-                    "forHumanStatement() requires at least one of "
-                    + "utteranceText or filePath to be non-null." );
-        }
-
-        ContributionRecord record = new ContributionRecord( salonPath( salonId ) );
+        ContributionRecord record = new ContributionRecord( salonsRootDirectory.resolve( salonId ));
         record.participantId = participantId;
         record.modelId       = modelId;
         record.setUtterance( utteranceText );
@@ -285,9 +255,9 @@ public class ContributionManager
             Integer inputTokens,
             Integer outputTokens,
             Integer cachedTokens,
-            String  groundingMetadata ) throws IOException
+            String  groundingMetadata ) throws SQLException, IOException
     {
-        ContributionRecord record = new ContributionRecord( salonPath( salonId ) );
+        ContributionRecord record = new ContributionRecord( salonsRootDirectory.resolve( salonId ) );
         record.participantId = modelId;
         record.modelId       = modelId;
         record.responseId    = responseId;
@@ -322,8 +292,9 @@ public class ContributionManager
             String toolParameters,
             String modelId,
             String responseId )
+            throws SQLException
     {
-        ContributionRecord record = new ContributionRecord( salonPath( salonId ) );
+        ContributionRecord record = new ContributionRecord( salonsRootDirectory.resolve( salonId ) );
         record.participantId  = participantId;
         record.toolCallName   = toolCallName;
         record.toolCallId     = toolCallId;
@@ -359,9 +330,9 @@ public class ContributionManager
             String toolCallId,
             String toolResultJson,
             String utteranceText,
-            Path   filePath ) throws IOException
+            Path   filePath ) throws SQLException, IOException
     {
-        ContributionRecord record = new ContributionRecord( salonPath( salonId ) );
+        ContributionRecord record = new ContributionRecord( salonsRootDirectory.resolve( salonId ) );
         record.participantId  = participantId;
         record.toolCallName   = toolName;
         record.toolCallId     = toolCallId;
@@ -380,8 +351,7 @@ public class ContributionManager
     /**
      * Creates a ContributionRecord for a scar — a synthetic failure record
      * written when an LLM invocation fails. Scars are attributed to the AI
-     * participant that failed, never to
-     * {@link ContributionRecord#SYSTEM_PARTICIPANT_ID}.
+     * participant that failed. A scar can only be created when a model was invoked
      *
      * @param salonId            the Salon this contribution belongs to
      * @param participantId      the AI participant that failed
@@ -398,9 +368,9 @@ public class ContributionManager
             String participantId,
             String failureReason,
             String failureExplanation,
-            String modelId ) throws IOException
+            String modelId ) throws SQLException, IOException
     {
-        ContributionRecord record = new ContributionRecord( salonPath( salonId ) );
+        ContributionRecord record = new ContributionRecord( salonsRootDirectory.resolve( salonId ) );
         record.participantId = participantId;
         record.failureReason = failureReason;
         record.modelId       = modelId;
@@ -645,7 +615,7 @@ public class ContributionManager
             throws SQLException
     {
         String sql = "SELECT * FROM contributions ORDER BY record_id";
-        return new ContributionRecord( salonPath( salonId ) ).findWhere( sql );
+        return new ContributionRecord( salonsRootDirectory.resolve( salonId ) ).findWhere( sql );
     }
 
     /**
@@ -662,7 +632,7 @@ public class ContributionManager
         String sql = "SELECT * FROM contributions"
                 + " WHERE superseded_by_id = -1"
                 + " ORDER BY record_id";
-        return new ContributionRecord( salonPath( salonId ) ).findWhere( sql );
+        return new ContributionRecord( salonsRootDirectory.resolve( salonId ) ).findWhere( sql );
     }
 
     /**
@@ -684,7 +654,7 @@ public class ContributionManager
                 + " ORDER BY record_id DESC"
                 + " LIMIT ?"
                 + ") ORDER BY record_id";
-        return new ContributionRecord( salonPath( salonId ) )
+        return new ContributionRecord( salonsRootDirectory.resolve( salonId ) )
                 .findWhere( sql, windowSize );
     }
 
@@ -704,7 +674,7 @@ public class ContributionManager
         String sql = "SELECT * FROM contributions"
                 + " WHERE tool_call_id = ?"
                 + " ORDER BY record_id";
-        return new ContributionRecord( salonPath( salonId ) )
+        return new ContributionRecord( salonsRootDirectory.resolve( salonId ) )
                 .findWhere( sql, toolCallId );
     }
 
@@ -724,7 +694,7 @@ public class ContributionManager
         String sql = "SELECT * FROM contributions"
                 + " WHERE participant_id = ?"
                 + " ORDER BY record_id";
-        return new ContributionRecord( salonPath( salonId ) )
+        return new ContributionRecord( salonsRootDirectory.resolve( salonId ) )
                 .findWhere( sql, participantId );
     }
 
@@ -754,7 +724,7 @@ public class ContributionManager
                     + " ORDER BY record_id DESC"
                     + " LIMIT ?"
                     + ") ORDER BY record_id";
-            return new ContributionRecord( salonPath( salonId ) )
+            return new ContributionRecord( salonsRootDirectory.resolve( salonId ) )
                     .findWhere( sql, count );
         }
         else
@@ -764,31 +734,10 @@ public class ContributionManager
                     + " WHERE record_id >= ?"
                     + " ORDER BY record_id"
                     + " LIMIT ?";
-            return new ContributionRecord( salonPath( salonId ) )
+            return new ContributionRecord( salonsRootDirectory.resolve( salonId ) )
                     .findWhere( sql, startRecordId, count );
         }
     }
-
-
-    // -------------------------------------------------------------------------
-    // Accessor
-    // -------------------------------------------------------------------------
-
-    /**
-     * Returns the root directory that contains all Salon subdirectories.
-     *
-     * <p>Getter is provided because {@code salonsRootDirectory} is a
-     * {@code private final} field — the value is fixed at construction
-     * and must be readable by callers (e.g. MCP) that need to pass the
-     * root to other components.</p>
-     *
-     * @return absolute path to the salons root directory
-     */
-    public Path getSalonsRootDirectory()
-    {
-        return salonsRootDirectory;
-    }
-
 
     // -------------------------------------------------------------------------
     // Private — transient scar construction
