@@ -1,6 +1,6 @@
 package com.passkeysoft.digitalsalon.dto;
 
-import com.passkeysoft.digitalsalon.core.ContributionManager;
+import com.passkeysoft.digitalsalon.persistence.ContributionManager;
 import com.passkeysoft.digitalsalon.core.MasterControlProgram;
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 
