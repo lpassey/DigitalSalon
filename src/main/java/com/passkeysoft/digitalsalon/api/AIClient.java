@@ -13,6 +13,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Abstract base class for all LLM provider clients.
@@ -263,7 +264,118 @@ public abstract class AIClient
         }
     }
     
+    // -------------------------------------------------------------------------
+    // Singleton-per-provider client map
+    //
+    // Keyed by modelId. Populated lazily on first forModel() call for each
+    // model. Static — one map shared across all Salons and invocations.
+    // ConcurrentHashMap guarantees at-most-one instantiation per modelId
+    // under concurrent access without explicit synchronization.
+    // -------------------------------------------------------------------------
     
+    private static final ConcurrentHashMap<String, AIClient>
+            clientMap = new ConcurrentHashMap<>();
+    
+    /**
+     * Returns the singleton {@link AIClient} for the given model,
+     * instantiating it on first call via {@link Class#forName(String)}.
+     *
+     * <p>The {@code clientClass} value from the {@code models} table is the
+     * fully-qualified class name of an {@link AIClient} subclass, e.g.
+     * {@code "com.passkeysoft.digitalsalon.api.ClaudeClient"}. The class is
+     * loaded at runtime so that new provider implementations can be added to
+     * the classpath without recompiling this class.</p>
+     *
+     * <p>Instantiation tries the single-{@code String} endpoint constructor
+     * first. All concrete {@link AIClient} subclasses must provide this
+     * constructor — the endpoint URL from the {@code models} table is passed
+     * as its argument, allowing the MCP to override provider defaults for
+     * proxies, OpenRouter, or local model endpoints without code changes.
+     * If the single-String constructor is absent, the no-arg constructor is
+     * tried as a fallback with a logged warning.</p>
+     *
+     * <p>The typical MCP call sequence is:</p>
+     * <pre>
+     *   InvocationContext ctx =
+     *       participantManager.getInvocationForModel( participantId, modelId );
+     *   AIClient client =
+     *       AIClient.forModel( modelId, ctx.clientClass, ctx.endpoint );
+     *   AIResponse response =
+     *       client.send( aiRequest, generationConfig, modelId, ctx.apiKey );
+     * </pre>
+     *
+     * <p>Returns {@code null} on any instantiation failure — class not found,
+     * no usable constructor, security manager rejection — with the cause
+     * logged to {@code System.err}. The MCP must treat a null return as a
+     * configuration error and produce a Scar for the affected invocation.</p>
+     *
+     * <p>The singleton map is never cleared during normal operation. Clients
+     * are long-lived for the lifetime of the process. If a model's
+     * {@code clientClass} or {@code endpoint} is changed in the database,
+     * the process must be restarted for the change to take effect.</p>
+     *
+     * @param modelId     the model identifier, e.g. {@code "claude-sonnet-4-6"};
+     *                    used as the singleton map key
+     * @param clientClass the fully-qualified AIClient subclass name from the
+     *                    {@code models} table
+     * @param endpoint    the provider endpoint URL from the {@code models}
+     *                    table; passed to the single-String constructor
+     * @return the singleton AIClient for this modelId, or null on failure
+     */
+    public static AIClient forModel( String modelId,
+            String clientClass,
+            String endpoint )
+    {
+        return clientMap.computeIfAbsent( modelId, id ->
+        {
+            try
+            {
+                Class<?> clazz = Class.forName( clientClass );
+                
+                // All production AIClient subclasses accept a single String
+                // endpoint URL. This is the standard instantiation path —
+                // the endpoint from the models table overrides any hardcoded
+                // default, enabling proxy and routing configurations.
+                try
+                {
+                    java.lang.reflect.Constructor<?> ctor =
+                            clazz.getDeclaredConstructor( String.class );
+                    ctor.setAccessible( true );
+                    return (AIClient) ctor.newInstance( endpoint );
+                }
+                catch ( NoSuchMethodException noSingleStringConstructor )
+                {
+                    // Fallback: no-arg constructor. The endpoint argument is
+                    // silently ignored — log a warning so misconfiguration is
+                    // visible in the server log.
+                    System.err.println(
+                            "WARNING: AIClient.forModel(): " + clientClass
+                                    + " has no single-String constructor. "
+                                    + "Falling back to no-arg constructor. "
+                                    + "Endpoint ignored: " + endpoint );
+                    java.lang.reflect.Constructor<?> ctor =
+                            clazz.getDeclaredConstructor();
+                    ctor.setAccessible( true );
+                    return (AIClient) ctor.newInstance();
+                }
+            }
+            catch ( Exception exception )
+            {
+                System.err.println(
+                        "ERROR: AIClient.forModel(): failed to instantiate "
+                                + clientClass + " for model " + modelId
+                                + ": " + exception.getMessage() );
+                // Null signals configuration failure to the MCP caller.
+                // ConcurrentHashMap.computeIfAbsent() does not permit null
+                // return values — throw instead so no poisoned entry is stored.
+                // The MCP catches this and produces a Scar.
+                throw new RuntimeException(
+                        "AIClient instantiation failed for model "
+                                + modelId + " (class: " + clientClass + "): "
+                                + exception.getMessage(), exception );
+            }
+        } );
+    }
     // -------------------------------------------------------------------------
     // Protected helpers
     // -------------------------------------------------------------------------
@@ -487,6 +599,128 @@ public abstract class AIClient
     }
     
     /**
+     * Hydrates all {@link FileReferencePart} instances in the AIRequest
+     * with provider-specific file IDs before {@link #send} is called.
+     *
+     * <p>This method enforces the MCP hydration invariant: by the time
+     * {@link #send} is called, every {@link FileReferencePart#fileKey} in
+     * the {@link AIRequest} must contain a valid provider-specific file ID.
+     * {@link #buildRequestBody} implementations rely on this unconditionally
+     * — they treat {@code fileKey} as an already-hydrated provider URI and
+     * use it directly without reading from disk.</p>
+     *
+     * <p>For each {@link FileReferencePart} with a non-null {@code fileKey},
+     * the subclass cache is consulted first via {@link #getCachedFileKey}.
+     * If a cached ID exists it is used directly. Otherwise the file is
+     * uploaded via {@link #uploadFile} and the returned ID is stored in
+     * the cache via {@link #cacheFileKey} before hydrating the part.</p>
+     *
+     * <p>If {@link #uploadFile} returns null — indicating a failed upload or
+     * a provider with no file storage API — {@code fileKey} is left as the
+     * local filesystem path. {@code buildRequestBody()} will emit an error
+     * text block for any un-hydrated reference rather than reading the file
+     * from disk.</p>
+     *
+     * <p>A null {@code fileKey} means no file was attached to this part.
+     * Such parts are skipped silently — null is a valid and expected value
+     * for contributions that reference no file.</p>
+     *
+     * <p>The canonical precondition for this method is that all
+     * {@code fileKey} values are local filesystem paths on entry. A
+     * {@code fileKey} is never already hydrated when this method is called —
+     * hydration is a one-way transition from local path to provider ID that
+     * occurs exactly once per file per provider.</p>
+     *
+     * <p>The typical MCP call sequence is:</p>
+     * <pre>
+     *   client.hydrateFileReferences( aiRequest, ctx.apiKey );
+     *   AIResponse response = client.send( aiRequest, config, modelId,
+     *                                      ctx.apiKey );
+     * </pre>
+     *
+     * @param aiRequest the AIRequest to hydrate; mutated in place
+     * @param apiKey    the provider API key used for file uploads
+     */
+    public void hydrateFileReferences( AIRequest aiRequest, String apiKey )
+    {
+        for ( Exchange exchange : aiRequest.exchanges )
+        {
+            for ( Part part : exchange.parts )
+            {
+                if ( part instanceof FileReferencePart fileRef
+                        && null != fileRef.fileKey )
+                {
+                    // Normalize to forward slashes for cross-platform cache key consistency.
+                    String normalizedPath = fileRef.fileKey.replace( '\\', '/' );
+                    
+                    String cached = getCachedFileKey( normalizedPath );
+                    if ( null != cached )
+                    {
+                        fileRef.fileKey = cached;
+                    }
+                    else
+                    {
+                        String providerFileRef = uploadFile(
+                                Path.of( fileRef.fileKey ), apiKey );
+                        if ( null != providerFileRef )
+                        {
+                            cacheFileKey( normalizedPath, providerFileRef );
+                            fileRef.fileKey = providerFileRef;
+                        }
+                        // null return from uploadFile() means upload failed —
+                        // fileKey remains the local path. buildDocumentBlock()
+                        // will emit an error text block for un-hydrated refs.
+                    }
+                }
+            }
+        }
+    }
+    
+    /**
+     * Looks up a provider file ID from this client's persistent file cache.
+     *
+     * <p>The cache maps local filesystem paths to provider-specific file IDs
+     * (e.g. Anthropic {@code file_} IDs, Gemini Files API URIs). It is
+     * persisted across process restarts — typically as a properties file in
+     * the program data directory named after the provider
+     * (e.g. {@code anthropic_files.properties}, {@code gemini_files.properties}).
+     * </p>
+     *
+     * <p>Subclasses with no file storage API (e.g. {@link ChatCompletionsClient})
+     * return null unconditionally.</p>
+     *
+     * @param localFilePath the absolute local filesystem path used as the
+     *                      cache key; never null
+     * @return the cached provider file ID, or null if the file has not
+     *         previously been uploaded to this provider
+     */
+    protected abstract String getCachedFileKey( String localFilePath );
+    
+    /**
+     * Stores a provider file ID in this client's persistent file cache.
+     *
+     * <p>Called by {@link #hydrateFileReferences} immediately after a
+     * successful {@link #uploadFile} call, before hydrating the
+     * {@link FileReferencePart}. The cache entry maps the local filesystem
+     * path to the provider-specific file ID so that subsequent invocations
+     * referencing the same file do not re-upload it.</p>
+     *
+     * <p>Subclasses with no file storage API (e.g. {@link ChatCompletionsClient})
+     * implement this as a no-op.</p>
+     *
+     * <p>Implementations must write the entry durably — to a properties file
+     * or equivalent persistent store — so that the cached ID survives process
+     * restarts. A cache entry that is lost on restart causes an unnecessary
+     * re-upload on the next invocation, which is wasteful but not incorrect.</p>
+     *
+     * @param localFilePath the absolute local filesystem path; used as the
+     *                      cache key; ne
+     *                      ver null
+     * @param fileKey       the provider file ID returned by {@link #uploadFile};
+     *                      never null
+     */
+    protected abstract void cacheFileKey( String localFilePath, String fileKey );
+    /* *
      * Extracts the filename component from a file key or URI.
      */
 //    private String extractFilename( String fileKey )
