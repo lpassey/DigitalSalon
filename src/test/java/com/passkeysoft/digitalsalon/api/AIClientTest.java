@@ -195,7 +195,7 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange( List.of(
-                        new FileReferencePart( ALICE, timestamp, 1, "/salon/paper.pdf", "application/pdf" ),
+                        new FileReferencePart( ALICE, timestamp, 1, "/salon/paper.pdf", "application/pdf" , "paper.pdf" ),
                         new TextPart( ALICE, timestamp, 1, "Please review section 4." ))));
 
         String xml = client.collapse( exchanges );
@@ -212,7 +212,7 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange( List.of(
-                        new FileReferencePart( ALICE, timestamp, 1, "/salon/paper.pdf", "application/pdf" ),
+                        new FileReferencePart( ALICE, timestamp, 1, "/salon/paper.pdf", "application/pdf" , "paper.pdf" ),
                         new TextPart( ALICE, timestamp, 1, "Please review section 4." ))));
 
         String xml = client.collapse( exchanges );
@@ -235,8 +235,8 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange( List.of(
-                        new FileReferencePart( ALICE, timestamp, 1, "/salon/paper.pdf",    "application/pdf" ),
-                        new FileReferencePart( ALICE, timestamp, 1, "/salon/appendix.pdf", "application/pdf" ),
+                        new FileReferencePart( ALICE, timestamp, 1, "/salon/paper.pdf","application/pdf", "paper.pdf" ),
+                        new FileReferencePart( ALICE, timestamp, 1, "/salon/appendix.pdf", "application/pdf", "appendix.pdf" ),
                         new TextPart( ALICE, timestamp, 1, "Compare these two documents." ))));
 
         String xml = client.collapse( exchanges );
@@ -263,7 +263,7 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange( 
-                        new FileReferencePart( ALICE, timestamp, 1, "/salon/paper.pdf", "application/pdf" )));
+                        new FileReferencePart( ALICE, timestamp, 1, "/salon/paper.pdf", "application/pdf" , "paper.pdf" )));
 
         String xml = client.collapse( exchanges );
 
@@ -393,7 +393,7 @@ public class AIClientTest
         List<Exchange> exchanges = List.of(
                 new Exchange( new TextPart( ALICE, timestamp,1, "Please review." )),
                 new Exchange( List.of(
-                        new FileReferencePart( ALICE, timestamp, 2, "/salon/paper.pdf", "application/pdf" ),
+                        new FileReferencePart( ALICE, timestamp, 2, "/salon/paper.pdf", "application/pdf" , "paper.pdf" ),
                         new TextPart( ALICE, timestamp, 2, "Here is the paper." ))),
                 new Exchange( new ToolCallPart( MODEL, timestamp, 3, "ReadFile", "tc-002",
                         "{\"path\":\"paper.pdf\"}" )),
