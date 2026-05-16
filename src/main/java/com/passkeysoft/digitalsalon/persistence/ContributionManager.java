@@ -1,16 +1,7 @@
 package com.passkeysoft.digitalsalon.persistence;
 
-import com.passkeysoft.digitalsalon.dto.AIRequest;
-import com.passkeysoft.digitalsalon.dto.Acknowledgement;
-import com.passkeysoft.digitalsalon.dto.AiResponsePart;
-import com.passkeysoft.digitalsalon.dto.Exchange;
-import com.passkeysoft.digitalsalon.dto.FileReferencePart;
-import com.passkeysoft.digitalsalon.dto.InstructionPart;
-import com.passkeysoft.digitalsalon.dto.Part;
-import com.passkeysoft.digitalsalon.dto.ScarPart;
-import com.passkeysoft.digitalsalon.dto.TextPart;
-import com.passkeysoft.digitalsalon.dto.ToolCallPart;
-import com.passkeysoft.digitalsalon.dto.ToolResultPart;
+import com.passkeysoft.digitalsalon.dto.*;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -270,7 +261,34 @@ public class ContributionManager
         record.setGroundingMetadata( groundingMetadata );
         return record;
     }
-
+    
+    /**
+     * Creates a ContributionRecord for an AI-generated text response from
+     * a canonical {@link AIResponse}. The {@code participantId} is set to
+     * {@code response.modelId} per the invariant that LLM participant IDs
+     * equal their model ID exactly.
+     *
+     * @param salonId  the Salon this contribution belongs to
+     * @param response the canonical AIResponse returned by {@link com.passkeysoft.digitalsalon.api.AIClient#send}
+     * @return a new ContributionRecord for an AI response
+     * @throws IOException  if the utterance blob file cannot be written
+     * @throws SQLException if the database cannot be initialised
+     */
+    public ContributionRecord forAiResponse( String salonId, AIResponse response )
+            throws SQLException, IOException
+    {
+        ContributionRecord record = new ContributionRecord(
+                salonsRootDirectory.resolve( salonId ) );
+        record.participantId    = response.modelId;
+        record.modelId          = response.modelId;
+        record.responseId       = response.responseId;
+        record.inputTokens      = response.inputTokens;
+        record.outputTokens     = response.outputTokens;
+        record.cachedTokens     = response.cachedTokens;
+        record.setUtterance( response.responseText );
+        record.setGroundingMetadata( response.groundingMetadata );
+        return record;
+    }
     /**
      * Creates a ContributionRecord for an LLM tool call.
      *
@@ -371,7 +389,7 @@ public class ContributionManager
             String modelId ) throws SQLException, IOException
     {
         ContributionRecord record = new ContributionRecord( salonsRootDirectory.resolve( salonId ) );
-        record.participantId = participantId;
+        record.participantId = modelId;
         record.failureReason = failureReason;
         record.modelId       = modelId;
         record.setUtterance( failureExplanation );
@@ -522,7 +540,7 @@ public class ContributionManager
      *
      * @param salonId                 the Salon to compile
      * @param policy                  the context window policy to apply
-     * @param windowSize              contributions to include when policy
+     * @param windowSize              number of contributions to include when policy
      *                                is {@link ContextWindowPolicy#WINDOWED}
      * @return a canonical AIRequest, or null if no Exchanges were produced
      * @throws SQLException if the Contribution query fails
