@@ -82,6 +82,8 @@ public abstract class AIClient
      */
     protected static final ObjectMapper MAPPER = buildMapper();
     
+    protected final Path programDataDirectory;
+    
     private static ObjectMapper buildMapper()
     {
         return new ObjectMapper()
@@ -105,6 +107,7 @@ public abstract class AIClient
      */
     protected final HttpClient httpClient;
     
+    protected String endpoint;
     
     // -------------------------------------------------------------------------
     // Constructor
@@ -113,25 +116,59 @@ public abstract class AIClient
     /**
      * Constructs an AIClient with a shared long-lived HttpClient.
      */
-    protected AIClient()
-    {
-        this.httpClient = HttpClient.newBuilder()
-                .version( HttpClient.Version.HTTP_2 )
-                .connectTimeout( Duration.ofSeconds( 30 ) )
-                .build();
-    }
-    
+//    protected AIClient()
+//    {
+//        this.httpClient = HttpClient.newBuilder()
+//                .version( HttpClient.Version.HTTP_2 )
+//                .connectTimeout( Duration.ofSeconds( 30 ) )
+//                .build();
+//    }
+//
+//    /**
+//     * Test constructor that accepts a pre-built HttpClient, allowing
+//     * mock injection without reflection.
+//     *
+//     * @param mockClient the HttpClient to use in place of a real one
+//     */
+//    protected AIClient( HttpClient mockClient )
+//    {
+//        this.httpClient = mockClient;
+//    }
     /**
-     * Test constructor that accepts a pre-built HttpClient, allowing
-     * mock injection without reflection.
+     * Constructs an AIClient with the provided HttpClient and program data
+     * directory.
      *
-     * @param mockClient the HttpClient to use in place of a real one
+     * <p>The {@code httpClient} is long-lived and shared. MCP creates one
+     * instance at startup and passes it to every {@link AIClient} subclass
+     * via {@link #forModel}. Sharing a single {@code HttpClient} across all
+     * provider clients gives one connection pool, one thread pool, and
+     * consistent configuration rather than one per provider.</p>
+     *
+     * <p>The {@code programDataDirectory} is the same directory that
+     * {@link com.passkeysoft.digitalsalon.persistence.ParticipantManager}
+     * uses — the one containing {@code participant.db}. Provider-specific
+     * cache files (e.g. {@code gemini_files.properties},
+     * {@code anthropic_files.properties}) are written here alongside the
+     * database. Subclasses may use this directory for any other
+     * provider-specific persistence needs.</p>
+     *
+     * <p>This is the sole constructor. All subclass constructors must call
+     * {@code super( httpClient, programDataDirectory )}. The no-arg and
+     * mock-injection constructors previously used in tests are replaced by
+     * this constructor — tests pass a {@link MockHttpClient} and
+     * {@code Path.of( System.getProperty( "java.io.tmpdir" ) )} as
+     * arguments.</p>
+     *
+     * @param httpClient           the shared HTTP client; never null
+     * @param programDataDirectory the program data directory; never null;
+     *                             must exist and be writable
      */
-    protected AIClient( HttpClient mockClient )
+    protected AIClient( HttpClient httpClient, Path programDataDirectory, String endpoint )
     {
-        this.httpClient = mockClient;
+        this.httpClient           = httpClient;
+        this.programDataDirectory = programDataDirectory;
+        this.endpoint = endpoint;
     }
-    
     
     // -------------------------------------------------------------------------
     // Abstract methods — subclass contract
@@ -281,101 +318,98 @@ public abstract class AIClient
      * instantiating it on first call via {@link Class#forName(String)}.
      *
      * <p>The {@code clientClass} value from the {@code models} table is the
-     * fully-qualified class name of an {@link AIClient} subclass, e.g.
-     * {@code "com.passkeysoft.digitalsalon.api.ClaudeClient"}. The class is
-     * loaded at runtime so that new provider implementations can be added to
-     * the classpath without recompiling this class.</p>
+     * fully-qualified class name of an {@link AIClient} subclass. All
+     * subclasses must provide the canonical constructor
+     * {@code (HttpClient, Path, String)} — receiving the shared HTTP client,
+     * the program data directory, and the endpoint URL respectively.</p>
      *
-     * <p>Instantiation tries the single-{@code String} endpoint constructor
-     * first. All concrete {@link AIClient} subclasses must provide this
-     * constructor — the endpoint URL from the {@code models} table is passed
-     * as its argument, allowing the MCP to override provider defaults for
-     * proxies, OpenRouter, or local model endpoints without code changes.
-     * If the single-String constructor is absent, the no-arg constructor is
-     * tried as a fallback with a logged warning.</p>
+     * <p>The singleton map is keyed by {@code modelId}. Once instantiated,
+     * the same client instance is reused for all subsequent calls to the
+     * same model across all Salons and invocations. If the {@code clientClass}
+     * or {@code endpoint} for a model changes in the database, the process
+     * must be restarted for the change to take effect.</p>
      *
-     * <p>The typical MCP call sequence is:</p>
-     * <pre>
-     *   InvocationContext ctx =
-     *       participantManager.getInvocationForModel( participantId, modelId );
-     *   AIClient client =
-     *       AIClient.forModel( modelId, ctx.clientClass, ctx.endpoint );
-     *   AIResponse response =
-     *       client.send( aiRequest, generationConfig, modelId, ctx.apiKey );
-     * </pre>
+     * <p>Throws {@link ClientInstantiationException} — a checked exception —
+     * rather than allowing a misconfigured {@code models} table row to crash
+     * the process. The MCP must catch this exception, log it, mark the model
+     * as unavailable for this session, and continue serving other
+     * participants.</p>
      *
-     * <p>Returns {@code null} on any instantiation failure — class not found,
-     * no usable constructor, security manager rejection — with the cause
-     * logged to {@code System.err}. The MCP must treat a null return as a
-     * configuration error and produce a Scar for the affected invocation.</p>
-     *
-     * <p>The singleton map is never cleared during normal operation. Clients
-     * are long-lived for the lifetime of the process. If a model's
-     * {@code clientClass} or {@code endpoint} is changed in the database,
-     * the process must be restarted for the change to take effect.</p>
-     *
-     * @param modelId     the model identifier, e.g. {@code "claude-sonnet-4-6"};
-     *                    used as the singleton map key
-     * @param clientClass the fully-qualified AIClient subclass name from the
-     *                    {@code models} table
-     * @param endpoint    the provider endpoint URL from the {@code models}
-     *                    table; passed to the single-String constructor
-     * @return the singleton AIClient for this modelId, or null on failure
+     * @param modelId              the model identifier; used as the singleton
+     *                             map key
+     * @param clientClass          the fully-qualified AIClient subclass name
+     *                             from the {@code models} table
+     * @param endpoint             the provider endpoint URL from the
+     *                             {@code models} table; passed to the
+     *                             subclass constructor
+     * @param programDataDirectory the program data directory; passed to the
+     *                             subclass constructor
+     * @param httpClient           the shared HTTP client; passed to the
+     *                             subclass constructor
+     * @return the singleton AIClient for this modelId
+     * @throws ClientInstantiationException if the class cannot be loaded,
+     *         does not provide the canonical constructor, or throws during
+     *         instantiation
      */
-    public static AIClient forModel( String modelId,
-            String clientClass,
-            String endpoint )
+    public static AIClient forModel( String     modelId,
+            String     clientClass,
+            String     endpoint,
+            Path       programDataDirectory,
+            HttpClient httpClient )
+            throws ClientInstantiationException
     {
-        return clientMap.computeIfAbsent( modelId, id ->
+        // ConcurrentHashMap.computeIfAbsent() does not permit checked
+        // exceptions from the mapping function. We work around this by
+        // catching all exceptions inside the lambda, wrapping them in a
+        // RuntimeException carrier, and unwrapping outside.
+        RuntimeException carrier = null;
+        AIClient clientForModel = null;
+        
+        try
         {
-            try
+            clientForModel = clientMap.computeIfAbsent( modelId, id ->
             {
-                Class<?> clazz = Class.forName( clientClass );
-                
-                // All production AIClient subclasses accept a single String
-                // endpoint URL. This is the standard instantiation path —
-                // the endpoint from the models table overrides any hardcoded
-                // default, enabling proxy and routing configurations.
                 try
                 {
+                    Class<?> clazz = Class.forName( clientClass );
+                    
                     java.lang.reflect.Constructor<?> ctor =
-                            clazz.getDeclaredConstructor( String.class );
+                            clazz.getDeclaredConstructor(
+                                    HttpClient.class, Path.class, String.class );
                     ctor.setAccessible( true );
-                    return (AIClient) ctor.newInstance( endpoint );
+                    return (AIClient) ctor.newInstance(
+                            httpClient, programDataDirectory, endpoint );
                 }
-                catch ( NoSuchMethodException noSingleStringConstructor )
+                catch ( Exception exception )
                 {
-                    // Fallback: no-arg constructor. The endpoint argument is
-                    // silently ignored — log a warning so misconfiguration is
-                    // visible in the server log.
-                    System.err.println(
-                            "WARNING: AIClient.forModel(): " + clientClass
-                                    + " has no single-String constructor. "
-                                    + "Falling back to no-arg constructor. "
-                                    + "Endpoint ignored: " + endpoint );
-                    java.lang.reflect.Constructor<?> ctor =
-                            clazz.getDeclaredConstructor();
-                    ctor.setAccessible( true );
-                    return (AIClient) ctor.newInstance();
+                    // Wrap as RuntimeException for transport out of the lambda.
+                    // Unwrapped and re-thrown as ClientInstantiationException below.
+                    throw new RuntimeException( exception );
                 }
-            }
-            catch ( Exception exception )
-            {
-                System.err.println(
-                        "ERROR: AIClient.forModel(): failed to instantiate "
-                                + clientClass + " for model " + modelId
-                                + ": " + exception.getMessage() );
-                // Null signals configuration failure to the MCP caller.
-                // ConcurrentHashMap.computeIfAbsent() does not permit null
-                // return values — throw instead so no poisoned entry is stored.
-                // The MCP catches this and produces a Scar.
-                throw new RuntimeException(
-                        "AIClient instantiation failed for model "
-                                + modelId + " (class: " + clientClass + "): "
-                                + exception.getMessage(), exception );
-            }
-        } );
+            } );
+        }
+        catch ( RuntimeException runtimeException )
+        {
+            carrier = runtimeException;
+        }
+        
+        if ( carrier != null )
+        {
+            Throwable cause = carrier.getCause() != null
+                              ? carrier.getCause() : carrier;
+            System.err.println(
+                    "ERROR: AIClient.forModel(): failed to instantiate "
+                            + clientClass + " for model " + modelId
+                            + ": " + cause.getMessage() );
+            throw new ClientInstantiationException(
+                    modelId, clientClass,
+                    "AIClient instantiation failed for model " + modelId
+                            + " (class: " + clientClass + "): " + cause.getMessage(),
+                    cause );
+        }
+        return clientForModel;
     }
+    
     // -------------------------------------------------------------------------
     // Protected helpers
     // -------------------------------------------------------------------------
