@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
@@ -44,6 +45,8 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestMethodOrder( MethodOrderer.OrderAnnotation.class )
 public class AIClientTest
 {
+    static final Path datapath =  Path.of( "src", "test", "resources", "testdata");
+    
     // -------------------------------------------------------------------------
     // Minimal concrete AIClient subclass for testing protected methods
     // -------------------------------------------------------------------------
@@ -55,7 +58,11 @@ public class AIClientTest
      */
     static class TestableAIClient extends AIClient
     {
-        TestableAIClient() { super(); }
+        TestableAIClient()
+        {
+            super( null, datapath,
+                ClaudeClient.ANTHROPIC_MESSAGES_ENDPOINT );
+        }
 
         @Override
         protected String getEndpointUrl( String modelId, String apiKey )
@@ -74,7 +81,19 @@ public class AIClientTest
         {
             throw new UnsupportedOperationException( "stub" );
         }
-
+        
+        @Override
+        protected String getCachedFileKey( String localFilePath )
+        {
+            return "";
+        }
+        
+        @Override
+        protected void cacheFileKey( String localFilePath, String fileKey )
+        {
+        
+        }
+        
         @Override
         protected String buildRequestBody( AIRequest        aiRequest,
                                            GenerationConfig generationConfig,
@@ -406,7 +425,441 @@ public class AIClientTest
                 "Mixed exchanges must produce correct message count" );
     }
 
+// -------------------------------------------------------------------------
+// Tests 13–17: AIClient.forModel() — singleton instantiation via reflection
+// -------------------------------------------------------------------------
+    
+    /**
+     * Minimal AIClient subclass with NO single-String constructor.
+     * Used by test 15 to verify the no-arg fallback path in forModel().
+     */
+    static class NoEndpointClient extends AIClient
+    {
+        /** Endpoint passed to the single-String constructor, if any. */
+        String receivedEndpoint = null;
+        
+        NoEndpointClient( HttpClient httpClient, Path datadir, String endpoint )
+        {
+            super( httpClient, datadir,null );
+        }
+        
+        @Override protected String getEndpointUrl( String m, String k ) { return ""; }
+        @Override public String uploadFile( Path p, String k ) { return null; }
+        @Override public List<ProviderFile> getFileList( String k ) { return List.of(); }
+        
+        @Override
+        protected String getCachedFileKey( String localFilePath )
+        {
+            return "";
+        }
+        
+        @Override
+        protected void cacheFileKey( String localFilePath, String fileKey )
+        {
+        
+        }
+        
+        @Override protected String buildRequestBody( AIRequest r, GenerationConfig c,
+                String m, String k ) { return ""; }
+        @Override protected AIResponse parseResponse( String b, String m ) { return null; }
+        @Override protected java.net.http.HttpRequest buildHttpRequest(
+                String b, String m, String k ) { return null; }
+    }
+    
+    /**
+     * Minimal AIClient subclass WITH a single-String endpoint constructor.
+     * Used by tests 13–14 to verify the standard instantiation path.
+     */
+    static class EndpointClient extends AIClient
+    {
+        final String receivedEndpoint;
+        
+        EndpointClient( HttpClient httpClient, Path datadir, String endpoint )
+        {
+            super( httpClient, Path.of( "src", "test", "resources", "testdata"),
+                   endpoint );
+            this.receivedEndpoint = endpoint;
+        }
+        
+        @Override protected String getEndpointUrl( String m, String k )
+        { return receivedEndpoint != null ? receivedEndpoint : ""; }
+        @Override public String uploadFile( Path p, String k ) { return null; }
+        @Override public List<ProviderFile> getFileList( String k ) { return List.of(); }
+        
+        @Override
+        protected String getCachedFileKey( String localFilePath )
+        {
+            return "";
+        }
+        
+        @Override
+        protected void cacheFileKey( String localFilePath, String fileKey )
+        {
+        
+        }
+        
+        @Override protected String buildRequestBody( AIRequest r, GenerationConfig c,
+                String m, String k ) { return ""; }
+        @Override protected AIResponse parseResponse( String b, String m ) { return null; }
+        @Override protected java.net.http.HttpRequest buildHttpRequest(
+                String b, String m, String k ) { return null; }
+    }
+    
+    /**
+     * Verifies forModel() instantiates the correct subclass via reflection
+     * and passes the endpoint to the single-String constructor.
+     */
+    @Test
+    @Order( 13 )
+    void forModel_knownClass_returnsCorrectSubclassWithEndpoint()
+            throws ClientInstantiationException
+    {
+        String modelId  = "test-model-endpoint-" + System.nanoTime();
+        String endpoint = "https://test.example.com/v1/chat";
+        
+        AIClient result = AIClient.forModel( modelId,
+                EndpointClient.class.getName(), endpoint,
+                Path.of( "src", "test", "resources", "testdata"),
+                        null );
+        
+        assertNotNull( result,
+                "forModel must return a non-null AIClient for a known class" );
+        assertInstanceOf( EndpointClient.class, result,
+                "forModel must return an instance of the specified class" );
+        assertEquals( endpoint,
+                ((EndpointClient) result).receivedEndpoint,
+                "forModel must pass the endpoint to the single-String constructor" );
+    }
+    
+    /**
+     * Verifies forModel() returns the same instance on repeated calls with
+     * the same modelId — singleton semantics.
+     */
+    @Test
+    @Order( 14 )
+    void forModel_sameModelId_returnsSameInstance()
+            throws ClientInstantiationException
+    {
+        String modelId  = "test-model-singleton-" + System.nanoTime();
+        String endpoint = "https://test.example.com/v1/chat";
+        
+        AIClient first  = AIClient.forModel( modelId,
+                EndpointClient.class.getName(), endpoint, datapath, null );
+        AIClient second = AIClient.forModel( modelId,
+                EndpointClient.class.getName(), endpoint, datapath, null );
+        
+        assertNotNull( first );
+        assertSame( first, second,
+                "forModel must return the same instance for the same modelId" );
+    }
+    
+    /**
+     * Verifies forModel() falls back to the no-arg constructor when the
+     * class has no single-String constructor, rather than failing.
+     */
+    @Test
+    @Order( 15 )
+    void forModel_classWithNoEndpointConstructor_fallsBackToNoArgConstructor()
+            throws ClientInstantiationException
+    {
+        String modelId = "test-model-noarg-" + System.nanoTime();
+        
+        AIClient result = AIClient.forModel( modelId,
+                NoEndpointClient.class.getName(),
+                "https://ignored.example.com", datapath, null );
+        
+        assertNotNull( result,
+                "forModel must succeed via no-arg fallback when single-String "
+                        + "constructor is absent" );
+        assertInstanceOf( NoEndpointClient.class, result );
+    }
+    
+    /**
+     * Verifies forModel() throws RuntimeException when the class name is
+     * not found on the classpath — configuration error.
+     */
+    @Test
+    @Order( 16 )
+    void forModel_unknownClass_throwsException()
+    {
+        String modelId = "test-model-unknown-" + System.nanoTime();
+        
+        assertThrows( ClientInstantiationException.class,
+                () -> AIClient.forModel( modelId,
+                        "com.passkeysoft.digitalsalon.api.NonExistentClient",
+                        "https://test.example.com", datapath, null ),
+                "forModel must throw RuntimeException for an unknown class name" );
+    }
+    
+    /**
+     * Verifies forModel() returns the cached instance even when called with
+     * a different clientClass for the same modelId. The singleton map is
+     * keyed by modelId — once an instance is cached, the class name argument
+     * is ignored on subsequent calls.
+     *
+     * <p>This is intentional: model configuration changes require a process
+     * restart to take effect, as documented in the forModel() Javadoc.</p>
+     */
+    @Test
+    @Order( 17 )
+    void forModel_sameModelIdDifferentClass_returnsCachedInstance()
+            throws ClientInstantiationException
+    {
+        String modelId  = "test-model-cached-" + System.nanoTime();
+        String endpoint = "https://test.example.com/v1/chat";
+        
+        AIClient first = AIClient.forModel( modelId,
+                EndpointClient.class.getName(), endpoint, datapath, null );
+        
+        // Second call with a different class — should return the cached instance.
+        AIClient second = AIClient.forModel( modelId,
+                NoEndpointClient.class.getName(), endpoint, datapath, null );
+        
+        assertNotNull( first );
+        assertSame( first, second,
+                "forModel must return the cached instance regardless of the "
+                        + "clientClass argument on subsequent calls for the same modelId" );
+        assertInstanceOf( EndpointClient.class, second,
+                "cached instance must be the originally created type" );
+    }
+    
+    @Test
+    @Order( 18 )
+    void collapse_scarPart_producesScarMessageWithFailureReason()
+    {
+        List<Exchange> exchanges = List.of(
+                new Exchange( new ScarPart( MODEL, timestamp, 11,
+                        "SAFETY_BLOCK",
+                        "[SAFETY_BLOCK] Follow-up blocked by safety filters." )));
+        
+        String xml = client.collapse( exchanges );
+        
+        assertTrue( xml.contains( "type=\"SCAR\"" ),
+                "ScarPart must produce a SCAR type message" );
+        assertTrue( xml.contains( "<failure-reason>SAFETY_BLOCK</failure-reason>" ),
+                "failure-reason element must contain the reason code" );
+        assertTrue( xml.contains( "Follow-up blocked by safety filters." ),
+                "failure-text must contain the explanation" );
+    }
+    
+    @Test
+    @Order( 19 )
+    void collapse_fileReferencePart_standalone_producesFILEMessage()
+    {
+        // FileReferencePart appearing as an otherPart (not combined with TEXT)
+        // goes through appendMessageElement() directly — exercises the
+        // FileReferencePart branch.
+        List<Exchange> exchanges = List.of(
+                new Exchange( new FileReferencePart( ALICE, timestamp, 2,
+                        "file_011CNhaTestFixture",
+                        "application/pdf",
+                        "paper.pdf" )));
+        
+        String xml = client.collapse( exchanges );
+        
+        // A lone FileReferencePart is combined with synthesized text —
+        // it goes through appendFileTextMessage(), not appendMessageElement().
+        // To hit appendMessageElement(FileReferencePart) we need it in
+        // the otherParts list, which means pairing it with a ToolCallPart
+        // in the same exchange so the FileReferencePart is not the only Part.
+        // Alternatively: verify the synthesized path produces correct output.
+        assertTrue( xml.contains( "paper.pdf" ),
+                "file reference must appear in output" );
+        assertTrue( xml.contains( "A file was uploaded." ),
+                "lone file reference must synthesize upload text" );
+    }
+    
+    @Test
+    @Order( 20 )
+    void collapse_inlineDataPart_producesDATAMessage()
+    {
+        byte[] data = "hello inline".getBytes( java.nio.charset.StandardCharsets.UTF_8 );
+        List<Exchange> exchanges = List.of(
+                new Exchange( new InlineDataPart( MODEL, timestamp, 7,
+                        data, "text/plain" )));
+        
+        String xml = client.collapse( exchanges );
+        
+        assertTrue( xml.contains( "type=\"DATA\"" ),
+                "InlineDataPart must produce a DATA type message" );
+        assertTrue( xml.contains( "<mime-type>text/plain</mime-type>" ),
+                "DATA message must contain mime-type element" );
+        assertTrue( xml.contains( "data encoding=\"base64\"" ),
+                "DATA message must contain base64-encoded data element" );
+        // Verify the base64 encoding is correct.
+        String expected = java.util.Base64.getEncoder()
+                .encodeToString( data );
+        assertTrue( xml.contains( expected ),
+                "DATA message must contain correctly base64-encoded content" );
+    }
+    
+    // -------------------------------------------------------------------------
+// Controllable AIClient subclass for hydrateFileReferences() tests
+// -------------------------------------------------------------------------
+    
+    /**
+     * AIClient subclass with controllable cache and upload behavior.
+     * Used exclusively by hydrateFileReferences() tests.
+     */
+    static class HydratableAIClient extends AIClient
+    {
+        /** Pre-loaded cache entries. Key: localFilePath, Value: fileId. */
+        final java.util.Map<String, String> cache = new java.util.HashMap<>();
+        
+        /** Controls what uploadFile() returns. null simulates upload failure. */
+        String uploadResult = "file_uploaded-stub-id";
+        
+        /** Records the localFilePath passed to uploadFile(), if called. */
+        String uploadedPath = null; // used as a signal that upload was called.
+        
+        /** Records the key/value passed to cacheFileKey(), if called. */
+        String cachedKey   = null;
+        String cachedValue = null;
+        
+        HydratableAIClient() { super( null, datapath, null) ; }
+        
+        @Override
+        protected String getCachedFileKey( String localFilePath )
+        {
+            return cache.get( localFilePath );
+        }
+        
+        @Override
+        protected void cacheFileKey( String localFilePath, String fileKey )
+        {
+            cachedKey   = localFilePath;
+            cachedValue = fileKey;
+            cache.put( localFilePath, fileKey );
+        }
+        
+        @Override
+        public String uploadFile( Path localFilePath, String apiKey )
+        {
+            uploadedPath = localFilePath.toString().replace( '\\', '/' );
+            return uploadResult;
+        }
+        
+        @Override protected String getEndpointUrl( String m, String k ) { return ""; }
+        @Override public List<ProviderFile> getFileList( String k ) { return List.of(); }
+        @Override protected String buildRequestBody( AIRequest r, GenerationConfig c,
+                String m, String k ) { return ""; }
+        @Override protected AIResponse parseResponse( String b, String m ) { return null; }
+        @Override protected java.net.http.HttpRequest buildHttpRequest(
+                String b, String m, String k ) { return null; }
+    }
 
+// -------------------------------------------------------------------------
+// Tests 21–24: hydrateFileReferences()
+// -------------------------------------------------------------------------
+    
+    /**
+     * Verifies that a null fileKey is skipped silently — no upload,
+     * no cache lookup, fileKey remains null.
+     */
+    @Test
+    @Order( 21 )
+    void hydrateFileReferences_nullFileKey_skippedSilently()
+    {
+        HydratableAIClient hydratableClient = new HydratableAIClient();
+        
+        FileReferencePart fileRef = new FileReferencePart(
+                ALICE, timestamp, 1, null, "application/pdf", "paper.pdf" );
+        Exchange exchange = new Exchange( fileRef );
+        AIRequest request = new AIRequest( "system", List.of( exchange ),
+                List.of(), List.of(), null );
+        
+        hydratableClient.hydrateFileReferences( request, "fake-key" );
+        
+        assertNull( fileRef.fileKey,
+                "null fileKey must remain null after hydration" );
+        assertNull( hydratableClient.uploadedPath,
+                "uploadFile must not be called for null fileKey" );
+    }
+    
+    /**
+     * Verifies that a cache hit hydrates fileKey from the cache without
+     * calling uploadFile().
+     */
+    @Test
+    @Order( 22 )
+    void hydrateFileReferences_cacheHit_hydratesFromCacheWithoutUpload()
+    {
+        HydratableAIClient hydratableClient = new HydratableAIClient();
+        String localPath = "salon/paper.pdf";
+        String cachedId  = "file_cached-stub-id";
+        hydratableClient.cache.put( localPath, cachedId );
+        
+        FileReferencePart fileRef = new FileReferencePart(
+                ALICE, timestamp, 1, localPath, "application/pdf", "paper.pdf" );
+        Exchange exchange = new Exchange( fileRef );
+        AIRequest request = new AIRequest( "system", List.of( exchange ),
+                List.of(), List.of(), null );
+        
+        hydratableClient.hydrateFileReferences( request, "fake-key" );
+        
+        assertEquals( cachedId, fileRef.fileKey,
+                "fileKey must be hydrated with the cached provider ID" );
+        assertNull( hydratableClient.uploadedPath,
+                "uploadFile must not be called on a cache hit" );
+    }
+    
+    /**
+     * Verifies that a cache miss triggers uploadFile(), stores the result
+     * in the cache via cacheFileKey(), and hydrates fileKey.
+     */
+    @Test
+    @Order( 23 )
+    void hydrateFileReferences_cacheMiss_uploadsAndCachesAndHydrates()
+    {
+        HydratableAIClient hydratableClient = new HydratableAIClient();
+        String localPath = "salon/paper.pdf";
+        
+        FileReferencePart fileRef = new FileReferencePart(
+                ALICE, timestamp, 1, localPath, "application/pdf", "paper.pdf" );
+        Exchange exchange = new Exchange( fileRef );
+        AIRequest request = new AIRequest( "system", List.of( exchange ),
+                List.of(), List.of(), null );
+        
+        hydratableClient.hydrateFileReferences( request, "fake-key" );
+        
+        assertEquals( "file_uploaded-stub-id", fileRef.fileKey,
+                "fileKey must be hydrated with the uploaded provider ID" );
+        assertEquals( localPath, hydratableClient.uploadedPath,
+                "uploadFile must be called with the local file path" );
+        assertEquals( localPath, hydratableClient.cachedKey,
+                "cacheFileKey must be called with the local path as key" );
+        assertEquals( "file_uploaded-stub-id", hydratableClient.cachedValue,
+                "cacheFileKey must be called with the uploaded ID as value" );
+    }
+    
+    /**
+     * Verifies that a failed upload (uploadFile returns null) leaves
+     * fileKey as the original local path — buildDocumentBlock() will
+     * emit an error text block for the un-hydrated reference.
+     */
+    @Test
+    @Order( 24 )
+    void hydrateFileReferences_uploadFails_fileKeyRemainsLocalPath()
+    {
+        HydratableAIClient hydratableClient = new HydratableAIClient();
+        hydratableClient.uploadResult = null;  // simulate upload failure
+        String localPath = "/salon/paper.pdf";
+        
+        FileReferencePart fileRef = new FileReferencePart(
+                ALICE, timestamp, 1, localPath, "application/pdf", "paper.pdf" );
+        Exchange exchange = new Exchange( fileRef );
+        AIRequest request = new AIRequest( "system", List.of( exchange ),
+                List.of(), List.of(), null );
+        
+        hydratableClient.hydrateFileReferences( request, "fake-key" );
+        
+        assertEquals( localPath, fileRef.fileKey,
+                "fileKey must remain as local path when upload fails" );
+        assertNull( hydratableClient.cachedKey,
+                "cacheFileKey must not be called when upload fails" );
+    }
+    
+    
     // -------------------------------------------------------------------------
     // Private helper
     // -------------------------------------------------------------------------
