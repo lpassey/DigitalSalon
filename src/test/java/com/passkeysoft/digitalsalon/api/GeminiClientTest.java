@@ -1,6 +1,7 @@
 package com.passkeysoft.digitalsalon.api;
 
 import com.passkeysoft.digitalsalon.dto.*;
+import java.nio.file.Path;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -48,8 +49,10 @@ public class GeminiClientTest
 
     static GenerationConfig defaultConfig;
     static GeminiClient     client;
-
-
+    
+    static Path OUTPUT_DIR =
+            Path.of( "src", "test", "resources", "testdata", "gemini-client" );
+    
     // -------------------------------------------------------------------------
     // Setup
     // -------------------------------------------------------------------------
@@ -57,9 +60,11 @@ public class GeminiClientTest
     @BeforeAll
     static void setup() throws Exception
     {
+        Files.createDirectories( OUTPUT_DIR );
         TestSalonFixtures.initialize( TestSalonFixtures.PROVIDER.GEMINI);
         defaultConfig = GenerationConfig.withMaxTokens( 8192 );
-        client        = new GeminiClient();
+        client        = new GeminiClient(MockHttpClient.returning( 200, "success" ),
+                OUTPUT_DIR, GeminiClient.GEMINI_FILE_BASE_URL);
     }
 
 
@@ -113,7 +118,7 @@ public class GeminiClientTest
         String pretty = TestSalonFixtures.PRETTY_MAPPER
                 .writeValueAsString( parsed );
         Files.writeString(
-                TestSalonFixtures.SALON_DIR.resolve( filename ),
+                OUTPUT_DIR.resolve( filename ),
                 pretty, StandardCharsets.UTF_8 );
     }
 
@@ -128,7 +133,7 @@ public class GeminiClientTest
     {
         AIRequest request = TestSalonFixtures.buildFullRequest();
         assertNotNull( request );
-        assertEquals( 18, request.exchanges.size() );
+        assertEquals(22 , request.exchanges.size() );
     }
 
     @Test
@@ -174,7 +179,7 @@ public class GeminiClientTest
             throws Exception
     {
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
         Exchange ex = request.exchanges.get( 12 );
         Part part =ex.parts.getFirst();
         assertInstanceOf( AiResponsePart.class, part );
@@ -540,7 +545,7 @@ public class GeminiClientTest
             }
         };
 
-        GeminiClient mockClient = new GeminiClient( mock );
+        GeminiClient mockClient = new GeminiClient( mock, OUTPUT_DIR, GeminiClient.GEMINI_FILE_BASE_URL );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubUri( request );
