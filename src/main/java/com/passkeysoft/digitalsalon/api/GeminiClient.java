@@ -372,101 +372,22 @@ public class GeminiClient extends AIClient
         @JsonProperty( "block_reason" )
         public String blockReason;
     }
-
-
-    // -------------------------------------------------------------------------
-    // Private helpers
-    // -------------------------------------------------------------------------
-
-    /**
-     * Retrieves a string value from a map by trying camelCase key first,
-     * then snake_case fallback. Google API responses have been observed
-     * to use either convention depending on which backend serves the request.
-     *
-     * @param map      the map to query
-     * @param camelKey camelCase key name e.g. "displayName"
-     * @param snakeKey snake_case key name e.g. "display_name"
-     * @return the string value, or null if neither key is present
-     */
-    private static String getField( java.util.Map<String, Object> map,
-            String camelKey,
-            String snakeKey )
-    {
-        Object value = map.get( camelKey );
-        if ( value == null )
-            value = map.get( snakeKey );
-        return value instanceof String ? (String) value : null;
-    }
-
-    /**
-     * Extracts the args map from a tool parameters JSON string.
-     * If the JSON has the form {@code {"name":"...","args":{...}}}, returns
-     * the value of the {@code "args"} key. Otherwise returns the whole map.
-     *
-     * @param json the tool parameters JSON string; may be null
-     * @return the args map, or an empty map if parsing fails
-     */
-    @SuppressWarnings( "unchecked" )
-    private Map<String, Object> extractArgs( String json )
-    {
-        if ( json == null || json.isBlank() )
-            return Map.of();
-        try
-        {
-            Map<String, Object> map = MAPPER.readValue( json, Map.class );
-            Object args = map.get( "args" );
-            return ( args instanceof Map ) ? (Map<String, Object>) args : map;
-        }
-        catch ( Exception e )
-        {
-            return Map.of();
-        }
-    }
-
-    /**
-     * Extracts the response map from a tool result JSON string.
-     *
-     * @param content the tool result content string; may not be null
-     * @return the response map, or an empty map if parsing fails
-     */
-    private Map<String, Object> extractResponse( String content )
-    {
-        if ( content == null || content.isBlank() )
-            return Map.of();
-        try
-        {
-            Map<String, Object> map = new HashMap<>();
-            map.put( "content", content );
-            return map;
-        }
-        catch ( Exception e )
-        {
-            return Map.of();
-        }
-    }
-
-
+    
+    private static final String CACHE_FILENAME = "gemini_files.properties";
+    
+    private final Properties fileCache;
+    
     // -------------------------------------------------------------------------
     // Constructors
     // -------------------------------------------------------------------------
-
+    
     /** Production constructor. */
-    public GeminiClient()
+    public GeminiClient(  HttpClient httpClient, Path programDataDirectory, String endpoint )
     {
-        super();
+        super( httpClient, programDataDirectory, endpoint );
+        this.fileCache = loadCache();
     }
-
-    /**
-     * Test constructor. Accepts a mock HttpClient for unit testing.
-     *
-     * @param mockClient the HttpClient to use in tests
-     */
-    GeminiClient( HttpClient mockClient )
-    {
-        super( mockClient );
-    }
-
-
+    
     // -------------------------------------------------------------------------
     // AIClient abstract method implementations
     // -------------------------------------------------------------------------
@@ -481,7 +402,65 @@ public class GeminiClient extends AIClient
         return GEMINI_BASE_URL + modelId + GEMINI_GENERATE_SUFFIX
                 + "?key=" + apiKey;
     }
-
+    
+    private Path cacheFilePath()
+    {
+        return programDataDirectory.resolve( CACHE_FILENAME );
+    }
+    
+    private Properties loadCache()
+    {
+        Properties props = new Properties();
+        Path cachePath = cacheFilePath();
+        if ( java.nio.file.Files.exists( cachePath ) )
+        {
+            try ( java.io.InputStream in =
+                          java.nio.file.Files.newInputStream( cachePath ) )
+            {
+                props.load( in );
+            }
+            catch ( java.io.IOException e )
+            {
+                System.err.println( "WARNING: GeminiClient: failed to load "
+                        + cachePath + ": " + e.getMessage() );
+            }
+        }
+        return props;
+    }
+    
+    private void persistCache()
+    {
+        Path cachePath = cacheFilePath();
+        try
+        {
+            java.nio.file.Files.createDirectories( cachePath.getParent() );
+            try ( java.io.OutputStream out =
+                          java.nio.file.Files.newOutputStream( cachePath ) )
+            {
+                fileCache.store( out,
+                        "Gemini file cache — local path -> file URI" );
+            }
+        }
+        catch ( java.io.IOException e )
+        {
+            System.err.println( "ERROR: GeminiClient: failed to persist "
+                    + cachePath + ": " + e.getMessage() );
+        }
+    }
+    
+    @Override
+    protected String getCachedFileKey( String localFilePath )
+    {
+        return fileCache.getProperty( localFilePath.replace( '\\', '/' ) );
+    }
+    
+    @Override
+    protected void cacheFileKey( String localFilePath, String fileKey )
+    {
+        fileCache.setProperty( localFilePath.replace( '\\', '/' ), fileKey );
+        persistCache();
+    }
+    
     /**
      * Uploads a file to the Gemini Files API using the resumable upload
      * protocol and returns the full file URI.
@@ -1496,4 +1475,76 @@ public class GeminiClient extends AIClient
 
         return Collections.unmodifiableList( allFiles );
     }
+    
+    // -------------------------------------------------------------------------
+    // Private helpers
+    // -------------------------------------------------------------------------
+    
+    /**
+     * Retrieves a string value from a map by trying camelCase key first,
+     * then snake_case fallback. Google API responses have been observed
+     * to use either convention depending on which backend serves the request.
+     *
+     * @param map      the map to query
+     * @param camelKey camelCase key name e.g. "displayName"
+     * @param snakeKey snake_case key name e.g. "display_name"
+     * @return the string value, or null if neither key is present
+     */
+    private static String getField( java.util.Map<String, Object> map,
+            String camelKey,
+            String snakeKey )
+    {
+        Object value = map.get( camelKey );
+        if ( value == null )
+            value = map.get( snakeKey );
+        return value instanceof String ? (String) value : null;
+    }
+    
+    /**
+     * Extracts the args map from a tool parameters JSON string.
+     * If the JSON has the form {@code {"name":"...","args":{...}}}, returns
+     * the value of the {@code "args"} key. Otherwise returns the whole map.
+     *
+     * @param json the tool parameters JSON string; may be null
+     * @return the args map, or an empty map if parsing fails
+     */
+    @SuppressWarnings( "unchecked" )
+    private Map<String, Object> extractArgs( String json )
+    {
+        if ( json == null || json.isBlank() )
+            return Map.of();
+        try
+        {
+            Map<String, Object> map = MAPPER.readValue( json, Map.class );
+            Object args = map.get( "args" );
+            return ( args instanceof Map ) ? (Map<String, Object>) args : map;
+        }
+        catch ( Exception e )
+        {
+            return Map.of();
+        }
+    }
+    
+    /**
+     * Extracts the response map from a tool result JSON string.
+     *
+     * @param content the tool result content string; may not be null
+     * @return the response map, or an empty map if parsing fails
+     */
+    private Map<String, Object> extractResponse( String content )
+    {
+        if ( content == null || content.isBlank() )
+            return Map.of();
+        try
+        {
+            Map<String, Object> map = new HashMap<>();
+            map.put( "content", content );
+            return map;
+        }
+        catch ( Exception e )
+        {
+            return Map.of();
+        }
+    }
+    
 }
