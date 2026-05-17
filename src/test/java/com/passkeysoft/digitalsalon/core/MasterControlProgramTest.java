@@ -91,6 +91,8 @@ public class MasterControlProgramTest implements Broadcaster
     
     static public class MockAIClient extends AIClient
     {
+        static boolean returnFailure = false;
+        
         MockAIClient( HttpClient httpClient, Path datadir, String endpoint )
         {
             super( httpClient, datadir, endpoint );
@@ -100,6 +102,10 @@ public class MasterControlProgramTest implements Broadcaster
         public AIResponse send( AIRequest request, GenerationConfig config,
                 String modelId, String apiKey )
         {
+            if ( returnFailure )
+                return AIResponse.forFailure( modelId, "HTTP_ERROR_500",
+                        "Internal server error", "976eb5e7-4021-4a36-9d77-e7070694c7a4" );
+            
             return AIResponse.forText( modelId,
                     "This is a stub LLM response.", null,
                     "976eb5e7-4021-4a36-9d77-e7070694c7a4", 10, 20, 0 );
@@ -332,6 +338,71 @@ public class MasterControlProgramTest implements Broadcaster
         assertEquals( "976eb5e7-4021-4a36-9d77-e7070694c7a4", contribution.getFirst().responseId);
     }
     
+    // -------------------------------------------------------------------------
+// Test 8: prompt() — null invocation persists a scar and broadcasts
+// -------------------------------------------------------------------------
+    
+    @Test
+    @Order( 8 )
+    void prompt_nullInvocation_persistsScarAndBroadcasts()
+            throws SQLException, IOException
+    {
+        lastBroadcast = null;
+        
+        // Use a participantId that has no model association.
+        mcp.processSubmission( new Submission(
+                SALON_ID,
+                "unknown-participant",
+                "This participant has no model association.",
+                MODEL_ID,
+                null,
+                null ) );
+        
+        assertNotNull( lastBroadcast,
+                "broadcast() must be called when invocation is null" );
+        
+        ContributionManager cm = new ContributionManager( SALONS_ROOT );
+        List<ContributionRecord> recent = cm.findMostRecentCurrent( SALON_ID, 1 );
+        assertNotNull( recent.getFirst().failureReason,
+                "Most recent contribution must be a scar when invocation is null" );
+    }
+
+
+// -------------------------------------------------------------------------
+// Test 9: prompt() — failure response persists a scar and broadcasts
+// -------------------------------------------------------------------------
+    
+    @Test
+    @Order( 9 )
+    void prompt_failureResponse_persistsScarAndBroadcasts()
+            throws SQLException, IOException
+    {
+        lastBroadcast = null;
+        MockAIClient.returnFailure = true;
+        
+        try
+        {
+            mcp.processSubmission( new Submission(
+                    SALON_ID,
+                    PARTICIPANT_ID,
+                    "Claude, assess this claim.",
+                    MODEL_ID,
+                    null,
+                    null ) );
+            
+            assertNotNull( lastBroadcast,
+                    "broadcast() must be called after a failure response" );
+            
+            ContributionManager cm = new ContributionManager( SALONS_ROOT );
+            List<ContributionRecord> recent = cm.findMostRecentCurrent( SALON_ID, 1 );
+            assertNotNull( recent.getFirst().failureReason,
+                    "Most recent contribution must have a reason on failure response" );
+        }
+        finally
+        {
+            MockAIClient.returnFailure = false;
+        }
+    }
     @Override
     public void broadcast( List<Acknowledgement> acknowledgements )
     {
