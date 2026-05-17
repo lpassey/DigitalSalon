@@ -164,7 +164,7 @@ public class AIResponse
      * @param modelId           the model that produced this response
      * @param responseText      the model's text output
      * @param thoughtSignature  Gemini reasoning state, or null
-     * @param previousResponseId OpenAI chain pointer, or null
+     * @param responseId OpenAI chain pointer, or null
      * @param inputTokens       input tokens consumed
      * @param outputTokens      output tokens produced
      * @param cachedTokens      tokens served from cache
@@ -173,13 +173,13 @@ public class AIResponse
     public static AIResponse forText( String modelId,
                                       String responseText,
                                       String thoughtSignature,
-                                      String previousResponseId,
+                                      String responseId,
                                       int    inputTokens,
                                       int    outputTokens,
                                       int    cachedTokens )
     {
         return new AIResponse( modelId, responseText, null,
-                thoughtSignature, previousResponseId,
+                thoughtSignature, responseId,
                 inputTokens, outputTokens, cachedTokens,
                 null, null );
     }
@@ -223,10 +223,12 @@ public class AIResponse
      */
     public static AIResponse forFailure( String modelId,
                                          String failureReason,
-                                         String failureExplanation )
+                                         String failureExplanation,
+                                         String responseId
+    )
     {
         return new AIResponse( modelId, null, null,
-                null, null,
+                null, responseId,
                 0, 0, 0,
                 failureReason, failureExplanation );
     }
@@ -265,7 +267,7 @@ public class AIResponse
     /**
      * A provider-neutral tool call requested by the model.
      * MasterControlProgram persists this as a ContributionRecord via
-     * {@link com.passkeysoft.digitalsalon.persistence.ContributionRecord#forToolCall}.
+     * {@link com.passkeysoft.digitalsalon.persistence.ContributionManager#forToolCall}.
      */
     public static class ToolCallResult
     {
