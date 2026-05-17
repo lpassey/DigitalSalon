@@ -13,6 +13,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -91,6 +92,7 @@ public abstract class AIClient
                 .setSerializationInclusion( JsonInclude.Include.NON_NULL );
     }
     
+    protected static String responseId() { return UUID.randomUUID().toString(); }
     
     // -------------------------------------------------------------------------
     // Shared HttpClient — long-lived singleton per AIClient instance
@@ -280,7 +282,7 @@ public abstract class AIClient
                 return AIResponse.forFailure(
                         modelId,
                         "HTTP_ERROR_" + httpResponse.statusCode(),
-                        httpResponse.body() );
+                        httpResponse.body(), "response1" );
             }
         }
         catch ( InterruptedException interruptedException )
@@ -290,14 +292,14 @@ public abstract class AIClient
                     modelId,
                     "NETWORK_ERROR",
                     "Request interrupted: "
-                            + interruptedException.getMessage() );
+                            + interruptedException.getMessage(), "parseResponse(  )" );
         }
         catch ( Exception exception )
         {
             return AIResponse.forFailure(
                     modelId,
                     "NETWORK_ERROR",
-                    exception.getMessage() );
+                    exception.getMessage(), "response3" );
         }
     }
     
