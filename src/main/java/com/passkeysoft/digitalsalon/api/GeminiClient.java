@@ -819,50 +819,53 @@ public class GeminiClient extends AIClient
                 return AIResponse.forFailure( modelId,
                         "PARSE_ERROR",
                         "Jackson returned null deserializing response. "
-                                + "Raw body (truncated): " + truncated );
+                                + "Raw body (truncated): " + truncated, responseId() );
             }
 
             if (   response.promptFeedback != null
                 && response.promptFeedback.blockReason != null )
             {
                 return AIResponse.forFailure( modelId, "SAFETY_BLOCK",
-                        "Blocked: " + response.promptFeedback.blockReason );
+                        "Blocked: " + response.promptFeedback.blockReason, responseId() );
             }
 
             if ( response.candidates == null || response.candidates.isEmpty() )
             {
                 return AIResponse.forFailure( modelId, "INVALID_REQUEST",
-                        "Response contained no candidates: " + rawResponseBody );
+                        "Response contained no candidates: " + rawResponseBody, responseId() );
             }
 
             GeminiCandidate candidate = response.candidates.getFirst();
 
             if ( candidate.finishReason != null )
             {
+                // TODO: These are actual messages, not scars. they should be treated as such
                 switch ( candidate.finishReason )
                 {
                     case "SAFETY":
                         return AIResponse.forFailure( modelId, "SAFETY_BLOCK",
-                                "Candidate blocked by safety filters." );
+                                "Candidate blocked by safety filters.", responseId() );
                     case "RECITATION":
                         return AIResponse.forFailure( modelId, "MODEL_REFUSAL",
-                                "Candidate stopped due to recitation policy." );
+                                "Candidate stopped due to recitation policy.", responseId() );
                     case "OTHER":
                         return AIResponse.forFailure( modelId, "MODEL_REFUSAL",
-                                "Candidate stopped for unspecified reason." );
+                                "Candidate stopped for unspecified reason.", responseId() );
                 }
             }
 
             if ( candidate.content == null || candidate.content.parts == null )
             {
                 return AIResponse.forFailure( modelId, "INVALID_REQUEST",
-                        "Candidate has no content parts." );
+                        "Candidate has no content parts.", responseId() );
             }
 
             StringBuilder                   textBuilder      = new StringBuilder();
             List<AIResponse.ToolCallResult> toolCalls        = new ArrayList<>();
             String                          thoughtSignature = null;
             String                          groundingJson    = null;
+            if (response.responseId == null)
+                response.responseId = responseId();
 
             for ( GeminiPart part : candidate.content.parts )
             {
@@ -926,7 +929,7 @@ public class GeminiClient extends AIClient
             return AIResponse.forFailure( modelId, "INVALID_REQUEST",
                     "Failed to parse Gemini response: "
                     + exception.getMessage()
-                    + " | Raw: " + rawResponseBody );
+                    + " | Raw: " + rawResponseBody, responseId() );
         }
     }
 

@@ -540,7 +540,7 @@ public class ClaudeClient extends AIClient
     // Constants
     // =========================================================================
 
-    private static final String ANTHROPIC_MESSAGES_ENDPOINT =
+    protected static final String ANTHROPIC_MESSAGES_ENDPOINT =
             "https://api.anthropic.com/v1/messages";
 
     private static final String ANTHROPIC_FILES_ENDPOINT =
@@ -559,7 +559,7 @@ public class ClaudeClient extends AIClient
      */
     private static final String ANTHROPIC_BETA_FILES = "files-api-2025-04-14";
 
-    /**
+    /* *
      * Prefix that all Anthropic Files API file IDs begin with.
      * Used to distinguish a hydrated file ID from a local filesystem path
      * in {@link #buildDocumentBlock}.
@@ -572,7 +572,8 @@ public class ClaudeClient extends AIClient
     private static final String MULTIPART_BOUNDARY = "DigitalSalonBoundary42";
 
     private static final int DEFAULT_MAX_TOKENS = 8192;
-
+    
+    
     /**
      * Default thinking budget in tokens when reasoning effort is requested
      * but no explicit budget is set.
@@ -585,21 +586,10 @@ public class ClaudeClient extends AIClient
     // =========================================================================
 
     /** Production constructor. */
-    public ClaudeClient()
+    public ClaudeClient( HttpClient httpClient, Path programDataDirectory, String endpoint )
     {
-        super();
+        super( httpClient, programDataDirectory, endpoint );
     }
-
-    /**
-     * Test constructor. Accepts a mock HttpClient for unit testing.
-     *
-     * @param mockClient the HttpClient to use in tests
-     */
-    ClaudeClient( HttpClient mockClient )
-    {
-        super( mockClient );
-    }
-
 
     // =========================================================================
     // AIClient abstract method implementations
@@ -824,7 +814,7 @@ public class ClaudeClient extends AIClient
             {
                 return AIResponse.forFailure( modelId,
                         mapErrorType( errorResponse.error.type ),
-                        errorResponse.error.message );
+                        errorResponse.error.message, responseId() );
             }
 
             ClaudeResponse response =
@@ -833,19 +823,19 @@ public class ClaudeClient extends AIClient
             if ( null == response )
             {
                 return AIResponse.forFailure( modelId, "PARSE_ERROR",
-                        "Failed to parse response body" );
+                        "Failed to parse response body", responseId() );
             }
 
             if ( "error".equals( response.type ) )
             {
                 return AIResponse.forFailure( modelId, "INVALID_REQUEST",
-                        "Response type was error: " + rawResponseBody );
+                        "Response type was error: " + rawResponseBody, responseId() );
             }
 
             if ( response.content == null || response.content.isEmpty() )
             {
                 return AIResponse.forFailure( modelId, "INVALID_REQUEST",
-                        "Response contained no content blocks" );
+                        "Response contained no content blocks", responseId() );
             }
 
             StringBuilder                   textBuilder      = new StringBuilder();
@@ -915,7 +905,7 @@ public class ClaudeClient extends AIClient
         catch ( Exception exception )
         {
             return AIResponse.forFailure( modelId, "PARSE_ERROR",
-                    "Exception parsing response: " + exception.getMessage() );
+                    "Exception parsing response: " + exception.getMessage(), responseId() );
         }
     }
 
@@ -1186,8 +1176,20 @@ public class ClaudeClient extends AIClient
 
         return Collections.unmodifiableList( allFiles );
     }
-
-
+    
+    @Override
+    protected String getCachedFileKey( String localFilePath )
+    {
+        return "";
+    }
+    
+    @Override
+    protected void cacheFileKey( String localFilePath, String fileKey )
+    {
+    
+    }
+    
+    
     // =========================================================================
     // Private &mdash; model version predicate
     // =========================================================================
