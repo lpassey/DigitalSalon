@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * The Master Control Program — the service layer of the Digital Salon.
@@ -195,7 +196,6 @@ public class MasterControlProgram
     private void prompt( Submission submission )
             throws SQLException, IOException, ClientInstantiationException
     {
-        // TODO: LLM dispatch — stub
         InvocationContext invocation = participantManager.getInvocationForModel(
                 submission.participantId, submission.modelId );
         if (null == invocation)
@@ -203,18 +203,18 @@ public class MasterControlProgram
             // record scar
             ContributionRecord scar = contributionManager.forScar( submission.salonId, submission.modelId,
                     "null invocation", "No invocation record for this participant and model ",
-                    submission.modelId );
+                    submission.modelId, UUID.randomUUID().toString() );
             contributionManager.add( scar );
             List<Acknowledgement> acks =
                     contributionManager.acknowledge( submission.salonId, -1, 0 );
             broadcaster.broadcast( acks );
             return;
         }
-        AIRequest request = contributionManager.buildRequest( submission.salonId,
-                ContributionManager.ContextWindowPolicy.FULL_HISTORY, 0 );
         AIClient llm = AIClient.forModel( submission.modelId, invocation.clientClass, invocation.endpoint,
                 programDataDirectory, httpClient );
-        // llm.hydrateFileList( request );
+        AIRequest request = contributionManager.buildRequest( submission.salonId,
+                ContributionManager.ContextWindowPolicy.FULL_HISTORY, 0 );
+        llm.hydrateFileReferences( request, invocation.apiKey );
         GenerationConfig.Builder builder = GenerationConfig.builder();
         // builder.setInstuctions( submission.customInstruction );
         // hydrate the builder just like using a constructor which we should have done in the first place
