@@ -1,8 +1,10 @@
 package com.passkeysoft.digitalsalon.core;
 
-import com.passkeysoft.digitalsalon.dto.Acknowledgement;
-import com.passkeysoft.digitalsalon.dto.Submission;
+import com.passkeysoft.digitalsalon.api.AIClient;
+import com.passkeysoft.digitalsalon.dto.*;
 import com.passkeysoft.digitalsalon.persistence.ContributionManager;
+import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
+import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -10,10 +12,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
 import java.io.IOException;
+import java.net.http.HttpClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.UUID;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -65,17 +69,18 @@ public class MasterControlProgramTest implements Broadcaster
 
     static final Path SALON_DIR =
             SALONS_ROOT.resolve( "mcp-test-salon" );
-
-
+    
+    static final String ENDPOINT     = "https://api.anthropic.com/v1/messages";
+    static final String API_KEY      = "sk-test-key-001";
+    
     // -------------------------------------------------------------------------
     // Salon and participant identity
     // -------------------------------------------------------------------------
 
     static final String SALON_ID       = "mcp-test-salon";
     static final String PARTICIPANT_ID = "alice-ashford";
-    static final String MODEL_ID       = "claude-sonnet-4-6";
-
-
+    static final String MODEL_ID       = "mcp_mock";
+    
     // -------------------------------------------------------------------------
     // Shared MCP instance
     // -------------------------------------------------------------------------
@@ -84,6 +89,34 @@ public class MasterControlProgramTest implements Broadcaster
     
     private static List<Acknowledgement> lastBroadcast;
     
+    static public class MockAIClient extends AIClient
+    {
+        MockAIClient( HttpClient httpClient, Path datadir, String endpoint )
+        {
+            super( httpClient, datadir, endpoint );
+        }
+        
+        @Override
+        public AIResponse send( AIRequest request, GenerationConfig config,
+                String modelId, String apiKey )
+        {
+            return AIResponse.forText( modelId,
+                    "This is a stub LLM response.", null,
+                    "976eb5e7-4021-4a36-9d77-e7070694c7a4", 10, 20, 0 );
+        }
+        
+        @Override protected String getEndpointUrl( String m, String k ) { return ""; }
+        @Override public String uploadFile( Path p, String k ) { return null; }
+        @Override public List<ProviderFile> getFileList( String k ) { return List.of(); }
+        @Override protected String getCachedFileKey( String p ) { return null; }
+        @Override protected void cacheFileKey( String p, String v ) {}
+        @Override protected String buildRequestBody( AIRequest r, GenerationConfig c,
+                String m, String k ) { return ""; }
+        @Override protected AIResponse parseResponse( String b, String m )
+        {
+            return null;
+        }
+    }
     // -------------------------------------------------------------------------
     // Setup — delete db and blob files before each run; leave for inspection
     // -------------------------------------------------------------------------
@@ -106,6 +139,10 @@ public class MasterControlProgramTest implements Broadcaster
                         catch ( IOException e ) { /* best effort */ }
                     } );
         }
+        ParticipantManager pm = new ParticipantManager( PROGRAM_DATA_DIR );
+        pm.addModel( MODEL_ID, "com.passkeysoft.digitalsalon.core.MasterControlProgramTest$MockAIClient", ENDPOINT );
+        pm.registerParticipant( "Alice Ashford", "alice@example.com",
+                MODEL_ID, API_KEY );
     }
 
 
@@ -280,8 +317,19 @@ public class MasterControlProgramTest implements Broadcaster
                 null,
                 null ) );
         
-        assertNull( lastBroadcast,
-                "broadcast() must not be called when modelId is non-null" );
+        assertNotNull( lastBroadcast,
+                "broadcast() must be called after a successful LLM response" );
+        assertEquals( 1, lastBroadcast.size(),
+                "broadcast() must receive exactly one Acknowledgement for the AI response" );
+        Acknowledgement ack = lastBroadcast.getFirst();
+        assertEquals( MODEL_ID, ack.modelId,
+                "Acknowledgement must carry the model's ID as participantId" );
+        int recordId = ack.contributionRecordId;
+        ContributionManager cm = new ContributionManager( SALONS_ROOT );
+        List<ContributionRecord> contribution = cm.findMostRecentCurrent(
+                SALON_ID, 1 );
+        assertEquals( contribution.getFirst().recordId, recordId );
+        assertEquals( "976eb5e7-4021-4a36-9d77-e7070694c7a4", contribution.getFirst().responseId);
     }
     
     @Override
