@@ -384,6 +384,7 @@ public class ContributionManager
     public ContributionRecord forScar(
             String salonId,
             String participantId,
+            String responseId,
             String failureReason,
             String failureExplanation,
             String modelId ) throws SQLException, IOException
@@ -393,6 +394,7 @@ public class ContributionManager
         record.failureReason = failureReason;
         record.modelId       = modelId;
         record.setUtterance( failureExplanation );
+        record.responseId = responseId;
         return record;
     }
 
