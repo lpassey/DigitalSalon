@@ -220,7 +220,29 @@ public class ClaudeClientTest
             .instruction( DEFAULT_SYSTEM_INSTRUCTION )
             .maxOutputTokens( 2048 )
             .build();
-
+    
+    /**
+     * ClaudeClient subclass that captures the JSON request body produced by
+     * buildRequestBody() without making any HTTP calls.
+     */
+    static class CapturingClaudeClient extends ClaudeClient
+    {
+        String lastRequestBody = null;
+        
+        CapturingClaudeClient()
+        {
+            super( null, datapath, ClaudeClient.ANTHROPIC_MESSAGES_ENDPOINT );
+        }
+        
+        @Override
+        public AIResponse send( AIRequest request, GenerationConfig config,
+                String modelId, String apiKey )
+        {
+            lastRequestBody = buildRequestBody( request, config, modelId, apiKey );
+            return AIResponse.forText( modelId, "stub", null, "stub-id", 0, 0, 0 );
+        }
+    }
+    
     // -------------------------------------------------------------------------
     // Setup
     // -------------------------------------------------------------------------
@@ -769,5 +791,82 @@ public class ClaudeClientTest
         assertEquals( "paper.pdf", files.getFirst().displayName );
         assertNull( files.getFirst().expiryTime,
                 "Anthropic files have no expiration — expiryTime must be null" );
+    }
+    
+    @Test
+    @Order( 21 )
+    void buildRequestBody_multipleSystemInstructions_serializedAsArray()
+            throws Exception
+    {
+        CapturingClaudeClient claude = new CapturingClaudeClient();
+        
+        AIRequest request = TestSalonFixtures.buildFullRequest();
+        hydrateWithStubFileId( request );
+        
+        GenerationConfig multiConfig = GenerationConfig.builder()
+                .instruction( DEFAULT_SYSTEM_INSTRUCTION )
+                .instruction( "Focus exclusively on falsifiability." )
+                .maxOutputTokens( 2048 )
+                .build();
+        
+        claude.send( request, multiConfig, MODEL_ID, "fake-key" );
+        
+        assertNotNull( claude.lastRequestBody );
+        assertTrue( claude.lastRequestBody.contains( "\"system\"" ),
+                "request body must contain a system field" );
+        assertTrue( claude.lastRequestBody.contains( DEFAULT_SYSTEM_INSTRUCTION ),
+                "first instruction must appear in system" );
+        assertTrue( claude.lastRequestBody.contains( "Focus exclusively on falsifiability." ),
+                "second instruction must appear in system" );
+        assertTrue( claude.lastRequestBody.contains( "\"type\" : \"text\"" )
+                        || claude.lastRequestBody.contains( "\"type\":\"text\"" ),
+                "system must be serialized as array of typed blocks" );
+        
+        writeJsonToFile( claude.lastRequestBody, "request-claude-multi-instruction.json" );
+    }
+    
+    @Test
+    @Order( 22 )
+    void buildRequestBody_enabledTools_serializedInToolsArray()
+            throws Exception
+    {
+        CapturingClaudeClient claude = new CapturingClaudeClient();
+        
+        com.passkeysoft.digitalsalon.dto.ToolDefinition readFile =
+                new com.passkeysoft.digitalsalon.dto.ToolDefinition(
+                        "read_file",
+                        "Reads a file from the working directory.",
+                        new com.passkeysoft.digitalsalon.dto.ToolDefinition.InputSchema(
+                                "object",
+                                java.util.Map.of( "filename",
+                                        new com.passkeysoft.digitalsalon.dto.ToolDefinition
+                                                .InputSchema.ParameterDescriptor(
+                                                "string",
+                                                "The name of the file to read." ) ),
+                                java.util.List.of( "filename" ) ) );
+        
+        AIRequest request = TestSalonFixtures.buildFullRequest();
+        hydrateWithStubFileId( request );
+        
+        GenerationConfig toolConfig = GenerationConfig.builder()
+                .instruction( DEFAULT_SYSTEM_INSTRUCTION )
+                .maxOutputTokens( 2048 )
+                .tool( readFile )
+                .build();
+        
+        writeJsonToFile( claude.lastRequestBody, "request-claude-with-tools.json" );
+        
+        claude.send( request, toolConfig, MODEL_ID, "fake-key" );
+        
+        assertNotNull( claude.lastRequestBody );
+         assertTrue( claude.lastRequestBody.contains( "\"read_file\"" ),
+                "tools array must contain the read_file tool name" );
+        assertTrue( claude.lastRequestBody.contains( "\"input_schema\"" ),
+                "tools array must contain input_schema" );
+        assertTrue( claude.lastRequestBody.contains( "\"filename\"" ),
+                "input_schema must contain the filename parameter" );
+        assertTrue( claude.lastRequestBody.contains( "\"tools\"" ),
+                "request body must contain a tools field" );
+        
     }
 }
