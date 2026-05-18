@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
 
+
 /**
  * AIClient implementation for the Anthropic Messages API.
  *
@@ -100,7 +101,7 @@ import java.util.*;
  *
  * <p>Unlike Gemini, Anthropic DOES use tool call IDs &mdash; the {@code id}
  * field on tool_use blocks is stable and must be round-tripped in
- * tool_result blocks. {@link AIResponse.ToolCallResult#toolCallId} is
+ * tool_result blocks. {@link AIResponse#toolCallId} is
  * populated from this field.</p>
  *
  * <h2>File references &mdash; dual-mode handling</h2>
@@ -369,7 +370,7 @@ public class ClaudeClient extends AIClient
         public String              description;
 
         @JsonProperty( "input_schema" )
-        public Map<String, Object> inputSchema;
+        public ToolDefinition.InputSchema inputSchema;
     }
 
     @JsonInclude( JsonInclude.Include.NON_NULL )
@@ -748,47 +749,48 @@ public class ClaudeClient extends AIClient
                 : DEFAULT_MAX_TOKENS;
         request.messages  = messages;
 
-        // System instruction goes at the top level, not as a message.
-        if (   aiRequest.systemInstruction != null
-            && !aiRequest.systemInstruction.isBlank() )
+        if (null != generationConfig)
         {
-            request.system = aiRequest.systemInstruction;
-        }
-
-        // Sampling parameters.
-        if ( generationConfig != null )
-        {
-            request.temperature   = generationConfig.temperature;
-            request.topP          = generationConfig.topP;
-            request.topK          = generationConfig.topK;
+            // System instruction goes at the top level, not as a message.
+            if (!generationConfig.systemInstructions.isEmpty())
+            {
+                StringBuilder si = new StringBuilder();
+                generationConfig.systemInstructions.forEach( instruction -> {
+                    if (!si.isEmpty())
+                        si.append( "\n" );
+                    si.append( instruction );
+                } );
+                request.system = si.toString();
+            }
+            
+            // Sampling parameters.
+            request.temperature = generationConfig.temperature;
             request.stopSequences = generationConfig.stopSequences;
+            
+            // Thinking config &mdash; only for supporting models.
+            if (thinking && generationConfig.reasoningEffort != null)
+            {
+                int budget = generationConfig.reasoningBudgetTokens != null
+                             ? generationConfig.reasoningBudgetTokens
+                             : switch (generationConfig.reasoningEffort)
+                             {
+                                 case MINIMAL -> 1024;
+                                 case LOW -> 2048;
+                                 case MEDIUM -> 8000;
+                                 case HIGH -> 16000;
+                                 case MAX -> 32000;
+                             };
+                request.thinking = new ClaudeThinking( budget );
+            }
+            
+            // Tools &mdash; currently active tools only (no history re-declaration needed).
+            if (!aiRequest.tools.isEmpty())
+                request.tools = buildClaudeTools( aiRequest.tools );
+            
+            // Tool choice policy.
+            if (generationConfig.toolChoice != null)
+                request.toolChoice = buildToolChoice( generationConfig );
         }
-
-        // Thinking config &mdash; only for supporting models.
-        if ( thinking && generationConfig != null
-                && generationConfig.reasoningEffort != null )
-        {
-            int budget = generationConfig.reasoningBudgetTokens != null
-                    ? generationConfig.reasoningBudgetTokens
-                    : switch ( generationConfig.reasoningEffort )
-                    {
-                        case MINIMAL ->  1024;
-                        case LOW     ->  2048;
-                        case MEDIUM  ->  8000;
-                        case HIGH    -> 16000;
-                        case MAX     -> 32000;
-                    };
-            request.thinking = new ClaudeThinking( budget );
-        }
-
-        // Tools &mdash; currently active tools only (no history re-declaration needed).
-        if ( aiRequest.tools != null && !aiRequest.tools.isEmpty() )
-            request.tools = buildClaudeTools( aiRequest.tools );
-
-        // Tool choice policy.
-        if ( generationConfig != null && generationConfig.toolChoice != null )
-            request.toolChoice = buildToolChoice( generationConfig );
-
         return toJson( request );
     }
 
@@ -838,10 +840,12 @@ public class ClaudeClient extends AIClient
                         "Response contained no content blocks", responseId() );
             }
 
-            StringBuilder                   textBuilder      = new StringBuilder();
-            List<AIResponse.ToolCallResult> toolCalls        = new ArrayList<>();
-            String                          thoughtSignature = null;
-
+            StringBuilder textBuilder      = new StringBuilder();
+            String        thoughtSignature = null;
+            
+            String toolName = null;
+            String toolId   = null;
+            String toolArgs = null;
             for ( ClaudeBlock block : response.content )
             {
                 if ( null == block.type ) continue;
@@ -852,7 +856,7 @@ public class ClaudeClient extends AIClient
                     {
                         if ( block.text != null )
                         {
-                            if ( textBuilder.length() > 0 )
+                            if (!textBuilder.isEmpty())
                                 textBuilder.append( "\n" );
                             textBuilder.append( block.text );
                         }
@@ -866,12 +870,11 @@ public class ClaudeClient extends AIClient
                     }
                     case "tool_use" ->
                     {
-                        if ( block.name != null )
+                        if ( block.name != null && null == toolName )
                         {
-                            toolCalls.add( new AIResponse.ToolCallResult(
-                                    block.id,
-                                    block.name,
-                                    toJson( block.input ) ) );
+                            toolName = block.name;
+                            toolId = block.id;
+                            toolArgs = toJson( block.input );
                         }
                     }
                 }
@@ -891,9 +894,9 @@ public class ClaudeClient extends AIClient
             String responseText = !textBuilder.isEmpty()
                     ? textBuilder.toString() : null;
 
-            if ( !toolCalls.isEmpty() )
+            if ( null != toolName && !toolName.isBlank() )
             {
-                return AIResponse.forToolCalls( modelId, toolCalls, responseText,
+                return AIResponse.forToolCalls( modelId, toolId, toolName,toolArgs, responseText,
                         thoughtSignature, response.id,
                         inputTokens, outputTokens, cachedTokens );
             }
@@ -980,12 +983,11 @@ public class ClaudeClient extends AIClient
         // "file" part containing the file bytes.
         String crlf = "\r\n";
 
-        StringBuilder headerBuilder = new StringBuilder();
-        headerBuilder.append( "--" ).append( MULTIPART_BOUNDARY ).append( crlf );
-        headerBuilder.append( "Content-Disposition: form-data; name=\"file\"; " )
-                     .append( "filename=\"" ).append( displayName ).append( "\"" )
-                     .append( crlf );
-        headerBuilder.append( "Content-Type: " ).append( mimeType )
+        StringBuilder headerBuilder = new StringBuilder()
+                .append( "--" ).append( MULTIPART_BOUNDARY ).append( crlf )
+                .append( "Content-Disposition: form-data; name=\"file\"; " )
+                     .append( "filename=\"" ).append( displayName ).append( "\"" ).append( crlf )
+                     .append( "Content-Type: " ).append( mimeType )
                      .append( crlf ).append( crlf );
 
         String footer = crlf + "--" + MULTIPART_BOUNDARY + "--" + crlf;
@@ -1432,19 +1434,21 @@ public class ClaudeClient extends AIClient
             tool.name        = td.name;
             tool.description = td.description;
 
-            if ( td.schemaJson != null && !td.schemaJson.isBlank() )
+            if ( td.arguments != null )
             {
                 try
                 {
-                    tool.inputSchema = MAPPER.readValue( td.schemaJson, Map.class );
+                    tool.inputSchema =  td.arguments;
                 }
                 catch ( Exception ignored ) { /* use null schema */ }
             }
             else
             {
-                // Minimal schema &mdash; accepts any input
-                tool.inputSchema = Map.of( "type", "object",
-                                           "properties", Map.of() );
+                // Minimal schema -- tool call without parameters.
+                tool.inputSchema =  new ToolDefinition.InputSchema(
+                        "object",
+                        Map.of(),   // No parameters
+                        List.of( ) );   // None required
             }
             tools.add( tool );
         }
