@@ -13,6 +13,8 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
 
+import static com.passkeysoft.digitalsalon.api.ClaudeClient.ClaudeBlock.text;
+
 
 /**
  * AIClient implementation for the Anthropic Messages API.
@@ -151,7 +153,7 @@ public class ClaudeClient extends AIClient
 
         @JsonProperty( "max_tokens" )
         public int                 maxTokens;
-        public String              system;
+        public List<ClaudeBlock>   system;
         public List<ClaudeMessage> messages;
         public Double              temperature;
 
@@ -729,13 +731,13 @@ public class ClaudeClient extends AIClient
         if ( messages.isEmpty() )
         {
             messages.add( new ClaudeMessage( "user",
-                    List.of( ClaudeBlock.text(
+                    List.of( text(
                             "[System: empty conversation]" ) ) ) );
         }
         else if ( "assistant".equals( messages.getFirst().role ) )
         {
             messages.addFirst( new ClaudeMessage( "user",
-                    List.of( ClaudeBlock.text(
+                    List.of( text(
                             "[System: conversation history begins "
                             + "with assistant turn]" ) ) ) );
         }
@@ -752,15 +754,12 @@ public class ClaudeClient extends AIClient
         if (null != generationConfig)
         {
             // System instruction goes at the top level, not as a message.
+            request.system = new ArrayList<>();
             if (!generationConfig.systemInstructions.isEmpty())
             {
-                StringBuilder si = new StringBuilder();
                 generationConfig.systemInstructions.forEach( instruction -> {
-                    if (!si.isEmpty())
-                        si.append( "\n" );
-                    si.append( instruction );
+                    request.system.add( text( instruction) );
                 } );
-                request.system = si.toString();
             }
             
             // Sampling parameters.
@@ -1278,7 +1277,7 @@ public class ClaudeClient extends AIClient
         if ( !exchangeCache.isEmpty() )
         {
             String xml = collapseAndBridge( exchangeCache );
-            userBlocks.add( ClaudeBlock.text( xml ) );
+            userBlocks.add( text( xml ) );
         }
 
         messages.add( new ClaudeMessage( "user", userBlocks ) );
@@ -1327,7 +1326,7 @@ public class ClaudeClient extends AIClient
         catch ( java.io.IOException e )
         {
             // File not readable &mdash; emit a text note rather than failing the request.
-            return ClaudeBlock.text(
+            return text(
                     "[File not available: " + fileRef.fileKey + "]" );
         }
     }
@@ -1398,12 +1397,12 @@ public class ClaudeClient extends AIClient
                             "", aiPart.thoughtSignature ) );
                 }
                 // Wrap text in XML message element for consistent attribution.
-                blocks.add( ClaudeBlock.text( formatAsMessage( part ) ) );
+                blocks.add( text( formatAsMessage( part ) ) );
             }
             else if ( part instanceof TextPart )
             {
                 // Wrap text in XML message element for consistent attribution.
-                blocks.add( ClaudeBlock.text( formatAsMessage( part ) ) );
+                blocks.add( text( formatAsMessage( part ) ) );
             }
             // FileReferencePart, ToolResultPart, InlineDataPart, ScarPart &mdash;
             // handled by buildDocumentBlock() and flushCache() for user-role
@@ -1433,23 +1432,12 @@ public class ClaudeClient extends AIClient
             ClaudeTool tool = new ClaudeTool();
             tool.name        = td.name;
             tool.description = td.description;
-
-            if ( td.arguments != null )
-            {
-                try
-                {
-                    tool.inputSchema =  td.arguments;
-                }
-                catch ( Exception ignored ) { /* use null schema */ }
-            }
-            else
-            {
-                // Minimal schema -- tool call without parameters.
-                tool.inputSchema =  new ToolDefinition.InputSchema(
-                        "object",
-                        Map.of(),   // No parameters
-                        List.of( ) );   // None required
-            }
+            tool.inputSchema = Objects.requireNonNullElseGet( td.arguments,
+                    // Minimal schema -- tool call without parameters.
+                    () -> new ToolDefinition.InputSchema(
+                    "object",
+                    Map.of(),   // No parameters
+                    List.of() ) );
             tools.add( tool );
         }
         return tools;
@@ -1511,8 +1499,8 @@ public class ClaudeClient extends AIClient
         if ( null == anthropicErrorType ) return "INVALID_REQUEST";
         return switch ( anthropicErrorType )
         {
-            case "authentication_error"  -> "NETWORK_ERROR";
-            case "permission_error"      -> "NETWORK_ERROR";
+            case "authentication_error"  -> "AUTH_ERROR";
+            case "permission_error"      -> "AUTH_ERROR";
             case "not_found_error"       -> "INVALID_REQUEST";
             case "rate_limit_error"      -> "NETWORK_ERROR";
             case "api_error"             -> "NETWORK_ERROR";
