@@ -83,7 +83,7 @@ public class ContributionManager
      * overcoming consensus bias and diplomatic hedging — is deferred to
      * phase 2. This placeholder is intentionally neutral.</p>
      */
-    static final String DEFAULT_SYSTEM_INSTRUCTION =
+    static public final String DEFAULT_SYSTEM_INSTRUCTION =
             "You are participating in a structured multi-participant academic "
             + "peer review. Participants are identified by their contribution "
             + "number, timestamp, and participant ID in the prefix on each "
@@ -261,7 +261,7 @@ public class ContributionManager
         record.setGroundingMetadata( groundingMetadata );
         return record;
     }
-    
+
     /**
      * Creates a ContributionRecord for an AI-generated text response from
      * a canonical {@link AIResponse}. The {@code participantId} is set to
@@ -272,7 +272,7 @@ public class ContributionManager
      * @param response the canonical AIResponse returned by {@link com.passkeysoft.digitalsalon.api.AIClient#send}
      * @return a new ContributionRecord for an AI response
      * @throws IOException  if the utterance blob file cannot be written
-     * @throws SQLException if the database cannot be initialised
+     * @throws SQLException if the database cannot be initialized
      */
     public ContributionRecord forAiResponse( String salonId, AIResponse response )
             throws SQLException, IOException
@@ -285,8 +285,12 @@ public class ContributionManager
         record.inputTokens      = response.inputTokens;
         record.outputTokens     = response.outputTokens;
         record.cachedTokens     = response.cachedTokens;
-        record.setUtterance( response.responseText );
+        if (response.failureExplanation != null)
+            record.setUtterance( response.failureExplanation );
+        else
+            record.setUtterance( response.responseText );
         record.setGroundingMetadata( response.groundingMetadata );
+        record.failureReason = response.failureReason;
         return record;
     }
     /**
@@ -611,7 +615,6 @@ public class ContributionManager
             return null;
 
         return new AIRequest(
-                DEFAULT_SYSTEM_INSTRUCTION,
                 exchanges,
                 Collections.emptyList(),
                 Collections.emptyList(),
