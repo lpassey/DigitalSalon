@@ -652,7 +652,7 @@ public class ClaudeClientTest
         AIResponse response = client.parseResponse( AUTH_ERROR_JSON, MODEL_ID );
 
         assertTrue( response.isFailure() );
-        assertEquals( "NETWORK_ERROR", response.failureReason,
+        assertEquals( "AUTH_ERROR", response.failureReason,
                 "Authentication error must map to NETWORK_ERROR" );
         assertTrue( response.failureExplanation.contains( "invalid x-api-key" ) );
     }
