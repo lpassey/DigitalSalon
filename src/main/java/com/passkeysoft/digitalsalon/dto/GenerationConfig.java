@@ -122,6 +122,7 @@ public class GenerationConfig
      */
     public List<String> systemInstructions;
     
+    public final List<ToolDefinition> tools;
     
     /**
      * Maximum number of output tokens the model may generate. Required by
@@ -281,8 +282,9 @@ public class GenerationConfig
                                Integer         reasoningBudgetTokens,
                                ToolChoice      toolChoice,
                                String          toolChoiceName,
-                               List<String> systemInstructions
-                            )
+                               List<String> systemInstructions,
+                               List<ToolDefinition> tools
+    )
     {
         this.maxOutputTokens      = maxOutputTokens;
         this.temperature          = temperature;
@@ -299,6 +301,8 @@ public class GenerationConfig
         this.toolChoice           = toolChoice;
         this.toolChoiceName       = toolChoiceName;
         this.systemInstructions   = systemInstructions;
+        this.tools = ( null != tools && !tools.isEmpty() )
+                     ? List.copyOf( tools ) : null;
     }
 
 
@@ -378,7 +382,7 @@ public class GenerationConfig
          * OpenAI reasoning models: maps to named strings — LOW="low", MEDIUM="medium", HIGH="high".
          * MINIMAL degrades to LOW, MAX degrades to HIGH since OpenAI only has three levels.
          */
-        private ReasoningEffort reasoningEffort = ReasoningEffort.MEDIUM;
+        private ReasoningEffort reasoningEffort = null;
 
         /**
          * reasoningBudgetTokens is the explicit token count override that supersedes what
@@ -411,12 +415,21 @@ public class GenerationConfig
         private ToolChoice      toolChoice = ToolChoice.AUTO;
         private String          toolChoiceName = null;
         List<String> systemInstructions = new ArrayList<>();
+        List<ToolDefinition> tools = new ArrayList<>();
         
         private Builder() {}
-
+        
         public Builder instruction( String instruction )
         {
-            systemInstructions.add( instruction );
+            if (null != instruction && !instruction.isBlank())
+                systemInstructions.add( instruction );
+            return this;
+        }
+        
+        public Builder tool( ToolDefinition tool )
+        {
+            if (null != tool )
+                tools.add( tool );
             return this;
         }
         
@@ -498,7 +511,7 @@ public class GenerationConfig
                     maxOutputTokens, temperature, topP, topK,
                     stopSequences, seed, presencePenalty, frequencyPenalty,
                     reasoningEffort, reasoningBudgetTokens,
-                    toolChoice, toolChoiceName, systemInstructions );
+                    toolChoice, toolChoiceName, systemInstructions, tools );
         }
     }
 }
