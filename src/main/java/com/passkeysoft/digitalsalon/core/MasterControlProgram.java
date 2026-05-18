@@ -7,6 +7,8 @@ import com.passkeysoft.digitalsalon.persistence.ContributionManager;
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager.InvocationContext;
+import com.passkeysoft.digitalsalon.persistence.ToolDefinitionManager;
+
 import java.io.IOException;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
@@ -49,7 +51,9 @@ public class MasterControlProgram
      * Salon ID.
      */
     private final ContributionManager contributionManager;
-
+    
+    private final ToolDefinitionManager toolDefinitionManager;
+    
     /**
      * Delivers Acknowledgements to logged-in human participants. Provided
      * by the caller at construction time. Never null.
@@ -90,6 +94,7 @@ public class MasterControlProgram
         this.programDataDirectory = programDataDirectory;
         this.participantManager  = new ParticipantManager( programDataDirectory );
         this.contributionManager = new ContributionManager( salonRootDirectory );
+        this.toolDefinitionManager = new ToolDefinitionManager( programDataDirectory );
         this.broadcaster         = broadcaster;
         this.httpClient = HttpClient.newBuilder()
                 .version( HttpClient.Version.HTTP_2 )
@@ -216,7 +221,9 @@ public class MasterControlProgram
                 ContributionManager.ContextWindowPolicy.FULL_HISTORY, 0 );
         llm.hydrateFileReferences( request, invocation.apiKey );
         GenerationConfig.Builder builder = GenerationConfig.builder();
-        // builder.setInstuctions( submission.customInstruction );
+        builder.instruction( submission.customInstruction );
+        toolDefinitionManager.getEnabledTools().forEach( builder::tool );
+        
         // hydrate the builder just like using a constructor which we should have done in the first place
         AIResponse response = llm.send( request, builder.build(), submission.modelId, invocation.apiKey );
         /*
