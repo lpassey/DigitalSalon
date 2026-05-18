@@ -1,6 +1,8 @@
 package com.passkeysoft.digitalsalon.dto;
 
 import com.passkeysoft.digitalsalon.api.AIClient;
+
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -110,7 +112,17 @@ public class GenerationConfig
     // -------------------------------------------------------------------------
     // Fields — all nullable (null = use provider default)
     // -------------------------------------------------------------------------
-
+    
+    /**
+     * The provider-neutral system prompt. Sets the LLM's role and
+     * behavioral constraints for this invocation. Applied to all
+     * providers; AIClient subclasses map it to the appropriate
+     * wire-format field (system parameter for Anthropic, system message
+     * for OpenAI, systemInstruction for Gemini).
+     */
+    public List<String> systemInstructions;
+    
+    
     /**
      * Maximum number of output tokens the model may generate. Required by
      * Anthropic (requests will be rejected without it). Strongly recommended
@@ -157,6 +169,33 @@ public class GenerationConfig
      *
      * <p>Maps to: Anthropic {@code stop_sequences}, Gemini
      * {@code generationConfig.stopSequences}, OpenAI {@code stop}.</p>
+     *
+     * Structural delimiters — useful when the model is generating formatted output and you want to
+     * stop at a section boundary:
+     *
+     * "\n\n" — stop at a blank line; useful for single-paragraph responses
+     * "###" — stop at a markdown header; useful for structured documents
+     *
+     * Role markers — useful in few-shot prompting where the prompt alternates between labeled roles
+     * and you don't want the model to generate the next turn:
+     *
+     * "Human:", "User:", "Assistant:" — classic chat format markers
+     *
+     * Custom sentinels — useful when the system prompt instructs the model to use a specific
+     * terminator to signal completion:
+     *
+     * "</response>", "[END]", "[DONE]" — explicit end markers
+     *
+     * Code generation:
+     *
+     * "```" — stop after a code block closes
+     *
+     * For the Digital Salon specifically the most plausible use case is the terminator field
+     * already present on ModelEndpointConfig in the reference Gemini app — a per-model configured
+     * stop sequence that signals the model has finished its contribution to the conversation.
+     * That suggests stop sequences in the Salon context are model-configuration concerns rather
+     * than per-invocation concerns, and the MCP should populate stopSequences from the model's
+     * configuration rather than hardcoding them in GenerationConfig defaults.
      */
     public final List<String> stopSequences;
 
@@ -241,7 +280,9 @@ public class GenerationConfig
                                ReasoningEffort reasoningEffort,
                                Integer         reasoningBudgetTokens,
                                ToolChoice      toolChoice,
-                               String          toolChoiceName )
+                               String          toolChoiceName,
+                               List<String> systemInstructions
+                            )
     {
         this.maxOutputTokens      = maxOutputTokens;
         this.temperature          = temperature;
@@ -257,6 +298,7 @@ public class GenerationConfig
         this.reasoningBudgetTokens = reasoningBudgetTokens;
         this.toolChoice           = toolChoice;
         this.toolChoiceName       = toolChoiceName;
+        this.systemInstructions   = systemInstructions;
     }
 
 
@@ -280,21 +322,104 @@ public class GenerationConfig
      */
     public static class Builder
     {
-        private Integer         maxOutputTokens;
-        private Double          temperature;
-        private Double          topP;
-        private Integer         topK;
-        private List<String>    stopSequences;
-        private Integer         seed;
-        private Double          presencePenalty;
-        private Double          frequencyPenalty;
-        private ReasoningEffort reasoningEffort;
-        private Integer         reasoningBudgetTokens;
-        private ToolChoice      toolChoice;
-        private String          toolChoiceName;
+        private Integer         maxOutputTokens = 8192;
 
+        /**
+         * Mutually exclusive with topP and topK on Anthropic
+         */
+        private Double          temperature = 1.0;
+
+        /**
+         *  At each token generation step the model ranks all possible next tokens by probability.
+         *  topP sets a cumulative probability threshold — the model only considers the smallest
+         *  set of tokens whose probabilities sum to at least that value. So topP=0.95 means the
+         *  model considers only the tokens that together account for 95% of the probability mass,
+         *  ignoring the long tail of unlikely tokens. Lower values make output more focused and
+         *  deterministic; higher values allow more variety.
+         **/
+        private Double          topP = null;
+
+        /**
+         *  at each step the model only considers the top K most probable tokens, regardless of
+         *  their actual probability values. topK=40 means never consider more than 40 candidates at
+         *  any step. It's a hard cutoff where topP is a soft one. The two are often used together
+         *  -- topK first narrows the candidates, then topP further filters from those.
+         */
+        private Integer         topK = null;
+
+        private List<String>    stopSequences = null;
+        private Integer         seed = null;    // Sets the starting point for the random number generator used during sampling.
+
+        /**
+         * OpenAI - Applies a flat penalty to any token that has appeared at least once in the
+         * output so far, regardless of how many times. Encourages the model to introduce new topics
+         * and vocabulary. Range is typically -2.0 to 2.0. Positive values discourage repetition;
+         * negative values encourage it. 0.0 means no effect.
+         */
+        private Double          presencePenalty = null;
+
+        /**
+         * OpenAI - Applies a penalty proportional to how many times a token has already appeared.
+         * The more a token has been used, the harder it is to use again. Same range as presence
+         * penalty. More aggressive than presence penalty for genuinely repetitive output.
+         *
+         * In practice for conversational use both are left at 0.0 — the model's training already
+         * handles reasonable variety. They become useful when generating long-form content where
+         * the model tends to circle back to the same phrases.
+         */
+        private Double          frequencyPenalty = null;
+
+        /**
+         * Our ReasoningEffort enum has MINIMAL, LOW, MEDIUM, HIGH, MAX. Mapping to provider concepts:
+         *
+         * Anthropic: maps to thinking.budget_tokens. Plausible token budgets: MINIMAL=1024,
+         * LOW=2048, MEDIUM=8192, HIGH=16384, MAX=32000. Anthropic's minimum is 1024.
+         * Gemini: maps to thinkingConfig.thinkingBudget. Same rough scale applies.
+         * OpenAI reasoning models: maps to named strings — LOW="low", MEDIUM="medium", HIGH="high".
+         * MINIMAL degrades to LOW, MAX degrades to HIGH since OpenAI only has three levels.
+         */
+        private ReasoningEffort reasoningEffort = ReasoningEffort.MEDIUM;
+
+        /**
+         * reasoningBudgetTokens is the explicit token count override that supersedes what
+         * reasoningEffort implies. It's only meaningful when reasoningEffort is non-null.
+         *
+         * Plausible values are bounded by:
+         *
+         * Lower bound: Anthropic's minimum is 1024. Below that the API rejects the request. Gemini
+         * has a similar floor around 1024. So 1024 is the practical minimum for any provider.
+         *
+         * Upper bound: Bounded by maxOutputTokens — reasoning tokens count against the output token
+         * budget. For Claude Sonnet 4 the thinking budget can go up to 32000. For Gemini 2.5 Flash
+         * the documented maximum thinking budget is 24576. So 32000 is a reasonable upper bound
+         * that works across providers.
+         *
+         * Practical values:
+         *
+         * Light reasoning tasks: 1024 — 4096
+         * Standard reasoning tasks: 4096 — 10000
+         * Complex multi-step reasoning: 10000 — 20000
+         * Maximum effort: 20000 — 32000
+         *
+         * One important constraint for Anthropic: reasoningBudgetTokens must be less than
+         * maxOutputTokens. So if maxOutputTokens is 8192, the reasoning budget should be no more
+         * than around 7000 to leave room for the actual response text. ClaudeClient should enforce
+         * this and reduce the budget if necessary rather than letting the API reject the request.
+         */
+        private Integer         reasoningBudgetTokens;
+
+        private ToolChoice      toolChoice = ToolChoice.AUTO;
+        private String          toolChoiceName = null;
+        List<String> systemInstructions = new ArrayList<>();
+        
         private Builder() {}
 
+        public Builder instruction( String instruction )
+        {
+            systemInstructions.add( instruction );
+            return this;
+        }
+        
         public Builder maxOutputTokens( int value )
         {
             this.maxOutputTokens = value;
@@ -373,25 +498,7 @@ public class GenerationConfig
                     maxOutputTokens, temperature, topP, topK,
                     stopSequences, seed, presencePenalty, frequencyPenalty,
                     reasoningEffort, reasoningBudgetTokens,
-                    toolChoice, toolChoiceName );
+                    toolChoice, toolChoiceName, systemInstructions );
         }
-    }
-
-
-    // -------------------------------------------------------------------------
-    // Sensible default configs
-    // -------------------------------------------------------------------------
-
-    /**
-     * Returns a minimal GenerationConfig with only maxOutputTokens set.
-     * Suitable as a phase 1 default for any provider.
-     *
-     * @param maxOutputTokens the token limit
-     * @return a GenerationConfig with maxOutputTokens set and all other
-     *         fields null (provider defaults)
-     */
-    public static GenerationConfig withMaxTokens( int maxOutputTokens )
-    {
-        return builder().maxOutputTokens( maxOutputTokens ).build();
     }
 }
