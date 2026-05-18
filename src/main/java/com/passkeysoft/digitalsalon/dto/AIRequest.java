@@ -5,7 +5,7 @@ import java.util.List;
 
 /**
  * The complete semantic request body passed from
- * {@link com.passkeysoft.digitalsalon.core.ContributionManager} to an
+ * {@link com.passkeysoft.digitalsalon.persistence.ContributionManager} to an
  * {@link com.passkeysoft.digitalsalon.api.AIClient} subclass.
  *
  * <p>AIRequest is the contract between the coordination layer (core) and
@@ -35,16 +35,7 @@ import java.util.List;
  */
 public class AIRequest
 {
-    /**
-     * The provider-neutral system prompt. Sets the LLM's role and
-     * behavioral constraints for this invocation. Applied to all
-     * providers; AIClient subclasses map it to the appropriate
-     * wire-format field (system parameter for Anthropic, system message
-     * for OpenAI, systemInstruction for Gemini).
-     */
-    public final String systemInstruction;
-
-    /**
+     /**
      * The ordered conversation history for this request. Each Exchange
      * represents one participant's contribution, containing one or more
      * Parts with full attribution and timestamps. Order is strictly
@@ -80,19 +71,17 @@ public class AIRequest
     /**
      * Constructs a complete AIRequest.
      *
-     * @param systemInstruction the system prompt
      * @param exchanges         the ordered conversation history
      * @param tools             available tool definitions
      * @param safetySettings    provider safety settings
      * @param outputConstraint  desired output format, or null for default
      */
-    public AIRequest( String systemInstruction,
+    public AIRequest(
                       List<Exchange> exchanges,
                       List<ToolDefinition> tools,
                       List<SafetySetting> safetySettings,
                       OutputConstraint outputConstraint )
     {
-        this.systemInstruction = systemInstruction;
         this.exchanges         = Collections.unmodifiableList( exchanges );
         this.tools             = Collections.unmodifiableList( tools );
         this.safetySettings    = Collections.unmodifiableList( safetySettings );
@@ -168,9 +157,6 @@ public class AIRequest
     public int estimateTokenCount()
     {
         int charCount = 0;
-
-        if ( systemInstruction != null )
-            charCount += systemInstruction.length();
 
         for ( Exchange exchange : exchanges )
         {
