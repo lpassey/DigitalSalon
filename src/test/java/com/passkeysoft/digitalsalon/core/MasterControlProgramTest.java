@@ -5,6 +5,7 @@ import com.passkeysoft.digitalsalon.dto.*;
 import com.passkeysoft.digitalsalon.persistence.ContributionManager;
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
+import com.passkeysoft.digitalsalon.persistence.ToolDefinitionManager;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -17,6 +18,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -55,32 +57,32 @@ import static org.junit.jupiter.api.Assertions.*;
 public class MasterControlProgramTest implements Broadcaster
 {
     // -------------------------------------------------------------------------
+    // Salon and participant identity
+    // -------------------------------------------------------------------------
+    
+    static final String SALON_ID       = "test-salon-shared";
+    static final String PARTICIPANT_ID = "alice-ashford";
+    static final String MODEL_ID       = "mcp_mock";
+    
+    // -------------------------------------------------------------------------
     // Directory constants
     // -------------------------------------------------------------------------
 
     static final Path TEST_DATA_DIR =
             Path.of( "src", "test", "resources", "testdata" );
 
-    static final Path PROGRAM_DATA_DIR =
-            TEST_DATA_DIR.resolve( "mcp-data" );
+    static final Path PROGRAM_DATA_DIR = TEST_DATA_DIR;
 
     static final Path SALONS_ROOT =
             TEST_DATA_DIR.resolve( "salons" );
 
     static final Path SALON_DIR =
-            SALONS_ROOT.resolve( "mcp-test-salon" );
+            SALONS_ROOT.resolve( SALON_ID );
     
     static final String ENDPOINT     = "https://api.anthropic.com/v1/messages";
     static final String API_KEY      = "sk-test-key-001";
     
-    // -------------------------------------------------------------------------
-    // Salon and participant identity
-    // -------------------------------------------------------------------------
 
-    static final String SALON_ID       = "mcp-test-salon";
-    static final String PARTICIPANT_ID = "alice-ashford";
-    static final String MODEL_ID       = "mcp_mock";
-    
     // -------------------------------------------------------------------------
     // Shared MCP instance
     // -------------------------------------------------------------------------
@@ -92,6 +94,7 @@ public class MasterControlProgramTest implements Broadcaster
     static public class MockAIClient extends AIClient
     {
         static boolean returnFailure = false;
+        static GenerationConfig lastConfig = null;
         
         MockAIClient( HttpClient httpClient, Path datadir, String endpoint )
         {
@@ -102,6 +105,7 @@ public class MasterControlProgramTest implements Broadcaster
         public AIResponse send( AIRequest request, GenerationConfig config,
                 String modelId, String apiKey )
         {
+            lastConfig = config;
             if ( returnFailure )
                 return AIResponse.forFailure( modelId, "HTTP_ERROR_500",
                         "Internal server error", "976eb5e7-4021-4a36-9d77-e7070694c7a4" );
@@ -135,7 +139,8 @@ public class MasterControlProgramTest implements Broadcaster
 
         Files.deleteIfExists( PROGRAM_DATA_DIR.resolve( "participant.db" ) );
         Files.deleteIfExists( SALON_DIR.resolve( "contribution.db" ) );
-
+        Files.deleteIfExists( PROGRAM_DATA_DIR.resolve( "tool.db" ) );
+        
         try ( Stream<Path> paths = Files.list( SALON_DIR ) )
         {
             paths.filter( p -> p.toString().endsWith( ".blob" ) )
@@ -163,7 +168,7 @@ public class MasterControlProgramTest implements Broadcaster
     {
         mcp = new MasterControlProgram(
                 PROGRAM_DATA_DIR,
-                SALONS_ROOT,
+                "salons",
                 this );
         
         assertNotNull( mcp,
@@ -403,6 +408,76 @@ public class MasterControlProgramTest implements Broadcaster
             MockAIClient.returnFailure = false;
         }
     }
+    
+    // -------------------------------------------------------------------------
+// Test 10: prompt() — custom instruction appears in GenerationConfig
+// -------------------------------------------------------------------------
+    
+    @Test
+    @Order( 10 )
+    void prompt_customInstruction_appearsInGenerationConfig()
+            throws SQLException, IOException
+    {
+        lastBroadcast = null;
+        MockAIClient.lastConfig = null;
+        
+        mcp.processSubmission( new Submission(
+                SALON_ID,
+                PARTICIPANT_ID,
+                "Claude, evaluate this claim.",
+                MODEL_ID,
+                null,
+                "Focus exclusively on falsifiability." ) );
+        
+        assertNotNull( MockAIClient.lastConfig,
+                "send() must have been called" );
+        assertNotNull( MockAIClient.lastConfig.systemInstructions,
+                "systemInstructions must not be null" );
+        assertTrue( MockAIClient.lastConfig.systemInstructions
+                        .contains( "Focus exclusively on falsifiability." ),
+                "Custom instruction must appear in GenerationConfig.systemInstructions" );
+    }
+    
+    // -------------------------------------------------------------------------
+// Test 11: enabled tools in tool.db propagate to GenerationConfig.tools
+// -------------------------------------------------------------------------
+    
+    @Test
+    @Order( 11 )
+    void prompt_enabledTools_propagateToGenerationConfig()
+            throws SQLException, IOException
+    {
+        lastBroadcast = null;
+        MockAIClient.lastConfig = null;
+        
+        // Register a tool directly against tool.db — the MCP's ToolDefinitionManager
+        // reads the same database and will include it in getEnabledTools().
+        ToolDefinitionManager tdm = new ToolDefinitionManager( PROGRAM_DATA_DIR );
+        tdm.addTool( new ToolDefinition(
+                "read_file",
+                "Reads a file from the Salon working directory.",
+                new ToolDefinition.InputSchema( "object",
+                        Map.of( "filename", new ToolDefinition.InputSchema.ParameterDescriptor(
+                                "string", "The name of the file to read." ) ),
+                        List.of( "filename" ) ) ) );
+        
+        mcp.processSubmission( new Submission(
+                SALON_ID,
+                PARTICIPANT_ID,
+                "Claude, read appendix-a.pdf.",
+                MODEL_ID,
+                null,
+                null ) );
+        
+        assertNotNull( MockAIClient.lastConfig,
+                "send() must have been called" );
+        assertNotNull( MockAIClient.lastConfig.tools,
+                "tools must not be null when enabled tools exist" );
+        assertTrue( MockAIClient.lastConfig.tools.stream()
+                        .anyMatch( t -> "read_file".equals( t.name ) ),
+                "read_file tool must appear in GenerationConfig.tools" );
+    }
+    
     @Override
     public void broadcast( List<Acknowledgement> acknowledgements )
     {
