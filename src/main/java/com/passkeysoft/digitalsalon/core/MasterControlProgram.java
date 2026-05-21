@@ -8,6 +8,10 @@ import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager.InvocationContext;
 import com.passkeysoft.digitalsalon.persistence.ToolDefinitionManager;
+import com.passkeysoft.digitalsalon.svn.FileReader;
+import com.passkeysoft.digitalsalon.svn.FilesystemFileReader;
+import com.passkeysoft.digitalsalon.svn.SvnFileReader;
+import org.tmatesoft.svn.core.SVNException;
 
 import java.io.IOException;
 import java.net.http.HttpClient;
@@ -16,6 +20,8 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+
+import static com.passkeysoft.digitalsalon.persistence.ContributionManager.DEFAULT_SYSTEM_INSTRUCTION;
 
 /**
  * The Master Control Program — the service layer of the Digital Salon.
@@ -64,6 +70,18 @@ public class MasterControlProgram
     
     private final Path programDataDirectory;
     
+    private final String salonDirectory;
+    
+    /**
+     * Reads instruction files and uploaded documents from the repository.
+     * instruction layers that require a reader are silently skipped when null.
+     *
+     * <p>The production implementation is {@code SvnKitFileReader}. The
+     * filesystem stub {@code FilesystemFileReader} is used during development
+     * before SVNKit is integrated.</p>
+     */
+    private FileReader fileReader;
+
     
     // -------------------------------------------------------------------------
     // Constructor
@@ -80,21 +98,35 @@ public class MasterControlProgram
      * @param programDataDirectory absolute path to the program data
      *                             directory; {@code participant.db} is
      *                             located here
-     * @param salonRootDirectory   absolute path to the root directory
+     * @param salonDirectory   absolute path to the root directory
      *                             that contains all Salon subdirectories
      * @param broadcaster          the Broadcaster implementation to use
      *                             for delivering Acknowledgements
      * @throws SQLException if ParticipantManager table initialisation fails
      */
     public MasterControlProgram( Path        programDataDirectory,
-                                 Path        salonRootDirectory,
+                                 String      salonDirectory,
                                  Broadcaster broadcaster )
             throws SQLException
     {
         this.programDataDirectory = programDataDirectory;
+        this.salonDirectory = salonDirectory;
         this.participantManager  = new ParticipantManager( programDataDirectory );
-        this.contributionManager = new ContributionManager( salonRootDirectory );
+        this.contributionManager = new ContributionManager( programDataDirectory.resolve( salonDirectory ));
         this.toolDefinitionManager = new ToolDefinitionManager( programDataDirectory );
+        try
+        {
+            Path repoPath = programDataDirectory.resolve( "svn/trunk" )
+                    .toAbsolutePath();
+            
+            this.fileReader = new SvnFileReader( repoPath.toUri().toString(), null, null );
+            long headRevision = ((SvnFileReader) fileReader).verify();
+            System.out.println( headRevision );
+        }
+        catch (SVNException e)
+        {
+            this.fileReader = new FilesystemFileReader( programDataDirectory );
+        }
         this.broadcaster         = broadcaster;
         this.httpClient = HttpClient.newBuilder()
                 .version( HttpClient.Version.HTTP_2 )
@@ -190,11 +222,61 @@ public class MasterControlProgram
         }
     }
     
+    // -------------------------------------------------------------------------
+    // Instruction file resolution
+    // -------------------------------------------------------------------------
+
+    /**
+     * Returns the Salon-level system instruction for the given provider class,
+     * resolved from the repository using a two-level fallback:
+     *
+     * <ol>
+     *   <li>Salon {@code /{salonId}/{className}.md} — Salon-specific
+     *       augmentation, Salon admin scope</li>
+     *   <li>Salon {@code /{salonId}/default.md} — fallback if no
+     *       provider-specific file exists at Salon level</li>
+     * </ol>
+     *
+     * <p>Returns {@code null} if neither file exists, which causes
+     * {@link GenerationConfig.Builder#instruction} to silently skip this
+     * layer.</p>
+     *
+     * @param salonId   the Salon whose instruction directory to search
+     * @param className the simple class name of the target AIClient subclass
+     * @return the Salon-level instruction string, or {@code null} if not found
+     */
+    private String getSalonInstruction( String salonId, String className )
+    {
+        if ( null == fileReader)
+            return null;
+        String content = fileReader.read( salonId + "/" + className + ".md" );
+        if ( null == content )
+            content = fileReader.read( salonId + "/default.md" );
+        return content;
+    }
+    
+    
+    private String getSystemInstruction(String className )
+    {
+        if (null == fileReader)
+            return DEFAULT_SYSTEM_INSTRUCTION;
+        String content = fileReader.read( className + ".md" );
+        if (null == content)
+            content = fileReader.read( "default.md" );
+        return content;
+    }
+    
+    // -------------------------------------------------------------------------
+    // prompt() — dispatch LLM call
+    // -------------------------------------------------------------------------
+
     /**
      * Dispatches an LLM call for the given submission. Called by
      * {@link #processSubmission} when {@code submission.modelId} is non-null.
      *
-     * <p>Stub — LLM dispatch not yet implemented.</p>
+     * <p>Resolves system instructions in three layers — provider root,
+     * Salon-level, and per-submission custom instruction — before building
+     * the {@link GenerationConfig} and invoking the model.</p>
      *
      * @param submission the submission whose modelId identifies the target model
      */
@@ -215,12 +297,20 @@ public class MasterControlProgram
             broadcaster.broadcast( acks );
             return;
         }
-        AIClient llm = AIClient.forModel( submission.modelId, invocation.clientClass, invocation.endpoint,
+        AIClient llm = AIClient.forModel(
+                submission.modelId, invocation.clientClass, invocation.endpoint,
                 programDataDirectory, httpClient );
-        AIRequest request = contributionManager.buildRequest( submission.salonId,
+        AIRequest request = contributionManager.buildRequest(
+                submission.salonId,
                 ContributionManager.ContextWindowPolicy.FULL_HISTORY, 0 );
-        llm.hydrateFileReferences( request, invocation.apiKey );
+        llm.hydrateFileReferences( request, fileReader, invocation.apiKey );
+
+        // Build GenerationConfig: three instruction layers in order.
+        // Builder.instruction() silently skips null and blank values.
         GenerationConfig.Builder builder = GenerationConfig.builder();
+        builder.instruction( getSystemInstruction( llm.getClass().getSimpleName() ));
+        builder.instruction( getSalonInstruction(
+                salonDirectory + "/" + submission.salonId, llm.getClass().getSimpleName() ) );
         builder.instruction( submission.customInstruction );
         toolDefinitionManager.getEnabledTools().forEach( builder::tool );
         
@@ -238,4 +328,4 @@ public class MasterControlProgram
                 contributionManager.acknowledge( submission.salonId, -1, 0 );
         broadcaster.broadcast( acks );
     }
-}
+ }
