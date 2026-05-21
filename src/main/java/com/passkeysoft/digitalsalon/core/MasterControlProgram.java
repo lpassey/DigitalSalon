@@ -21,8 +21,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
-import static com.passkeysoft.digitalsalon.persistence.ContributionManager.DEFAULT_SYSTEM_INSTRUCTION;
-
 /**
  * The Master Control Program — the service layer of the Digital Salon.
  *
@@ -98,8 +96,8 @@ public class MasterControlProgram
      * @param programDataDirectory absolute path to the program data
      *                             directory; {@code participant.db} is
      *                             located here
-     * @param salonDirectory   absolute path to the root directory
-     *                             that contains all Salon subdirectories
+     * @param salonDirectory       name of the salon directory as an immediate child
+     *                             of the programDataDirectory
      * @param broadcaster          the Broadcaster implementation to use
      *                             for delivering Acknowledgements
      * @throws SQLException if ParticipantManager table initialisation fails
@@ -120,8 +118,7 @@ public class MasterControlProgram
                     .toAbsolutePath();
             
             this.fileReader = new SvnFileReader( repoPath.toUri().toString(), null, null );
-            long headRevision = ((SvnFileReader) fileReader).verify();
-            System.out.println( headRevision );
+            ((SvnFileReader) fileReader).verify();  // force verification of the subversion path
         }
         catch (SVNException e)
         {
@@ -219,6 +216,7 @@ public class MasterControlProgram
         }
         catch (ClientInstantiationException ignoreForNow )
         {
+            // TODO: solve this problem
         }
     }
     
@@ -259,7 +257,7 @@ public class MasterControlProgram
     private String getSystemInstruction(String className )
     {
         if (null == fileReader)
-            return DEFAULT_SYSTEM_INSTRUCTION;
+            return null;
         String content = fileReader.read( className + ".md" );
         if (null == content)
             content = fileReader.read( "default.md" );
@@ -314,13 +312,12 @@ public class MasterControlProgram
         builder.instruction( submission.customInstruction );
         toolDefinitionManager.getEnabledTools().forEach( builder::tool );
         
-        // hydrate the builder just like using a constructor which we should have done in the first place
         AIResponse response = llm.send( request, builder.build(), submission.modelId, invocation.apiKey );
         /*
-        If tool call, deal with it here.
+        TODO: If tool call, deal with it here.
          */
         /*
-        if response is null or caught an exception, create a scar.
+        TODO: if response is null or caught an exception, create a scar.
          */
         ContributionRecord aiContribution = contributionManager.forAiResponse( submission.salonId, response );
         contributionManager.add( aiContribution );
