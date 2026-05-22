@@ -3,14 +3,14 @@ package com.passkeysoft.digitalsalon.core;
 import com.passkeysoft.digitalsalon.api.AIClient;
 import com.passkeysoft.digitalsalon.api.ClientInstantiationException;
 import com.passkeysoft.digitalsalon.dto.*;
+import com.passkeysoft.digitalsalon.persistence.ParticipantManager.SalonParticipantRecord;
 import com.passkeysoft.digitalsalon.persistence.ContributionManager;
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager.InvocationContext;
 import com.passkeysoft.digitalsalon.persistence.ToolDefinitionManager;
 import com.passkeysoft.digitalsalon.svn.FileReader;
-import com.passkeysoft.digitalsalon.svn.FilesystemFileReader;
-import com.passkeysoft.digitalsalon.svn.SvnFileReader;
+
 import org.tmatesoft.svn.core.SVNException;
 
 import java.io.IOException;
@@ -56,6 +56,12 @@ public class MasterControlProgram
      */
     private final ContributionManager contributionManager;
     
+    /**
+     * Manages tool definitions available for LLM invocations. Reads from
+     * {@code tool.db} in the program data directory. The MCP queries this
+     * manager at invocation time to populate the {@link GenerationConfig}
+     * tools list for each {@link #prompt} call.
+     */
     private final ToolDefinitionManager toolDefinitionManager;
     
     /**
@@ -69,17 +75,6 @@ public class MasterControlProgram
     private final Path programDataDirectory;
     
     private final String salonDirectory;
-    
-    /**
-     * Reads instruction files and uploaded documents from the repository.
-     * instruction layers that require a reader are silently skipped when null.
-     *
-     * <p>The production implementation is {@code SvnKitFileReader}. The
-     * filesystem stub {@code FilesystemFileReader} is used during development
-     * before SVNKit is integrated.</p>
-     */
-    private FileReader fileReader;
-
     
     // -------------------------------------------------------------------------
     // Constructor
@@ -112,18 +107,6 @@ public class MasterControlProgram
         this.participantManager  = new ParticipantManager( programDataDirectory );
         this.contributionManager = new ContributionManager( programDataDirectory.resolve( salonDirectory ));
         this.toolDefinitionManager = new ToolDefinitionManager( programDataDirectory );
-        try
-        {
-            Path repoPath = programDataDirectory.resolve( "svn/trunk" )
-                    .toAbsolutePath();
-            
-            this.fileReader = new SvnFileReader( repoPath.toUri().toString(), null, null );
-            ((SvnFileReader) fileReader).verify();  // force verification of the subversion path
-        }
-        catch (SVNException e)
-        {
-            this.fileReader = new FilesystemFileReader( programDataDirectory );
-        }
         this.broadcaster         = broadcaster;
         this.httpClient = HttpClient.newBuilder()
                 .version( HttpClient.Version.HTTP_2 )
@@ -239,29 +222,55 @@ public class MasterControlProgram
      * {@link GenerationConfig.Builder#instruction} to silently skip this
      * layer.</p>
      *
-     * @param salonId   the Salon whose instruction directory to search
+     * @param sp   the SalonParticipantRecord holding the salonId and a
+     *             participant's credentials.
      * @param className the simple class name of the target AIClient subclass
      * @return the Salon-level instruction string, or {@code null} if not found
      */
-    private String getSalonInstruction( String salonId, String className )
+    private String getSalonInstruction( SalonParticipantRecord sp, String className )
     {
-        if ( null == fileReader)
-            return null;
-        String content = fileReader.read( salonId + "/" + className + ".md" );
-        if ( null == content )
-            content = fileReader.read( salonId + "/default.md" );
-        return content;
+        Path salonDir = programDataDirectory.resolve( salonDirectory ).resolve( sp.salonId );
+        try ( FileReader fileReader = FileReader.build( salonDir, sp.vcsUsername, sp.vcsPassword ) )
+        {
+            String content = fileReader.read( className + ".md" );
+            if ( null == content )
+                content = fileReader.read( "default.md" );
+            return content;
+        }
     }
     
     
-    private String getSystemInstruction(String className )
+    /**
+     * Returns the provider-level system instruction for the given AIClient
+     * subclass, resolved from the repository using a two-level fallback:
+     *
+     * <ol>
+     *   <li>Root {@code /{className}.md} — global provider behavior,
+     *       system administrator scope</li>
+     *   <li>Root {@code /default.md} — fallback if no provider-specific
+     *       file exists at root level</li>
+     * </ol>
+     *
+     * <p>Returns {@code null} if neither file exists, which causes
+     * {@link GenerationConfig.Builder#instruction} to silently skip this
+     * layer.</p>
+     *
+     * <p>The class name is the simple (unqualified) name of the concrete
+     * AIClient subclass: {@code ClaudeClient}, {@code GeminiClient}, etc.</p>
+     *
+     * @param className the simple class name of the target AIClient subclass
+     * @return the provider-level instruction string, or {@code null} if
+     *         not found
+     */
+    private String getSystemInstruction( String className )
     {
-        if (null == fileReader)
-            return null;
-        String content = fileReader.read( className + ".md" );
-        if (null == content)
-            content = fileReader.read( "default.md" );
-        return content;
+        try (FileReader fileReader = FileReader.build( programDataDirectory, null, null ))
+        {
+            String content = fileReader.read( className + ".md" );
+            if (null == content)
+                content = fileReader.read( "default.md" );
+            return content;
+        }
     }
     
     // -------------------------------------------------------------------------
@@ -301,14 +310,25 @@ public class MasterControlProgram
         AIRequest request = contributionManager.buildRequest(
                 submission.salonId,
                 ContributionManager.ContextWindowPolicy.FULL_HISTORY, 0 );
-        llm.hydrateFileReferences( request, fileReader, invocation.apiKey );
-
+        
+        SalonParticipantRecord sp = participantManager
+                .getSalonParticipant( submission.salonId, submission.participantId );
+        
+        Path salonDir = programDataDirectory.resolve( salonDirectory )
+                .resolve( submission.salonId );
+        try ( FileReader fileReader = FileReader.build(
+                salonDir,
+                sp != null ? sp.vcsUsername : null,
+                sp != null ? sp.vcsPassword : null ) )
+        {
+            llm.hydrateFileReferences( request, fileReader, invocation.apiKey );
+        }
         // Build GenerationConfig: three instruction layers in order.
         // Builder.instruction() silently skips null and blank values.
         GenerationConfig.Builder builder = GenerationConfig.builder();
         builder.instruction( getSystemInstruction( llm.getClass().getSimpleName() ));
-        builder.instruction( getSalonInstruction(
-                salonDirectory + "/" + submission.salonId, llm.getClass().getSimpleName() ) );
+        
+        builder.instruction( getSalonInstruction( sp, llm.getClass().getSimpleName() ) );
         builder.instruction( submission.customInstruction );
         toolDefinitionManager.getEnabledTools().forEach( builder::tool );
         
