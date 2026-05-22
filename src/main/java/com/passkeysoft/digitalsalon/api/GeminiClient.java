@@ -4,8 +4,12 @@ import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.passkeysoft.digitalsalon.dto.*;
+import com.passkeysoft.digitalsalon.dto.ToolDefinition.InputSchema.ParameterDescriptor;
 
+import java.net.URI;
 import java.util.*;
 
 import java.net.http.HttpClient;
@@ -13,6 +17,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.function.BiConsumer;
+
+import static com.passkeysoft.digitalsalon.api.ClaudeClient.ClaudeBlock.text;
+import static com.passkeysoft.digitalsalon.persistence.ContributionManager.DEFAULT_SYSTEM_INSTRUCTION;
+
 
 /**
  * AIClient implementation for the Google Gemini generateContent API.
@@ -372,22 +381,22 @@ public class GeminiClient extends AIClient
         @JsonProperty( "block_reason" )
         public String blockReason;
     }
-    
+
     private static final String CACHE_FILENAME = "gemini_files.properties";
-    
+
     private final Properties fileCache;
-    
+
     // -------------------------------------------------------------------------
     // Constructors
     // -------------------------------------------------------------------------
-    
+
     /** Production constructor. */
     public GeminiClient(  HttpClient httpClient, Path programDataDirectory, String endpoint )
     {
         super( httpClient, programDataDirectory, endpoint );
         this.fileCache = loadCache();
     }
-    
+
     // -------------------------------------------------------------------------
     // AIClient abstract method implementations
     // -------------------------------------------------------------------------
@@ -399,15 +408,15 @@ public class GeminiClient extends AIClient
     @Override
     protected String getEndpointUrl( String modelId, String apiKey )
     {
-        return GEMINI_BASE_URL + modelId + GEMINI_GENERATE_SUFFIX
+        return endpoint + modelId + GEMINI_GENERATE_SUFFIX
                 + "?key=" + apiKey;
     }
-    
+
     private Path cacheFilePath()
     {
         return programDataDirectory.resolve( CACHE_FILENAME );
     }
-    
+
     private Properties loadCache()
     {
         Properties props = new Properties();
@@ -427,7 +436,7 @@ public class GeminiClient extends AIClient
         }
         return props;
     }
-    
+
     private void persistCache()
     {
         Path cachePath = cacheFilePath();
@@ -447,20 +456,20 @@ public class GeminiClient extends AIClient
                     + cachePath + ": " + e.getMessage() );
         }
     }
-    
+
     @Override
     protected String getCachedFileKey( String localFilePath )
     {
         return fileCache.getProperty( localFilePath.replace( '\\', '/' ) );
     }
-    
+
     @Override
     protected void cacheFileKey( String localFilePath, String fileKey )
     {
         fileCache.setProperty( localFilePath.replace( '\\', '/' ), fileKey );
         persistCache();
     }
-    
+
     /**
      * Uploads a file to the Gemini Files API using the resumable upload
      * protocol and returns the full file URI.
@@ -487,18 +496,18 @@ public class GeminiClient extends AIClient
      * <p>Files uploaded via the Gemini Files API expire after 48 hours.
      * MCP is responsible for tracking expiry and re-uploading as needed.</p>
      *
-     * @param localFilePath the absolute path of the file to upload
+     * @param fileName  the base file name of the file to upload
      * @param apiKey        the Gemini API key
      * @return the full Gemini file URI (e.g.
      *         {@code "https://generativelanguage.googleapis.com/v1beta/files/abc123"})
      * @throws RuntimeException if the upload fails at either step
      */
     @Override
-    public String uploadFile( Path localFilePath, String apiKey )
+    public String uploadFile( byte[] fileContent, String fileName, String apiKey )
     {
-        String displayName = localFilePath.getFileName().toString();
-        String mimeType = MimeTypeDetector.getMimeType( localFilePath.toFile() );
-
+        String mimeType = MimeTypeDetector.getMimeType( fileContent, fileName );
+        long   fileSize = fileContent.length;
+ 
         // ---------------------------------------------------------------
         // Step 1: Start the resumable upload session.
         // POST file metadata to the upload endpoint. The response header
@@ -506,7 +515,7 @@ public class GeminiClient extends AIClient
         // ---------------------------------------------------------------
         String metadataJson = toJson( java.util.Map.of(
                 "file", java.util.Map.of(
-                        "display_name", displayName,
+                        "display_name", fileName,
                         "mime_type", mimeType ) ) );
 
         HttpRequest startRequest = HttpRequest.newBuilder()
@@ -530,7 +539,7 @@ public class GeminiClient extends AIClient
         {
             throw new RuntimeException(
                     "uploadFile: failed to start resumable session for "
-                            + displayName + ": " + e.getMessage(), e );
+                            + fileName + ": " + e.getMessage(), e );
         }
         String body = startResponse.body();
         if (startResponse.statusCode() != 200)
@@ -538,7 +547,7 @@ public class GeminiClient extends AIClient
             throw new RuntimeException(
                     "uploadFile: start session returned HTTP "
                             + startResponse.statusCode()
-                            + " for " + displayName
+                            + " for " + fileName
                             + ": " + body );
         }
 
@@ -546,32 +555,20 @@ public class GeminiClient extends AIClient
                 .firstValue( "X-Goog-Upload-URL" )
                 .orElseThrow( () -> new RuntimeException(
                         "uploadFile: start session response missing "
-                                + "X-Goog-Upload-URL header for " + displayName ) );
+                                + "X-Goog-Upload-URL header for " + fileName ) );
 
         // ---------------------------------------------------------------
         // Step 2: Upload the file bytes to the session URI.
         // POST raw bytes with upload offset and finalize command.
         // Response body contains the file metadata JSON with the uri field.
         // ---------------------------------------------------------------
-        byte[] fileBytes;
-        try
-        {
-            fileBytes = java.nio.file.Files.readAllBytes( localFilePath );
-        }
-        catch (java.io.IOException e)
-        {
-            throw new RuntimeException(
-                    "uploadFile: failed to read file " + localFilePath
-                            + ": " + e.getMessage(), e );
-        }
-
         HttpRequest uploadRequest = HttpRequest.newBuilder()
                 .uri( java.net.URI.create( sessionUri ) )
                 .header( "Content-Type", "application/octet-stream" )
                 .header( "X-Goog-Upload-Offset", "0" )
                 .header( "X-Goog-Upload-Command", "upload, finalize" )
                 .timeout( java.time.Duration.ofSeconds( 300 ) )
-                .POST( HttpRequest.BodyPublishers.ofByteArray( fileBytes ) )
+                .POST( HttpRequest.BodyPublishers.ofByteArray( fileContent ) )
                 .build();
 
         HttpResponse<String> uploadResponse;
@@ -584,7 +581,7 @@ public class GeminiClient extends AIClient
         {
             throw new RuntimeException(
                     "uploadFile: failed to upload bytes for "
-                            + displayName + ": " + e.getMessage(), e );
+                            + fileName + ": " + e.getMessage(), e );
         }
         body = uploadResponse.body();
         if (uploadResponse.statusCode() != 200)
@@ -592,7 +589,7 @@ public class GeminiClient extends AIClient
             throw new RuntimeException(
                     "uploadFile: upload bytes returned HTTP "
                             + uploadResponse.statusCode()
-                            + " for " + displayName
+                            + " for " + fileName
                             + ": " + body );
         }
 
@@ -616,13 +613,13 @@ public class GeminiClient extends AIClient
             }
             throw new RuntimeException(
                     "uploadFile: response missing file.uri for "
-                            + displayName + ": " + body );
+                            + fileName + ": " + body );
         }
         catch (com.fasterxml.jackson.core.JsonProcessingException e)
         {
             throw new RuntimeException(
                     "uploadFile: failed to parse upload response for "
-                            + displayName + ": " + e.getMessage(), e );
+                            + fileName + ": " + e.getMessage(), e );
         }
     }
 
@@ -669,7 +666,7 @@ public class GeminiClient extends AIClient
         // Used to determine whether a ToolResultPart should be emitted
         // natively or go into the XML narrative.
         Set<String> nativeToolCallIds = new HashSet<>();
-        
+
         for ( Exchange exchange : aiRequest.exchanges )
         {
             ROLE role  = projectRole( exchange, modelId );
@@ -690,7 +687,7 @@ public class GeminiClient extends AIClient
             else
             {
                 boolean addToExchangeCache = true;
-                
+
                 // Also accumulate any file references and tool results as
                 // native GeminiParts so Gemini can read the actual content.
                 for ( Part part : exchange.parts )
@@ -760,12 +757,16 @@ public class GeminiClient extends AIClient
 
         // Step 4: Build system instruction.
         GeminiContent systemInstruction = null;
-        if ( aiRequest.systemInstruction != null
-                && !aiRequest.systemInstruction.isBlank() )
+        if (   generationConfig.systemInstructions != null
+            && !generationConfig.systemInstructions.isEmpty())
         {
+            List<GeminiPart> instructionList = new ArrayList<>();
+            generationConfig.systemInstructions.forEach( instruction -> {
+                instructionList.add( new GeminiPart( instruction ));
+            } );
             systemInstruction = new GeminiContent(
                     null,
-                    List.of( new GeminiPart( aiRequest.systemInstruction ) ) );
+                    instructionList );
         }
 
         // Step 5: Build generation config.
@@ -773,7 +774,7 @@ public class GeminiClient extends AIClient
                 buildGeminiGenerationConfig( generationConfig, gemini3 );
 
         // Step 6: Build tools registry.
-        List<GeminiFunctionDeclarations> tools = buildGeminiTools( aiRequest );
+        List<GeminiFunctionDeclarations> tools = buildGeminiTools( aiRequest, generationConfig );
 
         // Step 7: Build tool_config from GenerationConfig.
         GeminiToolConfig toolConfig =
@@ -860,10 +861,15 @@ public class GeminiClient extends AIClient
                         "Candidate has no content parts.", responseId() );
             }
 
-            StringBuilder                   textBuilder      = new StringBuilder();
-            List<AIResponse.ToolCallResult> toolCalls        = new ArrayList<>();
-            String                          thoughtSignature = null;
-            String                          groundingJson    = null;
+            StringBuilder   textBuilder      = new StringBuilder();
+            String          thoughtSignature = null;
+            String          groundingJson    = null;
+            String          toolName = null;
+            String          toolId   = null;
+            String          toolArgs = null;
+
+            if (response.responseId == null)
+                response.responseId = responseId();
             if (response.responseId == null)
                 response.responseId = responseId();
 
@@ -878,12 +884,15 @@ public class GeminiClient extends AIClient
                 if ( part.thought_signature != null )
                     thoughtSignature = part.thought_signature;
 
-                if ( part.functionCall != null )
+                // Only capture the first tool call per response — per design §4,
+                // one tool call per MCP loop iteration.
+                if ( part.functionCall != null && null == toolName )
                 {
-                    toolCalls.add( new AIResponse.ToolCallResult(
-                            part.functionCall.name,
-                            part.functionCall.name,
-                            toJson( part.functionCall.args ) ) );
+                    toolName = part.functionCall.name;
+                    toolId   = part.functionCall.id != null
+                               ? part.functionCall.id
+                               : part.functionCall.name;  // Gemini 2.5 has no id
+                    toolArgs = toJson( part.functionCall.args );
                 }
             }
 
@@ -910,9 +919,10 @@ public class GeminiClient extends AIClient
             String responseText = (!textBuilder.isEmpty())
                     ? textBuilder.toString() : null;
 
-            if ( !toolCalls.isEmpty() )
+            if ( null != toolName && !toolName.isEmpty() )
             {
-                AIResponse aiResponse = AIResponse.forToolCalls( modelId, toolCalls, responseText,
+                AIResponse aiResponse = AIResponse.forToolCalls( modelId, toolId,
+                        toolName, toolArgs, responseText,
                         thoughtSignature, response.responseId,
                         inputTokens, outputTokens, cachedTokens );
                 if (null != groundingJson)
@@ -940,7 +950,7 @@ public class GeminiClient extends AIClient
                                             String apiKey )
     {
         return HttpRequest.newBuilder()
-                .uri( java.net.URI.create( getEndpointUrl( modelId, apiKey ) ) )
+                .uri( URI.create( getEndpointUrl( modelId, apiKey ) ) )
                 .header( "Content-Type", "application/json" )
                 .timeout( Duration.ofSeconds( 600 ) )
                 .POST( HttpRequest.BodyPublishers.ofString( requestBody ) )
@@ -1018,7 +1028,7 @@ public class GeminiClient extends AIClient
     {
         if ( exchangeCache.isEmpty() && geminiPartsCache.isEmpty() )
             return;
-        
+
         // File references and tool results first — Gemini must see the
         // actual content before the XML narrative that references it.
         List<GeminiPart> userParts = new ArrayList<>( geminiPartsCache );
@@ -1073,11 +1083,11 @@ public class GeminiClient extends AIClient
                 fc.name = toolCall.toolName;
                 if (gemini3)
                     fc.id = toolCall.toolCallId;
-                
+
                 // argumentsJson may be {"name":"ReadFile","args":{...}}
                 // or just {"path":"..."}. Extract "args" sub-object if present.
                 fc.args = extractArgs( toolCall.argumentsJson );
-                
+
                 GeminiPart gp = new GeminiPart();
                 gp.functionCall = fc;
                 geminiParts.add( gp );
@@ -1154,7 +1164,6 @@ public class GeminiClient extends AIClient
         }
     }
 
-
     // -------------------------------------------------------------------------
     // Private — tools
     // -------------------------------------------------------------------------
@@ -1166,8 +1175,7 @@ public class GeminiClient extends AIClient
      * Full schemas from {@code AIRequest.tools} take precedence; historic
      * tools not in that list get minimal declarations.</p>
      */
-    private List<GeminiFunctionDeclarations> buildGeminiTools(
-            AIRequest aiRequest )
+    private List<GeminiFunctionDeclarations> buildGeminiTools( AIRequest aiRequest, GenerationConfig config )
     {
         SequencedSet<String> historicNames = new LinkedHashSet<>();
         for ( Exchange exchange : aiRequest.exchanges )
@@ -1184,32 +1192,58 @@ public class GeminiClient extends AIClient
             }
         }
 
-        Map<String, GeminiFunctionDeclaration> declarations =
-                new LinkedHashMap<>();
+        Map<String, GeminiFunctionDeclaration> declarations = new LinkedHashMap<>();
 
-        if ( aiRequest.tools != null )
+        if ( config.tools != null )
         {
-            for ( ToolDefinition td : aiRequest.tools )
+            for ( ToolDefinition td : config.tools )
             {
-                if ( td.name != null && !td.name.isBlank() )
+                if ( td.name == null || td.name.isBlank() )
+                    continue;
+
+                GeminiFunctionDeclaration decl = new GeminiFunctionDeclaration();
+                decl.name        = td.name;
+                decl.description = td.description;
+
+                if ( td.arguments != null )
                 {
-                    GeminiFunctionDeclaration decl =
-                            new GeminiFunctionDeclaration();
-                    decl.name        = td.name;
-                    decl.description = td.description;
-                    if ( td.schemaJson != null && !td.schemaJson.isBlank() )
+                    // Translate InputSchema to the Gemini wire-format parameters map:
+                    // { "type": "object",
+                    //   "properties": { "path": { "type": "string",
+                    //                             "description": "..." } },
+                    //   "required": [ "path" ] }
+                    Map<String, Object> parameters = new LinkedHashMap<>();
+                    parameters.put( "type", "object" );
+
+                    if (   td.arguments.parameters != null
+                            && !td.arguments.parameters.isEmpty() )
                     {
-                        try
+                        Map<String, Object> properties = new LinkedHashMap<>();
+                        for ( Map.Entry<String, ToolDefinition.InputSchema.ParameterDescriptor>
+                                entry : td.arguments.parameters.entrySet() )
                         {
-                            decl.parameters = MAPPER.readValue(
-                                    td.schemaJson, Map.class );
+                            Map<String, String> propDef = new LinkedHashMap<>();
+                            propDef.put( "type", entry.getValue().type );
+                            if (   entry.getValue().description != null
+                                    && !entry.getValue().description.isBlank() )
+                                propDef.put( "description", entry.getValue().description );
+                            properties.put( entry.getKey(), propDef );
                         }
-                        catch ( Exception ignored ) { /* use null params */ }
+                        parameters.put( "properties", properties );
                     }
-                    declarations.put( td.name, decl );
+
+                    if (   td.arguments.required != null
+                            && !td.arguments.required.isEmpty() )
+                        parameters.put( "required", td.arguments.required );
+
+                    decl.parameters = parameters;
                 }
+                declarations.put( td.name, decl );
             }
         }
+
+        // Historic tool inference — for tools appearing in conversation history
+        // but not in aiRequest.tools. Infer minimal schema from actual args used.
         for ( String name : historicNames )
         {
             if ( !declarations.containsKey( name ) )
@@ -1218,9 +1252,6 @@ public class GeminiClient extends AIClient
                 decl.name        = name;
                 decl.description = "Tool used in conversation history.";
 
-                // Infer properties from args actually used in history.
-                // All keys typed as "string", all required — satisfies
-                // Gemini's validation that history args match the schema.
                 LinkedHashMap<String, Object> properties = new LinkedHashMap<>();
                 for ( Exchange ex : aiRequest.exchanges )
                 {
@@ -1231,8 +1262,7 @@ public class GeminiClient extends AIClient
                         {
                             Map<String, Object> args = extractArgs( tcp.argumentsJson );
                             for ( String key : args.keySet() )
-                                properties.put( key,
-                                        Map.of( "type", "string" ) );
+                                properties.put( key, Map.of( "type", "string" ) );
                         }
                     }
                 }
@@ -1241,22 +1271,21 @@ public class GeminiClient extends AIClient
                 parameters.put( "type", "object" );
                 parameters.put( "properties", properties );
                 if ( !properties.isEmpty() )
-                    parameters.put( "required",
-                            new ArrayList<>( properties.keySet() ) );
+                    parameters.put( "required", new ArrayList<>( properties.keySet() ) );
 
                 decl.parameters = parameters;
                 declarations.put( name, decl );
             }
         }
+
         if ( declarations.isEmpty() )
             return List.of();
 
-        GeminiFunctionDeclarations functionDeclarations =
-                new GeminiFunctionDeclarations();
-        functionDeclarations.functionDeclarations =
-                new ArrayList<>( declarations.values() );
+        GeminiFunctionDeclarations functionDeclarations = new GeminiFunctionDeclarations();
+        functionDeclarations.functionDeclarations = new ArrayList<>( declarations.values() );
         return List.of( functionDeclarations );
     }
+
 
     /**
      * Builds the tool_config from {@link GenerationConfig}.
@@ -1478,11 +1507,11 @@ public class GeminiClient extends AIClient
 
         return Collections.unmodifiableList( allFiles );
     }
-    
+
     // -------------------------------------------------------------------------
     // Private helpers
     // -------------------------------------------------------------------------
-    
+
     /**
      * Retrieves a string value from a map by trying camelCase key first,
      * then snake_case fallback. Google API responses have been observed
@@ -1502,7 +1531,7 @@ public class GeminiClient extends AIClient
             value = map.get( snakeKey );
         return value instanceof String ? (String) value : null;
     }
-    
+
     /**
      * Extracts the args map from a tool parameters JSON string.
      * If the JSON has the form {@code {"name":"...","args":{...}}}, returns
@@ -1527,7 +1556,7 @@ public class GeminiClient extends AIClient
             return Map.of();
         }
     }
-    
+
     /**
      * Extracts the response map from a tool result JSON string.
      *
@@ -1549,5 +1578,5 @@ public class GeminiClient extends AIClient
             return Map.of();
         }
     }
-    
+
 }
