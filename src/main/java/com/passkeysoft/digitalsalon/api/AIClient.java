@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.passkeysoft.digitalsalon.dto.*;
+import com.passkeysoft.digitalsalon.svn.FileReader;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -50,7 +51,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *       provider's JSON wire format.</li>
  *   <li>{@link #parseResponse(String, String)} — parses the provider's raw
  *       JSON response body into a canonical {@link AIResponse}.</li>
- *   <li>{@link #uploadFile(Path, String)} — uploads a file to the provider's
+ *   <li>{@link #uploadFile(byte[], String, String)} — uploads a file to the provider's
  *       file storage and returns the provider file URI or ID.</li>
  * </ul>
  *
@@ -213,14 +214,27 @@ public abstract class AIClient
     
     /**
      * Uploads a file to the provider's file storage and returns the full
-     * provider file URI. Called by MCP when a FileReferencePart's local path
-     * has no entry in the provider's file ID cache.
+     * provider file URI or ID. Called by MCP when a FileReferencePart's
+     * sourceUri has no entry in the provider's file ID cache.
      *
-     * @param localFilePath the absolute path of the file to upload
-     * @param apiKey        the provider API key
-     * @return the provider file URI string
+     * <p>The file bytes are supplied directly — callers are responsible for
+     * reading from SVN or the filesystem before invoking this method. This
+     * avoids redundant I/O: SVN-sourced files are read once via
+     * {@link com.passkeysoft.digitalsalon.svn.FileReader#readBytes} and
+     * passed directly; filesystem-sourced files are read once via
+     * {@link java.nio.file.Files#readAllBytes}.</p>
+     *
+     * @param fileContent the raw file bytes to upload
+     * @param fileName    the display filename, used by the provider as the
+     *                    file's display name and for MIME type detection
+     * @param apiKey      the provider API key
+     * @return the provider file URI or ID string, or null if the provider
+     *         does not support file storage
+     * @throws ProviderFileException if the upload fails for any reason
      */
-    public abstract String uploadFile( Path localFilePath, String apiKey );
+    public abstract String uploadFile( byte[] fileContent,
+            String fileName,
+            String apiKey ) throws ProviderFileException;
     
     /**
      * Returns all files currently stored on the provider's file storage
@@ -236,9 +250,9 @@ public abstract class AIClient
      * @param apiKey the provider API key
      * @return a list of {@link ProviderFile} descriptors; never null,
      *         may be empty if no files are stored
-     * @throws RuntimeException if the request fails
+     * @throws ProviderFileException if the upload fails for any reason
      */
-    public abstract List<ProviderFile> getFileList( String apiKey );
+    public abstract List<ProviderFile> getFileList( String apiKey ) throws ProviderFileException;
     
     
     // -------------------------------------------------------------------------
@@ -645,68 +659,126 @@ public abstract class AIClient
      * — they treat {@code fileKey} as an already-hydrated provider URI and
      * use it directly without reading from disk.</p>
      *
-     * <p>For each {@link FileReferencePart} with a non-null {@code fileKey},
-     * the subclass cache is consulted first via {@link #getCachedFileKey}.
-     * If a cached ID exists it is used directly. Otherwise the file is
-     * uploaded via {@link #uploadFile} and the returned ID is stored in
-     * the cache via {@link #cacheFileKey} before hydrating the part.</p>
+     * <p>The {@code fileKey} on each {@link FileReferencePart} encodes the
+     * storage backend via a prefix scheme:</p>
+     * <ul>
+     *   <li>{@code svn:} — the remainder is a repository-relative path
+     *       (e.g. {@code svn:levin-salon/morphogenesis.pdf}). The file bytes
+     *       are read from the SVN repository via the supplied
+     *       {@link com.passkeysoft.digitalsalon.svn.FileReader} and uploaded
+     *       via {@link #uploadFile}.</li>
+     *   <li>{@code file:} or no prefix — the remainder is a local filesystem
+     *       path. The file bytes are read from disk and uploaded via
+     *       {@link #uploadFile}.</li>
+     * </ul>
+     *
+     * <p>The subclass cache is consulted first via {@link #getCachedFileKey}.
+     * If a cached provider ID exists it is used directly, bypassing both the
+     * repository read and the upload. The cache key is the normalized
+     * {@code fileKey} value (forward slashes, prefix included) so that
+     * SVN-sourced and filesystem-sourced files occupy distinct cache
+     * namespaces.</p>
      *
      * <p>If {@link #uploadFile} returns null — indicating a failed upload or
-     * a provider with no file storage API — {@code fileKey} is left as the
-     * local filesystem path. {@code buildRequestBody()} will emit an error
-     * text block for any un-hydrated reference rather than reading the file
-     * from disk.</p>
+     * a provider with no file storage API — {@code fileKey} is left unchanged.
+     * {@link #buildRequestBody} will emit an error text block for any
+     * un-hydrated reference.</p>
      *
      * <p>A null {@code fileKey} means no file was attached to this part.
-     * Such parts are skipped silently — null is a valid and expected value
-     * for contributions that reference no file.</p>
+     * Such parts are skipped silently.</p>
      *
-     * <p>The canonical precondition for this method is that all
-     * {@code fileKey} values are local filesystem paths on entry. A
-     * {@code fileKey} is never already hydrated when this method is called —
-     * hydration is a one-way transition from local path to provider ID that
-     * occurs exactly once per file per provider.</p>
-     *
-     * <p>The typical MCP call sequence is:</p>
-     * <pre>
-     *   client.hydrateFileReferences( aiRequest, ctx.apiKey );
-     *   AIResponse response = client.send( aiRequest, config, modelId,
-     *                                      ctx.apiKey );
-     * </pre>
-     *
-     * @param aiRequest the AIRequest to hydrate; mutated in place
-     * @param apiKey    the provider API key used for file uploads
+     * @param aiRequest  the AIRequest to hydrate; mutated in place
+     * @param fileReader the FileReader to use for SVN and filesystem reads;
+     *                   may be null, in which case SVN-prefixed references
+     *                   are left un-hydrated
+     * @param apiKey     the provider API key used for file uploads
      */
-    public void hydrateFileReferences( AIRequest aiRequest, String apiKey )
+    public void hydrateFileReferences( AIRequest  aiRequest,
+            FileReader fileReader,
+            String     apiKey )
     {
         for ( Exchange exchange : aiRequest.exchanges )
         {
             for ( Part part : exchange.parts )
             {
-                if ( part instanceof FileReferencePart fileRef
-                        && null != fileRef.fileKey )
+                if ( !(part instanceof FileReferencePart fileRef)
+                        || null == fileRef.fileKey )
+                    continue;
+                
+                // Normalize separators for a consistent cache key.
+                String normalizedKey = fileRef.fileKey.replace( '\\', '/' );
+                
+                // Cache hit — use the stored provider ID directly.
+                String cached = getCachedFileKey( normalizedKey );
+                if ( null != cached )
                 {
-                    // Normalize to forward slashes for cross-platform cache key consistency.
-                    String normalizedPath = fileRef.fileKey.replace( '\\', '/' );
-                    
-                    String cached = getCachedFileKey( normalizedPath );
-                    if ( null != cached )
+                    fileRef.fileKey = cached;
+                    continue;
+                }
+                
+                // Determine the storage backend from the prefix and read bytes.
+                byte[] fileBytes  = null;
+                String fileName   = null;
+                
+                if ( normalizedKey.startsWith( "svn:" ) )
+                {
+                    // SVN-sourced file: read raw bytes directly — no temp file.
+                    if ( null == fileReader )
                     {
-                        fileRef.fileKey = cached;
+                        System.err.println( "hydrateFileReferences: no FileReader"
+                                + " configured for SVN reference: " + normalizedKey );
+                        continue;
                     }
-                    else
+                    String repoRelativePath = normalizedKey.substring( "svn:".length() );
+                    fileBytes = fileReader.readBytes( repoRelativePath );
+                    if ( null == fileBytes )
                     {
-                        String providerFileRef = uploadFile(
-                                Path.of( fileRef.fileKey ), apiKey );
-                        if ( null != providerFileRef )
-                        {
-                            cacheFileKey( normalizedPath, providerFileRef );
-                            fileRef.fileKey = providerFileRef;
-                        }
-                        // null return from uploadFile() means upload failed —
-                        // fileKey remains the local path. buildDocumentBlock()
-                        // will emit an error text block for un-hydrated refs.
+                        System.err.println( "hydrateFileReferences: SVN readBytes"
+                                + " returned null for: " + repoRelativePath );
+                        continue;
                     }
+                    // Extract the filename component from the repo-relative path.
+                    int lastSlash = repoRelativePath.lastIndexOf( '/' );
+                    fileName = lastSlash >= 0
+                               ? repoRelativePath.substring( lastSlash + 1 )
+                               : repoRelativePath;
+                }
+                else
+                {
+                    // Local filesystem: strip optional "file:" prefix.
+                    String fsPath = normalizedKey.startsWith( "file:" )
+                                    ? normalizedKey.substring( "file:".length() )
+                                    : normalizedKey;
+                    Path localFilePath = Path.of( fsPath );
+                    try
+                    {
+                        fileBytes = java.nio.file.Files.readAllBytes( localFilePath );
+                    }
+                    catch ( java.io.IOException ioException )
+                    {
+                        System.err.println( "hydrateFileReferences: failed to read"
+                                + " filesystem file " + fsPath
+                                + ": " + ioException.getMessage() );
+                        continue;
+                    }
+                    fileName = localFilePath.getFileName().toString();
+                }
+                
+                // Upload the bytes to the provider.
+                String providerFileRef = null;
+                try
+                {
+                    providerFileRef = uploadFile( fileBytes, fileName, apiKey );
+                    if (null != providerFileRef)
+                    {
+                        cacheFileKey( normalizedKey, providerFileRef );
+                        fileRef.fileKey = providerFileRef;
+                    }
+                    // null return means upload failed — fileKey left unchanged.
+                }
+                catch (ProviderFileException ignore)
+                {
+                   //  upload failed — fileKey left unchanged.
                 }
             }
         }
