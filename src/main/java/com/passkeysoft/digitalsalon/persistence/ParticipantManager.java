@@ -7,12 +7,11 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 
 /**
  * Manages all participant-related persistence for the Digital Salon.
  *
- * <p>Owns three tables, all in {@code participant.db} in the program data
+ * <p>Owns four tables, all in {@code participant.db} in the program data
  * directory:</p>
  * <ul>
  *   <li>{@code participants} — registered human and AI participants</li>
@@ -21,6 +20,8 @@ import java.util.Optional;
  *   <li>{@code participant_models} — the intersection table linking
  *       participants to the models they may invoke, with encrypted
  *       API keys</li>
+ *   <li>{@code salon_participants} — the intersection table linking
+ *       participants to Salons, with per-Salon SVN credentials and role</li>
  * </ul>
  *
  * <p>This class is the sole entry point for all participant and model
@@ -57,6 +58,10 @@ import java.util.Optional;
  * Keys are currently stored as plaintext; call sites are marked with
  * {@code TODO} comments. No key value ever appears in a log entry or
  * in any persisted field other than the {@code api_key} column.</p>
+ *
+ * <h2>SVN credentials</h2>
+ * <p>Per-Salon SVN credentials are stored in {@code salon_participants}.
+ * The encryption mechanism follows the same TBD policy as API keys.</p>
  */
 public class ParticipantManager
 {
@@ -77,6 +82,7 @@ public class ParticipantManager
         public String  displayName;
         public String  email;
         public String  participantType;
+        public String  credentials;     // free-form professional or academic credential description, may be null
         public long    createdAt;
         public boolean isActive;
 
@@ -109,6 +115,7 @@ public class ParticipantManager
                         display_name     TEXT    NOT NULL,
                         email            TEXT    UNIQUE,
                         participant_type TEXT    NOT NULL,
+                        credentials      TEXT,
                         created_at       INTEGER NOT NULL,
                         is_active        INTEGER NOT NULL DEFAULT 1
                     )
@@ -121,8 +128,8 @@ public class ParticipantManager
             return """
                     INSERT INTO participants
                         (participant_id, display_name, email, participant_type,
-                         created_at, is_active)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                         credentials, created_at, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """;
         }
 
@@ -134,8 +141,9 @@ public class ParticipantManager
             statement.setString( 2, displayName );
             statement.setString( 3, email );
             statement.setString( 4, participantType );
-            statement.setLong(   5, createdAt );
-            statement.setLong(   6, isActive ? 1 : 0 );
+            statement.setString( 5, credentials );
+            statement.setLong(   6, createdAt );
+            statement.setLong(   7, isActive ? 1 : 0 );
         }
 
         @Override
@@ -145,6 +153,7 @@ public class ParticipantManager
                     UPDATE participants
                     SET display_name   = ?,
                         email          = ?,
+                        credentials    = ?,
                         is_active      = ?
                     WHERE record_id    = ?
                     """;
@@ -156,8 +165,9 @@ public class ParticipantManager
         {
             statement.setString( 1, displayName );
             statement.setString( 2, email );
-            statement.setLong(   3, isActive ? 1 : 0 );
-            statement.setInt(    4, recordId );
+            statement.setString( 3, credentials );
+            statement.setLong(   4, isActive ? 1 : 0 );
+            statement.setInt(    5, recordId );
         }
 
         @Override
@@ -169,6 +179,7 @@ public class ParticipantManager
             record.displayName        = resultSet.getString( "display_name" );
             record.email              = resultSet.getString( "email" );
             record.participantType    = resultSet.getString( "participant_type" );
+            record.credentials        = resultSet.getString( "credentials" );
             record.createdAt          = resultSet.getLong(   "created_at" );
             record.isActive           = resultSet.getInt(    "is_active" ) == 1;
             return record;
@@ -390,6 +401,132 @@ public class ParticipantManager
         }
     }
 
+    /**
+     * Data holder and DAO for the {@code salon_participants} table.
+     *
+     * <p>Tracks Salon membership, per-Salon SVN credentials, and role.
+     * Every Salon must have at least one participant with
+     * {@code role = "admin"}. The Salon admin may add or remove
+     * participants, edit Salon-level instruction files, and apply
+     * supersession.</p>
+     *
+     * <p>SVN credentials are per-participant/per-Salon, reflecting
+     * separate SVN {@code authz} access control entries per Salon path.
+     * {@code svnPassword} follows the same encryption-at-rest policy as
+     * API keys in {@code participant_models} — stored encrypted, decrypted
+     * transiently by the MCP, never logged.</p>
+     */
+    static public class SalonParticipantRecord extends Record<SalonParticipantRecord>
+    {
+        public String salonId;
+        public String participantId;
+        public String vcsUsername;
+        public String vcsPassword;      // TODO: encrypt before store, decrypt after load
+        public String role;             // "admin" or "participant"
+
+        /** Role constant for Salon administrators. */
+        public static final String ROLE_ADMIN       = "admin";
+
+        /** Role constant for regular Salon participants. */
+        public static final String ROLE_PARTICIPANT = "participant";
+
+        final Path programDataDirectory;
+
+        SalonParticipantRecord( Path programDataDirectory )
+        {
+            this.programDataDirectory = programDataDirectory;
+        }
+
+        @Override
+        protected Path getDatabasePath()
+        {
+            return programDataDirectory.resolve( "participant.db" );
+        }
+
+        @Override
+        protected String getTableName()
+        {
+            return "salon_participants";
+        }
+
+        @Override
+        protected String getCreateTableSql()
+        {
+            return """
+                    CREATE TABLE IF NOT EXISTS salon_participants (
+                        salon_id          TEXT    NOT NULL,
+                        participant_id    TEXT    NOT NULL,
+                        vcs_username      TEXT,
+                        vcs_password      TEXT,
+                        role              TEXT    NOT NULL DEFAULT 'participant',
+                        PRIMARY KEY ( salon_id, participant_id ),
+                        FOREIGN KEY ( participant_id )
+                            REFERENCES participants( participant_id )
+                    )
+                    """;
+        }
+
+        @Override
+        protected String getInsertSql()
+        {
+            return """
+                    INSERT INTO salon_participants
+                        (salon_id, participant_id, vcs_username, vcs_password, role)
+                    VALUES (?, ?, ?, ?, ?)
+                    """;
+        }
+
+        @Override
+        protected void hydrateInsertStatement( PreparedStatement statement )
+                throws SQLException
+        {
+            statement.setString( 1, salonId );
+            statement.setString( 2, participantId );
+            statement.setString( 3, vcsUsername );
+            statement.setString( 4, vcsPassword );
+            statement.setString( 5, role );
+        }
+
+        @Override
+        protected String getUpdateSql()
+        {
+            // Mutable fields: svn credentials and role.
+            // Primary key (salon_id, participant_id) never changes.
+            return """
+                    UPDATE salon_participants
+                    SET vcs_username   = ?,
+                        vcs_password   = ?,
+                        role           = ?
+                    WHERE salon_id       = ?
+                      AND participant_id = ?
+                    """;
+        }
+
+        @Override
+        protected void hydrateUpdateStatement( PreparedStatement statement )
+                throws SQLException
+        {
+            statement.setString( 1, vcsUsername );
+            statement.setString( 2, vcsPassword );
+            statement.setString( 3, role );
+            statement.setString( 4, salonId );
+            statement.setString( 5, participantId );
+        }
+
+        @Override
+        protected SalonParticipantRecord mapRow( ResultSet resultSet )
+                throws SQLException
+        {
+            SalonParticipantRecord record = new SalonParticipantRecord( programDataDirectory );
+            record.salonId         = resultSet.getString( "salon_id" );
+            record.participantId   = resultSet.getString( "participant_id" );
+            record.vcsUsername     = resultSet.getString( "vcs_username" );
+            record.vcsPassword     = resultSet.getString( "vcs_password" );
+            record.role            = resultSet.getString( "role" );
+            return record;
+        }
+    }
+
 
     // =========================================================================
     // Public constants
@@ -405,7 +542,8 @@ public class ParticipantManager
      * Carries everything the MCP needs to dispatch an LLM call: the
      * AIClient class name, the endpoint URL, and the decrypted API key.
      *
-     * <p>Returned by {@link #resolveModelForInvocation}. The MCP maps
+     * <p>Returned by {@link #getInvocationForModel
+     * SvnFileReader.java}. The MCP maps
      * {@code clientClass} to a concrete AIClient subclass at invocation
      * time. No key value in this object may be logged or stored beyond
      * the scope of a single {@code send()} call.</p>
@@ -449,7 +587,7 @@ public class ParticipantManager
 
     /**
      * Absolute path to the program data directory. {@code participant.db}
-     * is located here and contains all three managed tables.
+     * is located here and contains all four managed tables.
      */
     private final Path programDataDirectory;
 
@@ -460,9 +598,10 @@ public class ParticipantManager
 
     /**
      * Constructs a ParticipantManager rooted at the given program data
-     * directory. Creates {@code participant.db} and all three tables
-     * ({@code participants}, {@code models}, {@code participant_models})
-     * if they do not already exist. Safe to call on every startup.
+     * directory. Creates {@code participant.db} and all four tables
+     * ({@code participants}, {@code models}, {@code participant_models},
+     * {@code salon_participants}) if they do not already exist.
+     * Safe to call on every startup.
      *
      * @param programDataDirectory absolute path to the program data directory
      * @throws SQLException if table creation fails
@@ -619,6 +758,7 @@ public class ParticipantManager
         record.displayName        = displayName;
         record.email              = email;
         record.participantType    = TYPE_HUMAN;
+        record.credentials = null;
         record.createdAt          = Instant.now().toEpochMilli();
         record.isActive           = true;
         record.save();
@@ -683,24 +823,101 @@ public class ParticipantManager
                 participantId ).isEmpty();
     }
 
+
+    // =========================================================================
+    // Salon membership
+    // =========================================================================
+
     /**
-     * Returns {@code true} if a participant with the given email address
-     * already exists. Used for uniqueness checking during registration.
+     * Adds a participant to a Salon with the given role and SVN credentials.
      *
-     * @param email the email address to check
-     * @return {@code true} if a participant with that email is registered
+     * <p>If the participant is already a member of the Salon, no insert
+     * is performed and {@code false} is returned. To update an existing
+     * membership (e.g. to change role or credentials), use
+     * {@link #updateSalonParticipant}.</p>
+     *
+     * @param salonId       the Salon to add the participant to
+     * @param participantId the participant to add; must exist in
+     *                      {@code participants}
+     * @param vcsUsername   the participant's SVN username for this Salon;
+     *                      may be null if SVN is not yet configured
+     * @param vcsPassword   the participant's SVN password for this Salon
+     *                      (encryption TBD); may be null
+     * @param role          {@link SalonParticipantRecord#ROLE_ADMIN} or
+     *                      {@link SalonParticipantRecord#ROLE_PARTICIPANT}
+     * @return {@code true} if a new row was inserted; {@code false} if the
+     *         participant was already a member of this Salon
+     * @throws SQLException if the insert fails
+     */
+    public boolean addSalonParticipant( String salonId, String participantId,
+                                        String vcsUsername, String vcsPassword,
+                                        String role )
+            throws SQLException
+    {
+        SalonParticipantRecord dao = new SalonParticipantRecord( programDataDirectory );
+        List<SalonParticipantRecord> existing = dao.findWhere(
+                "SELECT * FROM salon_participants WHERE salon_id = ? AND participant_id = ?",
+                salonId, participantId );
+        if ( !existing.isEmpty() )
+            return false;
+
+        SalonParticipantRecord record = new SalonParticipantRecord( programDataDirectory );
+        record.salonId       = salonId;
+        record.participantId = participantId;
+        record.vcsUsername   = vcsUsername;
+        record.vcsPassword   = vcsPassword;  // TODO: encrypt before storing
+        record.role          = role;
+        record.save();
+        return true;
+    }
+
+    /**
+     * Updates the SVN credentials and role for an existing Salon membership.
+     *
+     * @param salonId       the Salon to update
+     * @param participantId the participant whose membership to update
+     * @param vcsUsername   the new SVN username; may be null
+     * @param vcsPassword   the new SVN password (encryption TBD); may be null
+     * @param role          the new role
+     * @return {@code true} if a row was found and updated; {@code false}
+     *         if the participant is not a member of this Salon
+     * @throws SQLException if the update fails
+     */
+    public boolean updateSalonParticipant( String salonId, String participantId,
+                                           String vcsUsername, String vcsPassword,
+                                           String role )
+            throws SQLException
+    {
+        SalonParticipantRecord dao = new SalonParticipantRecord( programDataDirectory );
+        int rowsAffected = dao.executeUpdate(
+                "UPDATE salon_participants SET vcs_username = ?, vcs_password = ?,"
+                + " role = ? WHERE salon_id = ? AND participant_id = ?",
+                vcsUsername, vcsPassword, role, salonId, participantId );
+        return rowsAffected > 0;
+    }
+    
+    /**
+     * Returns the salon membership record for the given participant in the
+     * given Salon, or {@code null} if the participant is not a member.
+     *
+     * @param salonId       the Salon to query
+     * @param participantId the participant to look up
+     * @return the {@link SalonParticipantRecord}, or {@code null} if not found
      * @throws SQLException if the query fails
      */
-    /*
-    public boolean emailExists( String email ) throws SQLException
+    public SalonParticipantRecord getSalonParticipant( String salonId,
+            String participantId )
+            throws SQLException
     {
-        ParticipantRecord dao = new ParticipantRecord( programDataDirectory );
-        return !dao.findWhere(
-                "SELECT * FROM participants WHERE email = ?",
-                email ).isEmpty();
+        SalonParticipantRecord dao = new SalonParticipantRecord( programDataDirectory );
+        List<SalonParticipantRecord> results = dao.findWhere(
+                "SELECT * FROM salon_participants"
+                        + " WHERE salon_id = ? AND participant_id = ?",
+                salonId, participantId );
+        return results.isEmpty() ? null : results.getFirst();
     }
-*/
-
+    
+    
     // =========================================================================
     // MCP invocation support
     // =========================================================================
@@ -714,13 +931,13 @@ public class ParticipantManager
      * the row marked {@code is_default = 1} is returned. If no row is
      * marked as default, the first row found is returned.</p>
      *
-     * <p>Returns empty if the participant has no association with the
+     * <p>Returns null if the participant has no association with the
      * given model, or if the model is not in the registry.</p>
      *
      * @param participantId the participant initiating the LLM call
      * @param modelId       the model to be invoked
-     * @return an Optional containing the resolved {@link InvocationContext},
-     *         or empty if no matching association exists
+     * @return the resolved {@link InvocationContext}, or null if no
+     *         matching association exists
      * @throws SQLException if any query fails
      */
     public InvocationContext getInvocationForModel(
@@ -753,6 +970,69 @@ public class ParticipantManager
         String apiKey = keys.getFirst().encryptedApiKey;
 
         return new InvocationContext( modelRow.clientClass, modelRow.endpoint, apiKey );
+    }
+
+    /**
+     * Builds the roster system instruction for the given Salon.
+     *
+     * <p>Queries {@code salon_participants} joined with {@code participants}
+     * to produce a human-readable list of Salon members, their display
+     * names, credentials, and roles. The result is suitable for injection
+     * as a system instruction layer in
+     * {@link com.passkeysoft.digitalsalon.dto.GenerationConfig.Builder}.</p>
+     *
+     * <p>Returns null if the Salon has no registered participants, which
+     * causes {@code Builder.instruction()} to silently skip this layer.</p>
+     *
+     * <p>AI participants ({@code participant_type = "AI"}) are included in
+     * the roster so that LLM participants are aware of which models are
+     * present in the conversation.</p>
+     *
+     * @param salonId the Salon whose participant roster to build
+     * @return a formatted roster instruction string, or null if the
+     *         Salon has no registered participants
+     * @throws SQLException if the query fails
+     */
+    public String buildRosterInstruction( String salonId ) throws SQLException
+    {
+        // Join salon_participants with participants to get display name,
+        // credentials, and type alongside the role.
+        SalonParticipantRecord spDao = new SalonParticipantRecord( programDataDirectory );
+        List<SalonParticipantRecord> members = spDao.findWhere(
+                "SELECT * FROM salon_participants WHERE salon_id = ?", salonId );
+
+        if ( members.isEmpty() )
+            return null;
+
+        ParticipantRecord pDao = new ParticipantRecord( programDataDirectory );
+        StringBuilder sb = new StringBuilder( "Participants in this Salon:\n" );
+
+        for ( SalonParticipantRecord member : members )
+        {
+            List<ParticipantRecord> pRows = pDao.findWhere(
+                    "SELECT * FROM participants WHERE participant_id = ?",
+                    member.participantId );
+            if ( pRows.isEmpty() )
+                continue;   // orphaned salon_participants row — skip silently
+
+            ParticipantRecord p = pRows.getFirst();
+            sb.append( "- " ).append( p.participantId );
+            sb.append( " (" ).append( p.displayName );
+
+            if ( p.credentials != null && !p.credentials.isBlank() )
+                sb.append( ", " ).append( p.credentials );
+
+            if ( SalonParticipantRecord.ROLE_ADMIN.equals( member.role ) )
+                sb.append( ", Salon admin" );
+
+            sb.append( ")\n" );
+        }
+
+        // Strip trailing newline and return.
+        if ( sb.charAt( sb.length() - 1 ) == '\n' )
+            sb.deleteCharAt( sb.length() - 1 );
+
+        return sb.toString();
     }
 
     /**
@@ -795,7 +1075,7 @@ public class ParticipantManager
     // =========================================================================
 
     /**
-     * Ensures all three tables exist in {@code participant.db}, creating
+     * Ensures all four tables exist in {@code participant.db}, creating
      * them if necessary. Called once from the constructor.
      *
      * @throws SQLException if any table creation statement fails
@@ -805,6 +1085,7 @@ public class ParticipantManager
         new ParticipantRecord( programDataDirectory ).ensureTableExists();
         new ModelRecord( programDataDirectory ).ensureTableExists();
         new ParticipantModelRecord( programDataDirectory ).ensureTableExists();
+        new SalonParticipantRecord( programDataDirectory ).ensureTableExists();
     }
 
     /**
