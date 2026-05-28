@@ -20,12 +20,10 @@ import java.util.List;
  *
  * <p>Structure:</p>
  * <ul>
- *   <li>{@code systemInstruction} — the provider-neutral system prompt
- *       describing the LLM's role and behavioral constraints</li>
+
  *   <li>{@code exchanges} — the ordered conversation history as a list of
  *       {@link Exchange} objects, each containing one or more {@link Part}s
  *       with full attribution and timestamps</li>
- *   <li>{@code tools} — tool definitions available to the LLM</li>
  *   <li>{@code safetySettings} — provider safety filter configuration</li>
  *   <li>{@code outputConstraint} — desired response format</li>
  * </ul>
@@ -46,14 +44,6 @@ public class AIRequest
     public final List<Exchange> exchanges;
 
     /**
-     * Tool definitions available to the LLM for this request. Empty
-     * list if no tools are available.
-     *
-     * <p>Unmodifiable after construction.</p>
-     */
-    public final List<ToolDefinition> tools;
-
-    /**
      * Provider safety filter settings. Empty list uses provider defaults.
      * AIClient subclasses approximate or degrade settings as appropriate
      * for their provider.
@@ -72,18 +62,14 @@ public class AIRequest
      * Constructs a complete AIRequest.
      *
      * @param exchanges         the ordered conversation history
-     * @param tools             available tool definitions
      * @param safetySettings    provider safety settings
      * @param outputConstraint  desired output format, or null for default
      */
-    public AIRequest(
-                      List<Exchange> exchanges,
-                      List<ToolDefinition> tools,
+    public AIRequest( List<Exchange> exchanges,
                       List<SafetySetting> safetySettings,
                       OutputConstraint outputConstraint )
     {
         this.exchanges         = Collections.unmodifiableList( exchanges );
-        this.tools             = Collections.unmodifiableList( tools );
         this.safetySettings    = Collections.unmodifiableList( safetySettings );
         this.outputConstraint  = outputConstraint;
     }
