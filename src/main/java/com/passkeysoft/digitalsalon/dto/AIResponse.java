@@ -47,11 +47,19 @@ public class AIResponse
      */
     public final String responseText;
 
-    /**
-     * Tool calls requested by the model. Empty for text responses.
-     * Each entry is a provider-neutral tool call descriptor.
+    /*
+     * A provider-neutral tool call requested by the model.
+     * MasterControlProgram persists this as a ContributionRecord via
+     * {@link com.passkeysoft.digitalsalon.persistence.ContributionManager#forToolCall}.
      */
-    public final List<ToolCallResult> toolCalls;
+    /** Provider-assigned unique ID for this tool call. */
+    public final String toolCallId;
+
+    /** The tool name the model wants to invoke. */
+    public final String toolName;
+
+    /** The invocation arguments as a JSON string. */
+    public final String argumentsJson;
 
     // -------------------------------------------------------------------------
     // Provider reasoning state — round-tripped on next request
@@ -116,7 +124,7 @@ public class AIResponse
      * Always non-null.
      */
     public final String modelId;
-    
+
     /**
      * Raw grounding metadata JSON string returned by the provider when
      * search grounding was active. Null when no grounding was performed.
@@ -129,21 +137,24 @@ public class AIResponse
     // -------------------------------------------------------------------------
 
     private AIResponse( String           modelId,
-                        String           responseText,
-                        List<ToolCallResult> toolCalls,
-                        String           thoughtSignature,
-                        String           responseId,
-                        int              inputTokens,
-                        int              outputTokens,
-                        int              cachedTokens,
-                        String           failureReason,
-                        String           failureExplanation )
+            String           responseText,
+            String           thoughtSignature,
+            String           responseId,
+            int              inputTokens,
+            int              outputTokens,
+            int              cachedTokens,
+            String           failureReason,
+            String           failureExplanation,
+            String toolCallId,
+            String toolName,
+            String argumentsJson
+)
     {
         this.modelId            = modelId;
         this.responseText       = responseText;
-        this.toolCalls          = (toolCalls != null)
-                                  ? List.copyOf( toolCalls )
-                                  : List.of();
+        this.toolCallId         = toolCallId;
+        this.toolName           = toolName;
+        this.argumentsJson      = argumentsJson;
         this.thoughtSignature   = thoughtSignature;
         this.responseId         = responseId;
         this.inputTokens        = inputTokens;
@@ -178,17 +189,16 @@ public class AIResponse
                                       int    outputTokens,
                                       int    cachedTokens )
     {
-        return new AIResponse( modelId, responseText, null,
+        return new AIResponse( modelId, responseText,
                 thoughtSignature, responseId,
                 inputTokens, outputTokens, cachedTokens,
-                null, null );
+                null, null, null, null, null );
     }
 
     /**
      * Creates a tool call response.
      *
      * @param modelId           the model that produced this response
-     * @param toolCalls         the tool calls requested by the model
      * @param responseText      optional preamble text, or null
      * @param thoughtSignature  Gemini reasoning state, or null
      * @param responseId OpenAI chain pointer, or null
@@ -197,19 +207,21 @@ public class AIResponse
      * @param cachedTokens      tokens served from cache
      * @return a tool call AIResponse
      */
-    public static AIResponse forToolCalls( String           modelId,
-                                           List<ToolCallResult> toolCalls,
-                                           String           responseText,
-                                           String           thoughtSignature,
-                                           String           responseId,
-                                           int              inputTokens,
-                                           int              outputTokens,
-                                           int              cachedTokens )
+    public static AIResponse forToolCalls( String modelId,
+            String      toolCallId,
+            String      toolName,
+            String      argumentsJson,
+           String       responseText,
+           String       thoughtSignature,
+           String       responseId,
+           int          inputTokens,
+           int          outputTokens,
+           int          cachedTokens )
     {
-        return new AIResponse( modelId, responseText, toolCalls,
+        return new AIResponse( modelId, responseText,
                 thoughtSignature, responseId,
                 inputTokens, outputTokens, cachedTokens,
-                null, null );
+                null, null, toolCallId, toolName, argumentsJson );
     }
 
     /**
@@ -228,9 +240,9 @@ public class AIResponse
     )
     {
         return new AIResponse( modelId, null, null,
-                null, responseId,
+                responseId,
                 0, 0, 0,
-                failureReason, failureExplanation );
+                failureReason, failureExplanation, null, null, null );
     }
 
 
@@ -256,37 +268,6 @@ public class AIResponse
      */
     public boolean isToolCall()
     {
-        return !toolCalls.isEmpty();
+        return toolName != null && !toolName.isEmpty();
     }
-
-
-    // -------------------------------------------------------------------------
-    // Nested type — provider-neutral tool call descriptor
-    // -------------------------------------------------------------------------
-
-    /**
-     * A provider-neutral tool call requested by the model.
-     * MasterControlProgram persists this as a ContributionRecord via
-     * {@link com.passkeysoft.digitalsalon.persistence.ContributionManager#forToolCall}.
-     */
-    public static class ToolCallResult
-    {
-        /** Provider-assigned unique ID for this tool call. */
-        public final String toolCallId;
-
-        /** The tool name the model wants to invoke. */
-        public final String toolName;
-
-        /** The invocation arguments as a JSON string. */
-        public final String argumentsJson;
-
-        public ToolCallResult( String toolCallId,
-                               String toolName,
-                               String argumentsJson )
-        {
-            this.toolCallId    = toolCallId;
-            this.toolName      = toolName;
-            this.argumentsJson = argumentsJson;
-        }
-    }
-}
+ }
