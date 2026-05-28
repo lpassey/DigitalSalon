@@ -76,9 +76,11 @@ public class ParticipantManager
     /**
      * Data holder and DAO for the {@code participants} table.
      */
-    static class ParticipantRecord extends Record<ParticipantRecord>
+    public static class ParticipantRecord extends Record<ParticipantRecord>
     {
-        public String  participantId;
+        public int     participantId;   // holds the recordId for this record
+        public String  participantName;
+        public String  password;
         public String  displayName;
         public String  email;
         public String  participantType;
@@ -112,6 +114,7 @@ public class ParticipantManager
                     CREATE TABLE IF NOT EXISTS participants (
                         record_id        INTEGER PRIMARY KEY AUTOINCREMENT,
                         participant_id   TEXT    NOT NULL UNIQUE,
+                        password         TEXT    NOT NULL,
                         display_name     TEXT    NOT NULL,
                         email            TEXT    UNIQUE,
                         participant_type TEXT    NOT NULL,
@@ -127,9 +130,9 @@ public class ParticipantManager
         {
             return """
                     INSERT INTO participants
-                        (participant_id, display_name, email, participant_type,
+                        (participant_id, password, display_name, email, participant_type,
                          credentials, created_at, is_active)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """;
         }
 
@@ -137,13 +140,14 @@ public class ParticipantManager
         protected void hydrateInsertStatement( PreparedStatement statement )
                 throws SQLException
         {
-            statement.setString( 1, participantId );
-            statement.setString( 2, displayName );
-            statement.setString( 3, email );
-            statement.setString( 4, participantType );
-            statement.setString( 5, credentials );
-            statement.setLong(   6, createdAt );
-            statement.setLong(   7, isActive ? 1 : 0 );
+            statement.setString( 1, participantName );
+            statement.setString( 2, password );
+            statement.setString( 3, displayName );
+            statement.setString( 4, email );
+            statement.setString( 5, participantType );
+            statement.setString( 6, credentials );
+            statement.setLong(   7, createdAt );
+            statement.setLong(   8, isActive ? 1 : 0 );
         }
 
         @Override
@@ -174,8 +178,10 @@ public class ParticipantManager
         protected ParticipantRecord mapRow( ResultSet resultSet ) throws SQLException
         {
             ParticipantRecord record  = new ParticipantRecord( programDataDirectory );
-            record.recordId           = resultSet.getInt(    "record_id" );
-            record.participantId      = resultSet.getString( "participant_id" );
+            record.recordId           = resultSet.getInt( "record_id" );
+            record.participantId      = resultSet.getInt(    "record_id" );
+            record.password           = resultSet.getString( "password" );
+            record.participantName    = resultSet.getString( "participant_id" );
             record.displayName        = resultSet.getString( "display_name" );
             record.email              = resultSet.getString( "email" );
             record.participantType    = resultSet.getString( "participant_type" );
@@ -185,7 +191,15 @@ public class ParticipantManager
             return record;
         }
     }
-
+    
+    public ParticipantRecord findParticipant( int participantId ) throws SQLException
+    {
+        ParticipantRecord dao = new ParticipantRecord( programDataDirectory );
+        return dao.findById( participantId ).orElse( null );
+    }
+    
+    //+++++++++++++++++++++++
+    
     /**
      * Data holder and DAO for the {@code models} table.
      * Stores the registry of known LLM providers and the AIClient
@@ -306,7 +320,7 @@ public class ParticipantManager
      */
     static class ParticipantModelRecord extends Record<ParticipantModelRecord>
     {
-        public String  participantId;
+        public int  participantId;
         public String  modelId;
         public String  encryptedApiKey;   // TODO: encrypt before store, decrypt after load
         public boolean isDefault;
@@ -335,7 +349,7 @@ public class ParticipantManager
         {
             return """
                     CREATE TABLE IF NOT EXISTS participant_models (
-                        participant_id TEXT    NOT NULL,
+                        participant_id INTEGER NOT NULL,
                         model_id       TEXT    NOT NULL,
                         api_key        TEXT    NOT NULL,
                         is_default     INTEGER NOT NULL DEFAULT 0,
@@ -358,7 +372,7 @@ public class ParticipantManager
         protected void hydrateInsertStatement( PreparedStatement statement )
                 throws SQLException
         {
-            statement.setString( 1, participantId );
+            statement.setInt(    1, participantId );
             statement.setString( 2, modelId );
             statement.setString( 3, encryptedApiKey );
             statement.setInt(    4, isDefault ? 1 : 0 );
@@ -383,7 +397,7 @@ public class ParticipantManager
                 throws SQLException
         {
             statement.setInt(    1, isDefault ? 1 : 0 );
-            statement.setString( 2, participantId );
+            statement.setInt(    2, participantId );
             statement.setString( 3, modelId );
             statement.setString( 4, encryptedApiKey );
         }
@@ -393,7 +407,7 @@ public class ParticipantManager
                 throws SQLException
         {
             ParticipantModelRecord record = new ParticipantModelRecord( programDataDirectory );
-            record.participantId   = resultSet.getString( "participant_id" );
+            record.participantId   = resultSet.getInt(    "participant_id" );
             record.modelId         = resultSet.getString( "model_id" );
             record.encryptedApiKey = resultSet.getString( "api_key" );
             record.isDefault       = resultSet.getInt(    "is_default" ) == 1;
@@ -419,7 +433,7 @@ public class ParticipantManager
     static public class SalonParticipantRecord extends Record<SalonParticipantRecord>
     {
         public String salonId;
-        public String participantId;
+        public int    participantId;
         public String vcsUsername;
         public String vcsPassword;      // TODO: encrypt before store, decrypt after load
         public String role;             // "admin" or "participant"
@@ -455,7 +469,7 @@ public class ParticipantManager
             return """
                     CREATE TABLE IF NOT EXISTS salon_participants (
                         salon_id          TEXT    NOT NULL,
-                        participant_id    TEXT    NOT NULL,
+                        participant_id    INTEGER NOT NULL,
                         vcs_username      TEXT,
                         vcs_password      TEXT,
                         role              TEXT    NOT NULL DEFAULT 'participant',
@@ -481,7 +495,7 @@ public class ParticipantManager
                 throws SQLException
         {
             statement.setString( 1, salonId );
-            statement.setString( 2, participantId );
+            statement.setInt(    2, participantId );
             statement.setString( 3, vcsUsername );
             statement.setString( 4, vcsPassword );
             statement.setString( 5, role );
@@ -510,7 +524,7 @@ public class ParticipantManager
             statement.setString( 2, vcsPassword );
             statement.setString( 3, role );
             statement.setString( 4, salonId );
-            statement.setString( 5, participantId );
+            statement.setInt(    5, participantId );
         }
 
         @Override
@@ -519,7 +533,7 @@ public class ParticipantManager
         {
             SalonParticipantRecord record = new SalonParticipantRecord( programDataDirectory );
             record.salonId         = resultSet.getString( "salon_id" );
-            record.participantId   = resultSet.getString( "participant_id" );
+            record.participantId   = resultSet.getInt(    "participant_id" );
             record.vcsUsername     = resultSet.getString( "vcs_username" );
             record.vcsPassword     = resultSet.getString( "vcs_password" );
             record.role            = resultSet.getString( "role" );
@@ -710,10 +724,25 @@ public class ParticipantManager
     // =========================================================================
     // Participant registration and management
     // =========================================================================
-
+    
+    public ParticipantRecord findByLoginId( String loginInput ) throws SQLException
+    {
+        ParticipantRecord dao = new ParticipantRecord( programDataDirectory );
+        String orderBy = loginInput.contains( "@" )
+                         ? "CASE WHEN email = ? THEN 0 ELSE 1 END"
+                         : "CASE WHEN participant_id = ? THEN 0 ELSE 1 END";
+        
+        List<ParticipantRecord> results = dao.findWhere(
+                "SELECT * FROM participants"
+                        + " WHERE email = ? OR participant_id = ?"
+                        + " ORDER BY " + orderBy,
+                loginInput, loginInput, loginInput );
+        
+        return results.isEmpty() ? null : results.getFirst();
+    }
+    
     /**
-     * Registers a new human participant and associates them with an initial
-     * model and API key.
+     * Registers a new human participant
      *
      * <p>Steps performed:</p>
      * <ol>
@@ -727,45 +756,41 @@ public class ParticipantManager
      *       participant to their initial model, marked as the default.</li>
      * </ol>
      *
+     * @param participantName The unique user name for this participant
+     * @param password      The login password for this user, stored unencrypted
      * @param displayName    the human-readable display name
      * @param email          the email address used for authentication
-     * @param initialModelId the model_id of the participant's initial model
-     *                       preference; must exist in the models registry
-     * @param apiKey         the API key for the initial model
-     *                       (encryption TBD)
-     * @return the newly assigned {@code participantId}
+     * @param background    why we should listen to this person
+     * @param type          the type of this participant. If not TYPE_HUMAN or TYPE_AI. this
+     *                      participant is unvalidated.
+     * @return the newly assigned {@code recordId}
      * @throws SQLException             if any database operation fails
      * @throws IllegalArgumentException if {@code initialModelId} is not
      *                                  found in the models registry
      */
-    public String registerParticipant( String displayName, String email,
-                                       String initialModelId, String apiKey )
+    public int registerParticipant( String participantName, String password,
+            String displayName, String email, String background, String type )
             throws SQLException
     {
-        // Verify the model exists before writing any participant row.
-        // This is the application-layer enforcement of the cross-table FK.
-        if ( !modelExists( initialModelId ) )
-        {
-            throw new IllegalArgumentException(
-                    "registerParticipant: model_id '"
-                    + initialModelId + "' is not registered in the models table" );
-        }
-
-        String participantId = resolveUniqueParticipantId( sanitize( displayName ) );
-
-        ParticipantRecord record  = new ParticipantRecord( programDataDirectory );
-        record.participantId      = participantId;
-        record.displayName        = displayName;
-        record.email              = email;
-        record.participantType    = TYPE_HUMAN;
-        record.credentials = null;
-        record.createdAt          = Instant.now().toEpochMilli();
-        record.isActive           = true;
+        String participantId;
+        if (null == participantName || participantName.isBlank())
+            participantId = resolveUniqueParticipantId( sanitize( displayName ) );
+        else
+            participantId = resolveUniqueParticipantId( participantName );
+        ParticipantRecord record = new ParticipantRecord( programDataDirectory );
+        record.participantName  = participantId;
+        record.displayName      = displayName;
+        record.password         = password;
+        record.email            = email;
+        record.participantType  = type;
+        record.credentials      = background;
+        record.createdAt        = Instant.now().toEpochMilli();
+        record.isActive         = true;
         record.save();
 
-        insertParticipantModel( participantId, initialModelId, apiKey, true );
+//        insertParticipantModel( participantId, initialModelId, apiKey, true );
 
-        return participantId;
+        return record.recordId;
     }
 
     /**
@@ -790,7 +815,7 @@ public class ParticipantManager
      * @throws IllegalArgumentException if {@code modelId} is not found in
      *                                  the models registry
      */
-    public void addParticipantModel( String participantId, String modelId,
+    public void addParticipantModel( int participantId, String modelId,
                                      String apiKey, boolean setAsDefault )
             throws SQLException
     {
@@ -815,11 +840,11 @@ public class ParticipantManager
      * @return {@code true} if the participant exists
      * @throws SQLException if the query fails
      */
-    public boolean participantExists( String participantId ) throws SQLException
+    public boolean participantExists( int participantId ) throws SQLException
     {
         ParticipantRecord dao = new ParticipantRecord( programDataDirectory );
         return !dao.findWhere(
-                "SELECT * FROM participants WHERE participant_id = ?",
+                "SELECT * FROM participants WHERE record_id = ?",
                 participantId ).isEmpty();
     }
 
@@ -849,7 +874,7 @@ public class ParticipantManager
      *         participant was already a member of this Salon
      * @throws SQLException if the insert fails
      */
-    public boolean addSalonParticipant( String salonId, String participantId,
+    public boolean addSalonParticipant( String salonId, int participantId,
                                         String vcsUsername, String vcsPassword,
                                         String role )
             throws SQLException
@@ -865,7 +890,7 @@ public class ParticipantManager
         record.salonId       = salonId;
         record.participantId = participantId;
         record.vcsUsername   = vcsUsername;
-        record.vcsPassword   = vcsPassword;  // TODO: encrypt before storing
+        record.vcsPassword   = vcsPassword;
         record.role          = role;
         record.save();
         return true;
@@ -883,7 +908,7 @@ public class ParticipantManager
      *         if the participant is not a member of this Salon
      * @throws SQLException if the update fails
      */
-    public boolean updateSalonParticipant( String salonId, String participantId,
+    public boolean updateSalonParticipant( String salonId, int participantId,
                                            String vcsUsername, String vcsPassword,
                                            String role )
             throws SQLException
@@ -941,7 +966,7 @@ public class ParticipantManager
      * @throws SQLException if any query fails
      */
     public InvocationContext getInvocationForModel(
-            String participantId, String modelId ) throws SQLException
+            int participantId, String modelId ) throws SQLException
     {
         // Look up the model registry entry.
         ModelRecord modelDao = new ModelRecord( programDataDirectory );
@@ -1010,13 +1035,13 @@ public class ParticipantManager
         for ( SalonParticipantRecord member : members )
         {
             List<ParticipantRecord> pRows = pDao.findWhere(
-                    "SELECT * FROM participants WHERE participant_id = ?",
+                    "SELECT * FROM participants WHERE record_id = ?",
                     member.participantId );
             if ( pRows.isEmpty() )
                 continue;   // orphaned salon_participants row — skip silently
 
             ParticipantRecord p = pRows.getFirst();
-            sb.append( "- " ).append( p.participantId );
+            sb.append( "- " ).append( p.participantName);
             sb.append( " (" ).append( p.displayName );
 
             if ( p.credentials != null && !p.credentials.isBlank() )
@@ -1117,8 +1142,7 @@ public class ParticipantManager
 
     /**
      * Inserts a row into {@code participant_models}.
-     * Called by both {@link #registerParticipant} and
-     * {@link #addParticipantModel}.
+     * Called by {@link #addParticipantModel}.
      *
      * @param participantId the participant identifier
      * @param modelId       the model identifier
@@ -1127,7 +1151,7 @@ public class ParticipantManager
      *                      participant/model combination
      * @throws SQLException if the insert fails
      */
-    private void insertParticipantModel( String participantId, String modelId,
+    private void insertParticipantModel( int participantId, String modelId,
                                          String apiKey, boolean isDefault )
             throws SQLException
     {
@@ -1148,8 +1172,8 @@ public class ParticipantManager
      * @param modelId       the model identifier
      * @throws SQLException if the update fails
      */
-    private void clearDefaultForParticipantModel( String participantId,
-                                                   String modelId )
+    private void clearDefaultForParticipantModel( int participantId,
+                                                  String modelId )
             throws SQLException
     {
         ParticipantModelRecord dao =
