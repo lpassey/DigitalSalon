@@ -404,7 +404,7 @@ public class ContributionManager
 
 
     // -------------------------------------------------------------------------
-    // add() — persist a contribution and return an Acknowledgement
+    // add() — persist a contribution
     // -------------------------------------------------------------------------
 
     /**
@@ -616,8 +616,7 @@ public class ContributionManager
 
         return new AIRequest(
                 exchanges,
-                Collections.emptyList(),
-                Collections.emptyList(),
+                Collections.emptyList(),    // safetySettings
                 null );
     }
 
