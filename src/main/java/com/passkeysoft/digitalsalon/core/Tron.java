@@ -152,8 +152,10 @@ public class Tron implements Broadcaster
         app.post( "/login", this::handlePostLogin );
         app.post( "/register", this::handlePostRegister );
         app.post( "/confirm", this::handlePostConfirm );
-        app.get(  "/salons",  this::handleGetSalons );    }
-
+        app.get( "/salons", this::handleGetSalons );
+        app.post( "/salon/new", this::handlePostNewSalon );
+    }
+    
     // -------------------------------------------------------------------------
     // Presentation helpers
     // -------------------------------------------------------------------------
@@ -409,6 +411,55 @@ public class Tron implements Broadcaster
                 .append( "<meta charset='UTF-8'>" )
                 .append( "<meta name='viewport' content='width=device-width, initial-scale=1.0'>" )
                 .append( "<title>Digital Salon &mdash; Salons</title>" )
+                .append( """
+                        <style>
+                          dialog div {
+                            margin-bottom: 0.75rem;
+                          }
+                          
+                          dialog input, dialog textarea {
+                            width: 100%;
+                            box-sizing: border-box;
+                            margin-top: 0.25rem;
+                          }
+                          
+                          dialog label {
+                            font-weight: bold;
+                          }
+                          
+                          dialog {
+                            width: min(90vw, 480px);
+                            padding: 1.5rem;
+                          }
+                        </style>
+ 
+                        <script type="text/javascript">
+                            function submitForm( formId, url )
+                            {
+                              const form = document.getElementById( formId );
+                              const data = new FormData( form );
+                              fetch( url, { method: 'POST', body: new URLSearchParams( data ) } )
+                                  .then( r => r.text() )
+                                  .then( html => {
+                                      console.log( "submitForm response: " + html );
+                                      try {
+                                          const json = JSON.parse( html );
+                                          if (json.redirect) {
+                                              document.querySelectorAll( 'dialog[open]' ).forEach( d => d.close() );
+                                              window.location.href = json.redirect;
+                                              return;
+                                          }
+                                      }
+                                      catch (e) { /* not JSON, handle as HTML */ }
+                                      const temp = document.createElement( 'div' );
+                                      temp.innerHTML = html;
+                                      const scripts = temp.querySelectorAll( 'script' );
+                                      scripts.forEach( s => eval( s.textContent ) );
+                                  } );
+                              return false;
+                            }
+                          </script>
+                        """ )
                 .append( "</head><body>" )
                 .append( "<h1>Digital Salon</h1>" )
                 .append( "<h3>Welcome, " ).append( displayName ).append( "</h3>" );
@@ -438,9 +489,114 @@ public class Tron implements Broadcaster
             }
         }
         
-        html.append( "<p><a href='/salon/new'>Create a new Salon</a></p>" )
+        html.append( "<p><button onclick=\"document.getElementById('new-salon-dialog').showModal()\">"
+                + "Create a new Salon</button></p>" )
+        .append( """
+        <dialog id="new-salon-dialog">
+          <h2>Create a New Salon</h2>
+          <form id="new-salon-form" onsubmit="return submitForm('new-salon-form', '/salon/new')">
+            <div>
+              <label for="salon-name">Salon name</label>
+              <input id="salon-name" name="salon_name" type="text">
+            </div>
+            <div>
+              <label for="salon-short-desc">Short description</label><br />
+              <textarea id="salon-short-desc" name="short_description" rows="3"
+              style="width: 100%; box-sizing: border-box"></textarea>
+            </div>
+            <div>
+              <label for="salon-vcs-uri">VCS URI <span>(optional)</span></label>
+              <input id="salon-vcs-uri" name="vcs_uri" type="text"
+                     placeholder="svn://localhost/repo/salon-name or file:///path/to/repo">
+            </div>
+            <div>
+              <label for="salon-vcs-username">SVN username <span>(optional)</span></label>
+              <input id="salon-vcs-username" name="vcs_username" type="text">
+            </div>
+            <div>
+              <label for="salon-vcs-password">SVN password <span>(optional)</span></label>
+              <input id="salon-vcs-password" name="vcs_password" type="password">
+            </div>
+            <div>
+              <button type="submit">Create</button>
+              <button type="button"
+                      onclick="document.getElementById('new-salon-dialog').close()">Cancel</button>
+            </div>
+          </form>
+        </dialog>
+        """ )
                 .append( "</body></html>" );
         
         ctx.html( html.toString() );
+    }
+    
+    /**
+     * Handles POST /salon/new.
+     *
+     * <p>Creates a new Salon directory structure under the salons root,
+     * writes the short description and optional storageUri files, and
+     * inserts a {@code salon_participants} record for the creator as admin.
+     * On success, redirects the client to the new Salon page.</p>
+     *
+     * <p>The {@code salonId} is derived from the display name by stripping
+     * characters that are invalid in filesystem paths. Spaces and mixed
+     * case are preserved. If the derived directory already exists, an
+     * inline error is returned.</p>
+     *
+     * @param ctx  the Javalin request/response context
+     */
+    private void handlePostNewSalon( Context ctx ) throws IOException, SQLException
+    {
+        Integer participantId = ctx.sessionAttribute( "participantId" );
+        
+        String salonName      = ctx.formParam( "salon_name" );
+        String shortDesc      = ctx.formParam( "short_description" );
+        String vcsUri         = ctx.formParam( "vcs_uri" );
+        String vcsUsername    = ctx.formParam( "vcs_username" );
+        String vcsPassword    = ctx.formParam( "vcs_password" );
+        
+        if (null == salonName || salonName.isBlank())
+        {
+            ctx.html( "<script>alert('Salon name is required.');</script>" );
+            return;
+        }
+        
+        // Derive salonId: strip filesystem-unsafe characters only.
+        String salonId = salonName.replaceAll( "[/\\\\:*?\"<>|\\x00]", "" ).strip();
+        
+        Path salonDir  = programDataDirectory.resolve( "salons" ).resolve( salonId );
+        Path dotSalon  = salonDir.resolve( ".salon" );
+        
+        if (Files.exists( salonDir ))
+        {
+            ctx.html( "<script>alert('A Salon with that name already exists.');</script>" );
+            return;
+        }
+        
+        // Create directory structure.
+        Files.createDirectories( dotSalon );
+        
+        // Write short description file.
+        if (null != shortDesc && !shortDesc.isBlank())
+        {
+            Files.writeString( dotSalon.resolve( "short-description.html" ),
+                    "<p>" + shortDesc + "</p>" );
+        }
+        
+        // Write storageUri file if a VCS URI was supplied.
+        if (null != vcsUri && !vcsUri.isBlank())
+        {
+            Files.writeString( salonDir.resolve( "storageUri" ), vcsUri.strip() );
+        }
+        
+        // Insert salon_participants record for the creator as admin.
+        participantManager.addSalonParticipant(
+                salonId,
+                participantId,
+                (null == vcsUsername || vcsUsername.isBlank()) ? null : vcsUsername,
+                (null == vcsPassword || vcsPassword.isBlank()) ? null : vcsPassword,
+                ParticipantManager.SalonParticipantRecord.ROLE_ADMIN );
+        
+        ctx.json( "{\"redirect\": \"/salon/" + salonId + "\"}" );
     }
 }
