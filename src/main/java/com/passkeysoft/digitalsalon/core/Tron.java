@@ -3,13 +3,17 @@ package com.passkeysoft.digitalsalon.core;
 import com.passkeysoft.digitalsalon.dto.Acknowledgement;
 import com.passkeysoft.digitalsalon.persistence.ContributionManager;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
+import com.passkeysoft.digitalsalon.svn.FileReader;
 import io.javalin.Javalin;
 import io.javalin.http.Context;
 import io.javalin.http.HttpStatus;
 import io.javalin.http.staticfiles.Location;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.logging.Logger;
@@ -49,6 +53,7 @@ public class Tron implements Broadcaster
      * all Salons. Owns {@code participant.db} in the program data directory.
      */
     private final ParticipantManager participantManager;
+    private final Path programDataDirectory;
     
     /**
      * Manages contribution persistence and AIRequest compilation for all
@@ -96,7 +101,7 @@ public class Tron implements Broadcaster
             );
         } );
         this.participantManager  = new ParticipantManager( programDataDirectory );
-
+        this.programDataDirectory = programDataDirectory;
         registerRoutes();
     }
 
@@ -209,9 +214,13 @@ public class Tron implements Broadcaster
             
             if (null == participant || !password.equals( participant.password ))
             {
-                ctx.html( "<p class='error'>Invalid username or password.</p>" );
+                ctx.html( "<script>"
+                        + "document.getElementById('login-error').textContent='Invalid username or password.';"
+                        + "document.getElementById('login-error').style.display='block';"
+                        + "</script>" );
                 return;
             }
+            ctx.sessionAttribute( "participantId", participant.participantId );
             
             if ( !participant.participantType.equals( ParticipantManager.TYPE_HUMAN ))
             {
@@ -227,7 +236,7 @@ public class Tron implements Broadcaster
             // Establish session and redirect to salon list.
             ctx.sessionAttribute( "participantId", participant.participantId );
             ctx.sessionAttribute( "displayName",   participant.displayName );
-            ctx.redirect( "/salons", HttpStatus.SEE_OTHER );
+            ctx.json( "{\"redirect\": \"/salons\"}" );
         }
         catch (SQLException e)
         {
@@ -330,19 +339,18 @@ public class Tron implements Broadcaster
             
             if (null == participant
                     || null == participant.participantType
-                    || !participant.participantType.equalsIgnoreCase( submittedCode ))
+                    || !participant.participantType.equals( submittedCode ))
             {
                 ctx.html( "<p class='error'>Invalid confirmation code. Please try again.</p>" );
                 return;
             }
-            participant.participantType = ParticipantManager.TYPE_HUMAN;
             participant.executeUpdate(
-                    "UPDATE participants SET participant_type = ? WHERE participant_id = ?",
+                    "UPDATE participants SET participant_type = ? WHERE record_id = ?",
                     ParticipantManager.TYPE_HUMAN, participant.participantId );
 
             ctx.sessionAttribute( "participantId", participant.participantId );
             ctx.sessionAttribute( "displayName",   participant.displayName );
-            ctx.redirect( "/salons", HttpStatus.SEE_OTHER );
+            ctx.json( "{\"redirect\": \"/salons\"}" );
         }
         catch (SQLException e)
         {
@@ -352,10 +360,87 @@ public class Tron implements Broadcaster
         }
     }
     
-    private void handleGetSalons( Context ctx )
+    /**
+     * Handles GET /salons.
+     *
+     * <p>Builds the Salon list page dynamically by enumerating subdirectories
+     * of the salons root directory. For each Salon, reads
+     * {@code .salon/short-description.html} and
+     * {@code .salon/description.html} via {@link FileReader}. Salons in
+     * which the authenticated participant is a member are listed first.</p>
+     *
+     * @param ctx  the Javalin request/response context
+     */
+    private void handleGetSalons( Context ctx ) throws IOException, SQLException
     {
-        // TODO: render Salon list dynamically.
-        // For now, serve the prototype HTML directly.
-        ctx.redirect( "/salons.html", HttpStatus.SEE_OTHER );
+        Integer participantId = ctx.sessionAttribute( "participantId" );
+        String displayName    = ctx.sessionAttribute( "displayName" );
+        
+        Path salonsRoot = programDataDirectory.resolve( "salons" );
+        
+        // Enumerate Salon subdirectories.
+        List<Path> salonDirs;
+        try ( var stream = Files.list( salonsRoot ) )
+        {
+            salonDirs = stream
+                    .filter( Files::isDirectory )
+                    .toList();
+        }
+        
+        // Partition into member Salons and non-member Salons.
+        List<Path> memberSalons    = new ArrayList<>();
+        List<Path> nonMemberSalons = new ArrayList<>();
+        
+        for ( Path salonDir : salonDirs )
+        {
+            String salonId = salonDir.getFileName().toString();
+            boolean isMember = participantId != null
+                    && participantManager.getSalonParticipant( salonId,
+                    String.valueOf( participantId ) ) != null;
+            if ( isMember )
+                memberSalons.add( salonDir );
+            else
+                nonMemberSalons.add( salonDir );
+        }
+        
+        // Build HTML.
+        StringBuilder html = new StringBuilder();
+        html.append( "<!DOCTYPE html><html lang='en'><head>" )
+                .append( "<meta charset='UTF-8'>" )
+                .append( "<meta name='viewport' content='width=device-width, initial-scale=1.0'>" )
+                .append( "<title>Digital Salon &mdash; Salons</title>" )
+                .append( "</head><body>" )
+                .append( "<h1>Digital Salon</h1>" )
+                .append( "<h3>Welcome, " ).append( displayName ).append( "</h3>" );
+        
+        List<Path> ordered = new ArrayList<>( memberSalons );
+        ordered.addAll( nonMemberSalons );
+        
+        for ( Path salonDir : ordered )
+        {
+            String salonId = salonDir.getFileName().toString();
+            Path dotSalon  = salonDir.resolve( ".salon" );
+            
+            try ( FileReader reader = FileReader.build( dotSalon, null, null ) )
+            {
+                String shortDesc = reader.read( "short-description.html" );
+                String longDesc  = reader.read( "description.html" );
+                
+                if ( null == shortDesc ) shortDesc = "<span>" + salonId + "</span>";
+                if ( null == longDesc  ) longDesc  = "";
+                
+                html.append( "<details>" )
+                        .append( "<summary><a href='/salon/" ).append( salonId ).append( "'>" )
+                        .append( shortDesc )
+                        .append( "</a></summary>" )
+                        .append( "<div>" ).append( longDesc ).append( "</div>" )
+                        .append( "</details><br /><br />" );
+            }
+        }
+        
+        html.append( "<p><a href='/salon/new'>Create a new Salon</a></p>" )
+                .append( "</body></html>" );
+        
+        ctx.html( html.toString() );
     }
 }
