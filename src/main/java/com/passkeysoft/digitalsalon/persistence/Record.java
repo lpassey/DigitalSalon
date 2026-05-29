@@ -340,7 +340,7 @@ public abstract class Record<T extends Record<T>>
      * @return the number of rows affected
      * @throws SQLException if the statement fails
      */
-    protected int executeUpdate( String sql, Object... parameters )
+    public int executeUpdate( String sql, Object... parameters )
             throws SQLException
     {
         try ( Connection connection = openConnection();
