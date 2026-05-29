@@ -45,6 +45,33 @@
     summary::-webkit-details-marker { display: none; }
     p { margin-top: 0.5rem; padding: 0.75rem 1rem 0 0rem; text-indent: 2rem }
   </style>
+
+  <script type="text/javascript">
+    function submitForm( formId, url )
+    {
+      const form = document.getElementById( formId );
+      const data = new FormData( form );
+      fetch( url, { method: 'POST', body: new URLSearchParams( data ) } )
+          .then( r => r.text() )
+          .then( html => {
+              try {
+                  const json = JSON.parse( html );
+                  if (json.redirect) {
+                      document.querySelectorAll( 'dialog[open]' ).forEach( d => d.close() );
+                      console.log( "redirecting to " + json.redirect );
+                      window.location.href = json.redirect;
+                      return;
+                  }
+              }
+              catch (e) { /* not JSON, handle as HTML */ }
+              const temp = document.createElement( 'div' );
+              temp.innerHTML = html;
+              const scripts = temp.querySelectorAll( 'script' );
+              scripts.forEach( s => eval( s.textContent ) );
+          } );
+      return false;
+    }
+  </script>
 </head>
 <body>
 
@@ -175,7 +202,10 @@
 <!-- ── Login / Register invitation ─────────────────────────── -->
 <p style="margin-top:2rem; text-align:left; font-size:larger">
   <strong>To participate:</strong>
-  <button onclick="document.getElementById('login-dialog').showModal()">Login</button>
+
+  <button onclick="document.getElementById('login-error').textContent='';
+      document.getElementById('login-error').style.display='none';
+      document.getElementById('login-dialog').showModal()">Login</button>
   or
   <button onclick="document.getElementById('register-dialog').showModal()">Register</button>
 </p>
@@ -183,7 +213,7 @@
 <!-- ── Login dialog ─────────────────────────────────────────── -->
 <dialog id="login-dialog">
   <h2>Login</h2>
-  <form method="post" action="/login">
+  <form id="login-form" onsubmit="return submitForm('login-form', '/login')">
   <div>
     <label for="login-input">Username or email</label><br>
     <input id="login-input" name="login" type="text" autocomplete="username">
@@ -192,6 +222,7 @@
     <label for="login-password">Password</label><br>
     <input id="login-password" name="password" type="password" autocomplete="current-password">
   </div>
+    <div id="login-error" style="color:red; display:none;"></div>
   <div style="margin-top:1rem;">
     <button type="submit">Login</button>
     <button type="button" onclick="document.getElementById('login-dialog').close()">Cancel</button>
@@ -210,7 +241,7 @@
 <!-- ── Registration dialog ──────────────────────────────────── -->
 <dialog id="register-dialog">
   <h2>Register</h2>
-  <form method="post" action="/register">
+  <form id="register-form" onsubmit="return submitForm('register-form', '/register')">
   <div >
     <label for="reg-fullname">Full name</label><br>
     <input id="reg-fullname" name="full_name" type="text"  size="40" >
@@ -255,7 +286,7 @@
 <dialog id="confirm-dialog">
   <h2>Enter Confirmation Code</h2>
   <p>Enter the six-letter code sent to your email address.</p>
-  <form method="post" action="/confirm">
+  <form id="confirm-form" onsubmit="return submitForm('confirm-form', '/confirm')">
     <input type="hidden" name="username" id="confirm-username">
     <div>
       <label for="confirm-code">Confirmation code</label><br>
