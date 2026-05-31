@@ -90,7 +90,7 @@ public class ParticipantManager
 
         final Path programDataDirectory;
 
-        ParticipantRecord( Path programDataDirectory )
+        public ParticipantRecord( Path programDataDirectory )
         {
             this.programDataDirectory = programDataDirectory;
         }
@@ -114,7 +114,7 @@ public class ParticipantManager
                     CREATE TABLE IF NOT EXISTS participants (
                         record_id        INTEGER PRIMARY KEY AUTOINCREMENT,
                         participant_id   TEXT    NOT NULL UNIQUE,
-                        password         TEXT    NOT NULL,
+                        password         TEXT,
                         display_name     TEXT    NOT NULL,
                         email            TEXT    UNIQUE,
                         participant_type TEXT    NOT NULL,
@@ -931,7 +931,7 @@ public class ParticipantManager
      * @throws SQLException if the query fails
      */
     public SalonParticipantRecord getSalonParticipant( String salonId,
-            String participantId )
+            int participantId )
             throws SQLException
     {
         SalonParticipantRecord dao = new SalonParticipantRecord( programDataDirectory );
@@ -942,7 +942,31 @@ public class ParticipantManager
         return results.isEmpty() ? null : results.getFirst();
     }
     
-    
+    /**
+     * Returns the display name of the admin participant for the given Salon,
+     * or {@code null} if the Salon has no admin.
+     *
+     * <p>If a Salon has multiple admins, the display name of the first one
+     * found is returned. For MVP, Salons are expected to have exactly one
+     * admin.</p>
+     *
+     * @param salonId the Salon to query
+     * @return the admin's display name, or {@code null} if none found
+     * @throws SQLException if the query fails
+     */
+    public String getSalonAdminDisplayName( String salonId ) throws SQLException
+    {
+        SalonParticipantRecord dao = new SalonParticipantRecord( programDataDirectory );
+        List<SalonParticipantRecord> admins = dao.findWhere(
+                "SELECT * FROM salon_participants WHERE salon_id = ? AND role = ?",
+                salonId, SalonParticipantRecord.ROLE_ADMIN );
+        
+        if ( admins.isEmpty() )
+            return null;
+        
+        ParticipantRecord participant = findParticipant( admins.getFirst().participantId );
+        return null == participant ? null : participant.displayName;
+    }
     // =========================================================================
     // MCP invocation support
     // =========================================================================

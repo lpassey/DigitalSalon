@@ -83,7 +83,7 @@ public class ContributionRecord extends Record<ContributionRecord>
      * participants use their own participant IDs even when fulfilling tool
      * requests.
      */
-    public static final String SYSTEM_PARTICIPANT_ID = "mcp";
+    public static final int SYSTEM_PARTICIPANT_ID = 0;
 
 
     // -------------------------------------------------------------------------
@@ -95,7 +95,7 @@ public class ContributionRecord extends Record<ContributionRecord>
      * {@link #SYSTEM_PARTICIPANT_ID} for system-originated tool results
      * and scars.
      */
-    public String participantId;
+    public int participantId;
 
     /**
      * Natural language text content of this contribution, stored inline.
@@ -508,7 +508,7 @@ public class ContributionRecord extends Record<ContributionRecord>
         return """
                 CREATE TABLE IF NOT EXISTS contributions (
                     record_id                INTEGER PRIMARY KEY AUTOINCREMENT,
-                    participant_id           TEXT    NOT NULL,
+                    participant_id           INTEGER NOT NULL,
                     utterance                TEXT,
                     blob_file_name           TEXT,
                     local_file_path          TEXT,
@@ -557,7 +557,7 @@ public class ContributionRecord extends Record<ContributionRecord>
     protected void hydrateInsertStatement( PreparedStatement statement )
             throws SQLException
     {
-        statement.setString( 1,  participantId );
+        statement.setInt( 1,  participantId );
         statement.setString( 2,  utterance );
         statement.setString( 3,  blobFileName );
         statement.setString( 4,  localFilePath );
@@ -672,7 +672,7 @@ public class ContributionRecord extends Record<ContributionRecord>
         ContributionRecord record   = new ContributionRecord( salonPath );
 
         record.recordId             = resultSet.getInt(    "record_id" );
-        record.participantId        = resultSet.getString( "participant_id" );
+        record.participantId        = resultSet.getInt(    "participant_id" );
         record.utterance            = resultSet.getString( "utterance" );
         record.blobFileName         = resultSet.getString( "blob_file_name" );
         record.localFilePath        = resultSet.getString( "local_file_path" );

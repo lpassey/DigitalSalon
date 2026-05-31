@@ -190,7 +190,7 @@ public class ContributionManager
      */
     public ContributionRecord forHumanStatement(
             String salonId,
-            String participantId,
+            int participantId,
             String utteranceText,
             String modelId,
             Path   filePath ) throws SQLException, IOException
@@ -237,7 +237,7 @@ public class ContributionManager
      */
     public ContributionRecord forAiResponse(
             String  salonId,
-            String  participantId,
+            int  participantId,
             String  utteranceText,
             String  modelId,
             String  responseId,
@@ -249,7 +249,7 @@ public class ContributionManager
             String  groundingMetadata ) throws SQLException, IOException
     {
         ContributionRecord record = new ContributionRecord( salonsRootDirectory.resolve( salonId ) );
-        record.participantId = modelId;
+        record.participantId = participantId;
         record.modelId       = modelId;
         record.responseId    = responseId;
         record.temperature   = temperature;
@@ -279,7 +279,7 @@ public class ContributionManager
     {
         ContributionRecord record = new ContributionRecord(
                 salonsRootDirectory.resolve( salonId ) );
-        record.participantId    = response.modelId;
+        record.participantId    = 0;
         record.modelId          = response.modelId;
         record.responseId       = response.responseId;
         record.inputTokens      = response.inputTokens;
@@ -308,7 +308,7 @@ public class ContributionManager
      */
     public ContributionRecord forToolCall(
             String salonId,
-            String participantId,
+            int participantId,
             String toolCallName,
             String toolCallId,
             String toolParameters,
@@ -347,7 +347,7 @@ public class ContributionManager
      */
     public ContributionRecord forToolResult(
             String salonId,
-            String participantId,
+            int participantId,
             String toolName,
             String toolCallId,
             String toolResultJson,
@@ -387,14 +387,14 @@ public class ContributionManager
      */
     public ContributionRecord forScar(
             String salonId,
-            String participantId,
+            int participantId,
             String responseId,
             String failureReason,
             String failureExplanation,
             String modelId ) throws SQLException, IOException
     {
         ContributionRecord record = new ContributionRecord( salonsRootDirectory.resolve( salonId ) );
-        record.participantId = modelId;
+        record.participantId = participantId;
         record.failureReason = failureReason;
         record.modelId       = modelId;
         record.setUtterance( failureExplanation );
@@ -451,14 +451,7 @@ public class ContributionManager
                                         String salonId )
             throws IOException
     {
-        return new Acknowledgement(
-                contribution.recordId,
-                contribution.participantId,
-                displayName,
-                contribution.timestamp,
-                contribution.getUtterance(),
-                salonId,
-                contribution.modelId );
+        return new Acknowledgement( salonId, displayName, contribution );
     }
 
     /**
@@ -496,14 +489,10 @@ public class ContributionManager
         List<Acknowledgement> results = new ArrayList<>( contributions.size() );
         for ( ContributionRecord contribution : contributions )
         {
-            results.add( new Acknowledgement(
-                    contribution.recordId,
-                    contribution.participantId,
-                    null,               // displayName requires a ParticipantManager
-                    contribution.timestamp,     // lookup — left null here; MCP resolves
-                    contribution.getUtterance(),
-                    salonId,
-                    contribution.modelId ) );
+            if (null == contribution.toolCallId)
+            {
+                results.add( new Acknowledgement( salonId, null, contribution ));
+            }
         }
         return results;
     }
@@ -710,7 +699,7 @@ public class ContributionManager
      * @throws SQLException if the query fails
      */
     public List<ContributionRecord> findByParticipant( String salonId,
-                                                        String participantId )
+                                                        int participantId )
             throws SQLException
     {
         String sql = "SELECT * FROM contributions"
@@ -752,10 +741,12 @@ public class ContributionManager
         else
         {
             // 'count' contributions starting from startRecordId, chronological.
-            sql = "SELECT * FROM contributions"
-                    + " WHERE record_id >= ?"
-                    + " ORDER BY record_id"
-                    + " LIMIT ?";
+            sql = "SELECT * FROM (" +
+                    "    SELECT * FROM contributions" +
+                    "    WHERE record_id < ?" +
+                    "    ORDER BY record_id DESC" +
+                    "    LIMIT ?" +
+                    ") ORDER BY record_id";
             return new ContributionRecord( salonsRootDirectory.resolve( salonId ) )
                     .findWhere( sql, startRecordId, count );
         }
@@ -780,7 +771,7 @@ public class ContributionManager
     {
         List<Part> parts = new ArrayList<>();
         parts.add( new TextPart(
-                ContributionRecord.SYSTEM_PARTICIPANT_ID,
+                0,
                 Instant.now(),
                 0,
                 LOST_DATA_SCAR_TEXT ) );
@@ -832,7 +823,7 @@ public class ContributionManager
         if ( contribution.isScar() )
         {
             parts.add( new ScarPart(
-                    contribution.modelId,
+                    contribution.participantId,
                     timestamp,
                     contributionId,
                     contribution.failureReason,
@@ -841,7 +832,7 @@ public class ContributionManager
         else if ( contribution.isToolCall() )
         {
             parts.add( new ToolCallPart(
-                    contribution.modelId,
+                    contribution.participantId,
                     timestamp,
                     contributionId,
                     contribution.toolCallId,
@@ -866,7 +857,7 @@ public class ContributionManager
             if ( contribution.systemInstruction != null )
             {
                 parts.add( new InstructionPart(
-                        "system",
+                        0,
                         timestamp,
                         contributionId,
                         contribution.systemInstruction,
