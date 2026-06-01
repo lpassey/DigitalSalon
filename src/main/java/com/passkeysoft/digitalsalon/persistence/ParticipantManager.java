@@ -205,8 +205,9 @@ public class ParticipantManager
      * Stores the registry of known LLM providers and the AIClient
      * implementation class name and endpoint URL for each model.
      */
-    static class ModelRecord extends Record<ModelRecord>
+    public static class ModelRecord extends Record<ModelRecord>
     {
+        public int participantId;
         public String modelId;
         public String clientClass;     // fully-qualified class name or short token,
                                        // e.g. "ClaudeClient". String, not enum, so
@@ -238,6 +239,7 @@ public class ParticipantManager
             return """
                     CREATE TABLE IF NOT EXISTS models (
                         record_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+                        participant_id INTEGER REFERENCES participants( record_id ),
                         model_id     TEXT    NOT NULL UNIQUE,
                         client_class TEXT    NOT NULL,
                         endpoint     TEXT    NOT NULL
@@ -249,8 +251,8 @@ public class ParticipantManager
         protected String getInsertSql()
         {
             return """
-                    INSERT INTO models (model_id, client_class, endpoint)
-                    VALUES (?, ?, ?)
+                    INSERT INTO models (participant_id, model_id, client_class, endpoint)
+                    VALUES (?, ?, ?, ?)
                     """;
         }
 
@@ -258,9 +260,10 @@ public class ParticipantManager
         protected void hydrateInsertStatement( PreparedStatement statement )
                 throws SQLException
         {
-            statement.setString( 1, modelId );
-            statement.setString( 2, clientClass );
-            statement.setString( 3, endpoint );
+            statement.setInt(    1, participantId );
+            statement.setString( 2, modelId );
+            statement.setString( 3, clientClass );
+            statement.setString( 4, endpoint );
         }
 
         @Override
@@ -268,7 +271,8 @@ public class ParticipantManager
         {
             return """
                     UPDATE models
-                    SET model_id     = ?,
+                    SET participant_id = ?,
+                        model_id     = ?,
                         client_class = ?,
                         endpoint     = ?
                     WHERE model_id   = ?
@@ -283,10 +287,11 @@ public class ParticipantManager
             // is called by model_id. The inherited save() / update() path is
             // not used for ModelRecord; updateModel() calls executeUpdate()
             // directly. This implementation satisfies the abstract contract.
-            statement.setString( 1, modelId );
-            statement.setString( 2, clientClass );
-            statement.setString( 3, endpoint );
-            statement.setString( 4, modelId );
+            statement.setInt( 1, participantId );
+            statement.setString( 2, modelId );
+            statement.setString( 3, clientClass );
+            statement.setString( 4, endpoint );
+            statement.setString( 5, modelId );
         }
 
         @Override
@@ -294,6 +299,7 @@ public class ParticipantManager
         {
             ModelRecord record  = new ModelRecord( programDataDirectory );
             record.recordId     = resultSet.getInt(    "record_id" );
+            record.participantId = resultSet.getInt( "participant_id" );
             record.modelId      = resultSet.getString( "model_id" );
             record.clientClass  = resultSet.getString( "client_class" );
             record.endpoint     = resultSet.getString( "endpoint" );
@@ -650,13 +656,14 @@ public class ParticipantManager
      * @throws SQLException if the insert fails for any reason other than
      *                      a duplicate {@code modelId}
      */
-    public int addModel( String modelId, String clientClass, String endpoint )
+    public int addModel( int participantId, String modelId, String clientClass, String endpoint )
             throws SQLException
     {
         if ( modelExists( modelId ) )
             return 0;
 
         ModelRecord record   = new ModelRecord( programDataDirectory );
+        record.participantId = participantId;
         record.modelId       = modelId;
         record.clientClass   = clientClass;
         record.endpoint      = endpoint;
@@ -686,7 +693,23 @@ public class ParticipantManager
                 clientClass, endpoint, modelId );
         return rowsAffected > 0;
     }
-
+    
+    /**
+     * Returns the {@link ModelRecord} for the given model ID,
+     * or {@code null} if no model with that ID is registered.
+     *
+     * @param modelId the provider model identifier to look up
+     * @return the matching {@link ModelRecord}, or {@code null} if not found
+     * @throws SQLException if the query fails
+     */
+    public ModelRecord findModel( String modelId ) throws SQLException
+    {
+        ModelRecord dao = new ModelRecord( programDataDirectory );
+        List<ModelRecord> results = dao.findWhere(
+                "SELECT * FROM models WHERE model_id = ?", modelId );
+        return results.isEmpty() ? null : results.getFirst();
+    }
+    
     /**
      * Returns {@code true} if the given {@code modelId} exists in the
      * models registry. Used for application-layer FK enforcement before
@@ -698,9 +721,7 @@ public class ParticipantManager
      */
     public boolean modelExists( String modelId ) throws SQLException
     {
-        ModelRecord dao = new ModelRecord( programDataDirectory );
-        return !dao.findWhere(
-                "SELECT * FROM models WHERE model_id = ?", modelId ).isEmpty();
+        return findModel( modelId ) != null;
     }
 
     /**
