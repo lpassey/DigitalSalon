@@ -56,7 +56,7 @@ public class ToolExecutor
     // -------------------------------------------------------------------------
 
     /** Participant ID used when the system executes a tool automatically. */
-    private static final String SYSTEM_PARTICIPANT_ID = "mcp";
+    private static final int SYSTEM_PARTICIPANT_ID = 0;
 
     // -------------------------------------------------------------------------
     // Error result template

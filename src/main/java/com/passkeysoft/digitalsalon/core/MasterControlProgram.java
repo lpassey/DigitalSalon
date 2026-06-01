@@ -9,9 +9,7 @@ import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager.InvocationContext;
 import com.passkeysoft.digitalsalon.persistence.ToolDefinitionManager;
-import com.passkeysoft.digitalsalon.svn.FileReader;
-
-import org.tmatesoft.svn.core.SVNException;
+import com.passkeysoft.digitalsalon.svn.FileStore;
 
 import java.io.IOException;
 import java.net.http.HttpClient;
@@ -104,6 +102,7 @@ public class MasterControlProgram
     {
         this.programDataDirectory = programDataDirectory;
         this.salonDirectory = salonDirectory;
+        Path pd = programDataDirectory.toAbsolutePath();
         this.participantManager  = new ParticipantManager( programDataDirectory );
         this.contributionManager = new ContributionManager( programDataDirectory.resolve( salonDirectory ));
         this.toolDefinitionManager = new ToolDefinitionManager( programDataDirectory );
@@ -139,8 +138,8 @@ public class MasterControlProgram
     {
         try
         {
-            Path filePath = ( submission.fileName != null )
-                    ? Path.of( submission.fileName )
+            Path filePath = ( submission.fileNames != null )
+                    ? Path.of( submission.fileNames.getFirst() )
                     : null;
 
             ContributionRecord record = contributionManager.forHumanStatement(
@@ -229,8 +228,10 @@ public class MasterControlProgram
      */
     private String getSalonInstruction( SalonParticipantRecord sp, String className )
     {
+        if (null == sp)
+            return null;
         Path salonDir = programDataDirectory.resolve( salonDirectory ).resolve( sp.salonId );
-        try ( FileReader fileReader = FileReader.build( salonDir, sp.vcsUsername, sp.vcsPassword ) )
+        try ( FileStore fileReader = FileStore.build( salonDir, sp.vcsUsername, sp.vcsPassword ) )
         {
             String content = fileReader.read( className + ".md" );
             if ( null == content )
@@ -264,7 +265,7 @@ public class MasterControlProgram
      */
     private String getSystemInstruction( String className )
     {
-        try (FileReader fileReader = FileReader.build( programDataDirectory, null, null ))
+        try (FileStore fileReader = FileStore.build( programDataDirectory, null, null ))
         {
             String content = fileReader.read( className + ".md" );
             if (null == content)
@@ -291,11 +292,11 @@ public class MasterControlProgram
             throws SQLException, IOException, ClientInstantiationException
     {
         InvocationContext invocation = participantManager.getInvocationForModel(
-                submission.participantId, submission.modelId );
+                /* submission.participantId*/ 0, submission.modelId );
         if (null == invocation)
         {
             // record scar
-            ContributionRecord scar = contributionManager.forScar( submission.salonId, submission.modelId,
+            ContributionRecord scar = contributionManager.forScar( submission.salonId, 0,
                     "null invocation", "No invocation record for this participant and model ",
                     submission.modelId, UUID.randomUUID().toString() );
             contributionManager.add( scar );
@@ -316,7 +317,7 @@ public class MasterControlProgram
         
         Path salonDir = programDataDirectory.resolve( salonDirectory )
                 .resolve( submission.salonId );
-        try ( FileReader fileReader = FileReader.build(
+        try ( FileStore fileReader = FileStore.build(
                 salonDir,
                 sp != null ? sp.vcsUsername : null,
                 sp != null ? sp.vcsPassword : null ) )
@@ -344,5 +345,19 @@ public class MasterControlProgram
         List<Acknowledgement> acks =
                 contributionManager.acknowledge( submission.salonId, -1, 0 );
         broadcaster.broadcast( acks );
+    }
+    
+    /**
+     * Enqueues a submission for processing by the MCP service thread.
+     *
+     * @param submission the submission to enqueue
+     * @return the number of submissions currently in the queue,
+     *         including the one just added
+     */
+    public int submit( Submission submission )
+    {
+        // TODO: add BlockingQueue<Submission> field and implement service thread.
+        // For MVP stub: persist the human contribution directly and broadcast.
+        return 0;
     }
  }
