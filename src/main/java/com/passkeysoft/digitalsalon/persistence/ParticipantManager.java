@@ -481,7 +481,7 @@ public class ParticipantManager
                         role              TEXT    NOT NULL DEFAULT 'participant',
                         PRIMARY KEY ( salon_id, participant_id ),
                         FOREIGN KEY ( participant_id )
-                            REFERENCES participants( participant_id )
+                            REFERENCES participants( record_id )
                     )
                     """;
         }

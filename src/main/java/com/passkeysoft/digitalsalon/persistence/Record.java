@@ -11,6 +11,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
+import static java.sql.DriverManager.getConnection;
+
 /**
  * Abstract base class for all Digital Salon database record types.
  *
@@ -205,7 +207,12 @@ public abstract class Record<T extends Record<T>>
     protected Connection openConnection() throws SQLException
     {
         String url = JDBC_PREFIX + getDatabasePath().toAbsolutePath();
-        return DriverManager.getConnection( url );
+        Connection connection = DriverManager.getConnection( url );
+        try ( Statement statement = connection.createStatement() )
+        {
+            statement.execute( "PRAGMA foreign_keys = ON" );
+        }
+        return connection;
     }
     
     // -------------------------------------------------------------------------
