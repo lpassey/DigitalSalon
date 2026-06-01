@@ -73,14 +73,16 @@ public class Tron implements Broadcaster
     private final ContributionManager contributionManager;
     
     /**
-     * Maps each salonId to the list of SSE clients currently watching that
-     * Salon. Populated when a browser connects to /salon/{salonId}/events,
-     * pruned when the connection closes. Read by broadcast() on the MCP thread.
+     * Maps each salonId to the map of SSE clients currently watching that
+     * Salon, keyed by participantId. Populated when a browser connects to
+     * /salon/{salonId}/events, pruned when the connection closes.
+     * Read by broadcast() on the MCP thread.
      */
     private final Map<String, Map<Integer, SseClient>> sseClients = new ConcurrentHashMap<>();
     
     /** Serializes SSE wire-format objects to JSON. Thread-safe; constructed once. */
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final String wwwRoot;
     
     // -------------------------------------------------------------------------
     // Constructor
@@ -96,8 +98,12 @@ public class Tron implements Broadcaster
      * @param wwwRoot       filesystem path to the directory containing
      *                      static files (index.html, CSS, JS). May be
      *                      absolute or relative to the working directory.
+     * @param programDataDirectory root directory for all runtime data:
+     *                           participant.db and the salons/ subdirectory.
      * @param sessionSecret secret key for signing session cookies; may be
      *                      null for development (Javalin will use a default)
+     * @throws SQLException if ParticipantManager or ContributionManager
+     *                      initialization fails
      */
     public Tron( int port, String wwwRoot, Path programDataDirectory, String sessionSecret )
             throws SQLException
@@ -119,10 +125,18 @@ public class Tron implements Broadcaster
                             + ctx.status() + " (" + ms + " ms)" )
             );
         } );
-        this.participantManager = new ParticipantManager( programDataDirectory );
-        this.contributionManager = new ContributionManager( programDataDirectory.resolve( "salons" ) );
-        this.programDataDirectory = programDataDirectory;
-        registerRoutes();
+        this.wwwRoot = wwwRoot;
+        try
+        {
+            this.participantManager = new ParticipantManager( programDataDirectory );
+            this.contributionManager = new ContributionManager( programDataDirectory.resolve( "salons" ) );
+            this.programDataDirectory = programDataDirectory;
+            registerRoutes();
+        }
+        catch (SQLException exception)
+        {
+            throw new RuntimeException( exception );
+        }
     }
     
     // -------------------------------------------------------------------------
@@ -157,11 +171,8 @@ public class Tron implements Broadcaster
     /**
      * Registers all HTTP routes with the Javalin application.
      *
-     * <p>For MVP, only the root path is handled explicitly. Javalin serves
-     * {@code index.html} automatically for {@code GET /} via the static files
-     * configuration, so no explicit route is required for that case. This
-     * method is the single place where all future endpoint registrations
-     * will be added.</p>
+     * <p>This method is the single place where all endpoint registrations
+     * appear, in the order defined in Part 10.</p>
      */
     private void registerRoutes()
     {
@@ -190,7 +201,10 @@ public class Tron implements Broadcaster
                 .post( "/salon/new", this::handlePostNewSalon )
                 .get( "/salon/{salonId}", this::getConversation )
                 .sse( "/salon/{salonId}/events", this::handleSseConnect )
-                .get( "/salon/{salonId}/history", this::handleGetHistory );
+           .get(  "/salon/{salonId}/history",        this::handleGetHistory )
+           .get(  "/salon/{salonId}/models",         this::handleGetModels )
+           .get(  "/salon/{salonId}/files",          this::handleGetFiles )
+           .post( "/salon/{salonId}/contribute",     this::handlePostContribute );
     }
     
     // -------------------------------------------------------------------------
@@ -232,6 +246,10 @@ public class Tron implements Broadcaster
         }
     }
     
+    // -------------------------------------------------------------------------
+    // Authentication handlers
+    // -------------------------------------------------------------------------
+
     /**
      * Handles POST /login.
      *
@@ -414,6 +432,10 @@ public class Tron implements Broadcaster
         }
     }
     
+    // -------------------------------------------------------------------------
+    // Salon list handlers
+    // -------------------------------------------------------------------------
+
     /**
      * Handles GET /salons.
      *
@@ -643,7 +665,8 @@ public class Tron implements Broadcaster
         // Create directory structure.
         Files.createDirectories( dotSalon );
         
-        // Write storageUri file if a VCS URI was supplied.
+        // Write storageUri file if a VCS URI was supplied (bare parent URI, used
+        // for initial SVN setup only; overwritten with Salon-scoped URI after commit).
         if (null != vcsUri && !vcsUri.isBlank())
         {
             Files.writeString( salonDir.resolve( "storageUri" ), vcsUri.strip() );
@@ -666,6 +689,8 @@ public class Tron implements Broadcaster
                     (null == vcsPassword || vcsPassword.isBlank()) ? null : vcsPassword,
                     ParticipantManager.SalonParticipantRecord.ROLE_ADMIN );
             
+            // Overwrite storageUri with the Salon-scoped URI now that the
+            // Salon directory exists in the repository.
             if (null != vcsUri && !vcsUri.isBlank())
             {
                 Files.writeString( salonDir.resolve( "storageUri" ), vcsUri.strip() + "/" + salonId );
@@ -674,6 +699,10 @@ public class Tron implements Broadcaster
         }
     }
     
+    // -------------------------------------------------------------------------
+    // Salon conversation page
+    // -------------------------------------------------------------------------
+
     /**
      * Handles GET /salon/{salonId}.
      *
@@ -685,7 +714,7 @@ public class Tron implements Broadcaster
      * @param ctx the Javalin request/response context
      */
     private void getConversation( Context ctx )
-            throws SQLException
+            throws SQLException, IOException
     {
         String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
         
@@ -731,131 +760,9 @@ public class Tron implements Broadcaster
                                   ? "<button id='contribute-btn'>+ Contribute</button>"
                                   : "<button id='contribute-btn' disabled>+ Contribute</button>";
         
-        String page = """
-                <!DOCTYPE html><html lang="en"><head>
-                <meta charset="UTF-8">
-                <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                <title>Digital Salon &mdash; %SALON%</title>
-                <style>
-                  body { font-family: Georgia, serif; margin: 0; display: flex;
-                         flex-direction: column; height: 100vh; }
-                  header { display: flex; align-items: baseline; gap: 1rem;
-                           padding: 0.6rem 1rem; border-bottom: 2px solid #333;
-                           flex-shrink: 0; }
-                  .salon-name { font-weight: bold; font-size: 1.1em; }
-                  .salon-desc { color: #666; font-style: italic; font-size: 0.9em; }
-                  .header-buttons { margin-left: auto; display: flex; gap: 0.5rem; }
-                  #conversation { flex: 1; overflow-y: auto; padding: 1rem; }
-                  #load-more-bar { text-align: center; padding: 0.5rem; }
-                  #load-more-btn { font-size: 1rem; padding: 0.4rem 1.5rem; }
-                  .contribution { border: 1px solid #ddd; border-radius: 4px;
-                          padding: 0.6rem 0.8rem; margin-bottom: 0.6rem; }
-                  .contrib-title { display: flex; align-items: baseline; gap: 0.4rem; }
-                  .contrib-who { font-weight: bold; }
-                  .contrib-time { color: #888; font-size: 0.85em; }
-                  .contrib-body { margin-top: 0.3rem; line-height: 1.6; }
-                  .contrib-model { color: #888; font-size: 0.85em; font-style: italic; }
-                </style>
-                </head><body>
-                  <header>
-                    <span class="salon-name">%SALON%</span>
-                    <span class="salon-desc">%DESC%</span>
-                    <span class="salon-owner">%OWNER%</span>
-                    <div class="header-buttons">
-                      %ADMIN_BTN%
-                      %MEMBER_BTN%
-                      %CONTRIBUTE_BTN%
-                    </div>
-                  </header>
-                  <div id="load-more-bar">
-                    <button id="load-more-btn" onclick="loadMore()">↑ Load earlier contributions</button>
-                  </div>
-                  <div id="conversation"></div>
-                <script type="text/javascript">
-                  const conversation = document.getElementById( 'conversation' );
-                  const rendered = new Map();
-                
-                  function renderContribution( ack )
-                  {
-                    if ( rendered.has( ack.contribution_record_id )) return;
-                
-                    const card = document.createElement( 'div' );
-                    card.className = 'contribution';
-                    card.dataset.recordId = ack.contribution_record_id;
-                
-                    const title = document.createElement( 'div' );
-                    title.className = 'contrib-title';
-                
-                    const who = document.createElement( 'span' );
-                    who.className = 'contrib-who';
-                    who.textContent = ack.display_name;
-                    title.appendChild( who );
-                
-                    if ( ack.model_id )
-                    {
-                       const modelSpan = document.createElement( 'span' );
-                       modelSpan.className = 'contrib-model';
-                       modelSpan.textContent = '(including ' + ack.model_id + ')';
-                       title.appendChild( modelSpan );
-                    }
-                
-                    const time = document.createElement( 'span' );
-                    time.className = 'contrib-time';
-                    time.textContent = new Date( ack.timestamp ).toLocaleTimeString();
-                    title.appendChild( time );
-                
-                    const body = document.createElement( 'div' );
-                    body.className = 'contrib-body';
-                    body.innerHTML = ack.full_content;
-                
-                    card.appendChild( title );
-                    card.appendChild( body );
-                
-                    insertInOrder( card, ack.contribution_record_id );
-                    rendered.set( ack.contribution_record_id, card );
-                  }
-                
-                  function insertInOrder( card, recordId )
-                  {
-                    const cards = conversation.children;
-                    for ( let i = 0; i < cards.length; i++ )
-                    {
-                      if ( Number( cards[i].dataset.recordId ) > recordId )
-                      {
-                        conversation.insertBefore( card, cards[i] );
-                        return;
-                      }
-                    }
-                    conversation.appendChild( card );
-                  }
-                
-                  const source = new EventSource( '/salon/%SALON_ENC%/events' );
-                  source.addEventListener( 'contribution', function( e ) {
-                    const acks = JSON.parse( e.data );
-                    acks.forEach( renderContribution );
-                  } );
-                
-                  source.addEventListener( 'load-state', function( e ) {
-                      const state = JSON.parse( e.data );
-                      document.getElementById( 'load-more-btn' ).disabled = !state.has_more;
-                  } );
-                
-                  function loadMore()
-                  {
-                    const cards = conversation.children;
-                    if ( cards.length === 0 ) return;
-                    const oldestId = cards[0].dataset.recordId;
-                    fetch( '/salon/%SALON_ENC%/history?before=' + oldestId )
-                        .then( r => r.text() )
-                        .then( data => {
-                            const acks = JSON.parse( data );
-                            acks.forEach( renderContribution );
-                        } );
-                  }
-                </script>
-                </body></html>
-                """
-                .replace( "%SALON%", salonId )
+        String page = Files.readString(
+                Path.of( wwwRoot ).resolve( ".templates" ).resolve( "contribution.html" ) );
+        page = page.replace( "%SALON%", salonId )
                 .replace( "%SALON_ENC%", salonId.replace( " ", "%20" ) )
                 .replace( "%DESC%", shortDesc )
                 .replace( "%OWNER%", adminDisplayName )
@@ -866,6 +773,10 @@ public class Tron implements Broadcaster
         ctx.html( page );
     }
     
+    // -------------------------------------------------------------------------
+    // SSE and history handlers
+    // -------------------------------------------------------------------------
+
     /**
      * Serializes a list of {@link Acknowledgement} objects to
      * {@link ContributionEvent} wire format and pushes them to a single
@@ -926,13 +837,13 @@ public class Tron implements Broadcaster
             log.warning( "send: failed to serialize ContributionEvents: " + e.getMessage() );
         }
     }
+
     /**
      * Handles the SSE connection at GET /salon/{salonId}/events.
      *
      * <p>Registers the connecting client in {@link #sseClients} under its
-     * salonId, then immediately pushes a single hardcoded test contribution
-     * so the end-to-end plumbing can be verified. Real contributions from the
-     * database replace the hardcoded one in a later iteration.</p>
+     * salonId and participantId, then immediately pushes the 10 most recent
+     * contributions for initial page population.</p>
      *
      * @param client the Javalin SSE client handle
      */
@@ -964,8 +875,8 @@ public class Tron implements Broadcaster
         }
         catch (SQLException | IOException e)
         {
-            log.warning( "handleSseConnect: failed to load contributions for salon '"
-                    + salonId + "': " + e.getMessage() );
+            log.log( java.util.logging.Level.WARNING,
+                    "handleSseConnect: failed to load contributions for salon '" + salonId + "'", e );
         }
     }
     
@@ -1014,5 +925,83 @@ public class Tron implements Broadcaster
             send( target, acks );
         
         ctx.status( HttpStatus.OK );
+    }
+
+    // -------------------------------------------------------------------------
+    // Contribution dialog support endpoints
+    // -------------------------------------------------------------------------
+
+    /**
+     * Handles GET /salon/{salonId}/models.
+     *
+     * <p>Returns a JSON array of model IDs available to the authenticated
+     * participant, for populating the model selector in the contribution
+     * dialog.</p>
+     *
+     * @param ctx the Javalin request/response context
+     */
+    private void handleGetModels( Context ctx ) throws SQLException, JsonProcessingException
+    {
+        Integer participantId = ctx.sessionAttribute( "participantId" );
+        if (null == participantId && null != ctx.cookie( "participantId" ))
+            participantId = Integer.parseInt(
+                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+
+        List<String> models = participantManager.getModelsForParticipant(
+                Objects.requireNonNull( participantId ) );
+        ctx.json( objectMapper.writeValueAsString( models ) );
+    }
+
+    /**
+     * Handles GET /salon/{salonId}/files.
+     *
+     * <p>Returns a JSON array of filenames available in the Salon's file
+     * store, for populating the file selector in the contribution dialog.
+     * Files in hidden directories ({@code .salon/}, {@code .system/}) are
+     * excluded by {@link FileStore#listFiles()}.</p>
+     *
+     * @param ctx the Javalin request/response context
+     */
+    private void handleGetFiles( Context ctx ) throws IOException, JsonProcessingException
+    {
+        String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
+        Path   salonDir = programDataDirectory.resolve( "salons" ).resolve( salonId );
+
+        try (FileStore store = FileStore.build( salonDir, null, null ))
+        {
+            List<String> files = store.listFiles();
+            ctx.json( objectMapper.writeValueAsString( files ) );
+        }
+    }
+
+    /**
+     * Handles POST /salon/{salonId}/contribute.
+     *
+     * <p>Enqueues the submission to the MCP for processing. Returns the
+     * current queue depth so the client can display a position indicator.
+     * The actual contribution broadcast arrives via SSE when the MCP
+     * processes the submission.</p>
+     *
+     * <p>TODO: construct Submission and call mcp.submit() when the MCP
+     * service thread is implemented. Currently returns a stub response.</p>
+     *
+     * @param ctx the Javalin request/response context
+     */
+    private void handlePostContribute( Context ctx ) throws SQLException
+    {
+        String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
+
+        Integer participantId = ctx.sessionAttribute( "participantId" );
+        if (null == participantId && null != ctx.cookie( "participantId" ))
+            participantId = Integer.parseInt(
+                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+
+        String       utterance = ctx.formParam( "utterance" );
+        String       modelId   = ctx.formParam( "model_id" );
+        List<String> fileNames = ctx.formParams( "file_names" );
+
+        // TODO: construct Submission and call mcp.submit( submission ).
+        // For MVP stub: return queue depth of 0.
+        ctx.json( "{\"queue_depth\": 0}" );
     }
 }
