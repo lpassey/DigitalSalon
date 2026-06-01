@@ -12,6 +12,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
 
+import static com.passkeysoft.digitalsalon.api.TestSalonFixtures.TEST_DATA_DIR;
+import static com.passkeysoft.digitalsalon.persistence.ContributionManager.DEFAULT_SYSTEM_INSTRUCTION;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -49,9 +51,9 @@ public class GeminiClientTest
 
     static GenerationConfig defaultConfig;
     static GeminiClient     client;
-    
-    static Path OUTPUT_DIR =
-            Path.of( "src", "test", "resources", "testdata", "gemini-client" );
+
+    static String customEndpoint = "https://custom.example.com/v1beta/models/";
+    private static String SALON_ID = "gemini-client";
     
     // -------------------------------------------------------------------------
     // Setup
@@ -60,11 +62,28 @@ public class GeminiClientTest
     @BeforeAll
     static void setup() throws Exception
     {
-        Files.createDirectories( OUTPUT_DIR );
-        TestSalonFixtures.initialize( TestSalonFixtures.PROVIDER.GEMINI);
-        defaultConfig = GenerationConfig.withMaxTokens( 8192 );
-        client        = new GeminiClient(MockHttpClient.returning( 200, "success" ),
-                OUTPUT_DIR, GeminiClient.GEMINI_FILE_BASE_URL);
+        Files.createDirectories( TEST_DATA_DIR );
+        TestSalonFixtures.initialize( TestSalonFixtures.PROVIDER.GEMINI, SALON_ID );
+        ToolDefinition readFile =
+                new ToolDefinition(
+                        "ReadFile",
+                        "Reads a file from the working directory.",
+                        new com.passkeysoft.digitalsalon.dto.ToolDefinition.InputSchema(
+                                "object",
+                                java.util.Map.of( "filename",
+                                        new ToolDefinition
+                                                .InputSchema.ParameterDescriptor(
+                                                "string",
+                                                "The name of the file to read." ) ),
+                                java.util.List.of( "filename" ) ) );
+        
+        defaultConfig = GenerationConfig.builder()
+                .instruction( DEFAULT_SYSTEM_INSTRUCTION )
+                .tool( readFile )
+                .maxOutputTokens( 8192 )
+                .build();
+        client = new GeminiClient(MockHttpClient.returning( 200, "success" ),
+                TEST_DATA_DIR, customEndpoint );
     }
 
 
@@ -118,7 +137,7 @@ public class GeminiClientTest
         String pretty = TestSalonFixtures.PRETTY_MAPPER
                 .writeValueAsString( parsed );
         Files.writeString(
-                OUTPUT_DIR.resolve( filename ),
+                TEST_DATA_DIR.resolve("salons").resolve( SALON_ID ).resolve( filename ),
                 pretty, StandardCharsets.UTF_8 );
     }
 
@@ -133,7 +152,7 @@ public class GeminiClientTest
     {
         AIRequest request = TestSalonFixtures.buildFullRequest();
         assertNotNull( request );
-        assertEquals(22 , request.exchanges.size() );
+        assertEquals(18 , request.exchanges.size() );
     }
 
     @Test
@@ -164,7 +183,7 @@ public class GeminiClientTest
     {
         AIRequest request = TestSalonFixtures.buildFullRequest();
 
-        Part part = request.exchanges.get( 4 ).parts.get( 0 );
+        Part part = request.exchanges.get( 4 ).parts.getFirst();
         assertInstanceOf( AiResponsePart.class, part );
 
         AiResponsePart aiPart = (AiResponsePart) part;
@@ -206,7 +225,7 @@ public class GeminiClientTest
 
         String json = assertDoesNotThrow(
                 () -> client.buildRequestBody( request, defaultConfig,
-                        MODEL_GEMINI_FLASH, "test-api-key" ) );
+                        MODEL_GEMINI_FLASH, 2,"test-api-key" ) );
 
         assertNotNull( json );
         assertFalse( json.isBlank() );
@@ -231,7 +250,7 @@ public class GeminiClientTest
         hydrateWithStubUri( request );
 
         String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_FLASH, "test-api-key" );
+                MODEL_GEMINI_FLASH, 2,"test-api-key" );
 
         GeminiClient.GeminiGenerateContentRequest parsed =
                 AIClient.MAPPER.readValue( json,
@@ -257,7 +276,7 @@ public class GeminiClientTest
         hydrateWithStubUri( request );
 
         String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_FLASH, "test-api-key" );
+                MODEL_GEMINI_FLASH, 2, "test-api-key" );
 
         GeminiClient.GeminiGenerateContentRequest parsed =
                 AIClient.MAPPER.readValue( json,
@@ -275,7 +294,7 @@ public class GeminiClientTest
         hydrateWithStubUri( request );
 
         String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_FLASH, "test-api-key" );
+                MODEL_GEMINI_FLASH, 2, "test-api-key" );
 
         GeminiClient.GeminiGenerateContentRequest parsed =
                 AIClient.MAPPER.readValue( json,
@@ -300,7 +319,7 @@ public class GeminiClientTest
                 .build();
 
         String json = client.buildRequestBody( request, config,
-                MODEL_GEMINI_FLASH, "test-api-key" );
+                MODEL_GEMINI_FLASH, 2, "test-api-key" );
 
         GeminiClient.GeminiGenerateContentRequest parsed =
                 AIClient.MAPPER.readValue( json,
@@ -322,7 +341,7 @@ public class GeminiClientTest
         hydrateWithStubUri( request );
 
         String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_FLASH, "test-api-key" );
+                MODEL_GEMINI_FLASH, 2, "test-api-key" );
 
         GeminiClient.GeminiGenerateContentRequest parsed =
                 AIClient.MAPPER.readValue( json,
@@ -349,7 +368,7 @@ public class GeminiClientTest
         hydrateWithStubUri( request );
 
         String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_PRO, "test-api-key" );
+                MODEL_GEMINI_PRO, 2, "test-api-key" );
 
         assertNotNull( json );
         assertTrue( json.contains(
@@ -370,7 +389,7 @@ public class GeminiClientTest
         hydrateWithStubUri( request );
 
         String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_PRO, "test-api-key" );
+                MODEL_GEMINI_PRO, 2, "test-api-key" );
 
         GeminiClient.GeminiGenerateContentRequest parsed =
                 AIClient.MAPPER.readValue( json,
@@ -395,7 +414,7 @@ public class GeminiClientTest
         hydrateWithStubUri( request );
 
         String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_FLASH, "test-api-key" );
+                MODEL_GEMINI_FLASH, 2, "test-api-key" );
 
         GeminiClient.GeminiGenerateContentRequest parsed =
                 AIClient.MAPPER.readValue( json,
@@ -492,14 +511,12 @@ public class GeminiClientTest
 
         assertFalse( response.isFailure() );
         assertTrue( response.isToolCall() );
-        assertEquals( 1, response.toolCalls.size() );
-
-        AIResponse.ToolCallResult toolCall = response.toolCalls.getFirst();
-        assertEquals( "ReadFile", toolCall.toolName );
-        assertNotNull( toolCall.toolCallId,
+ 
+        assertEquals( "ReadFile", response.toolName );
+        assertNotNull( response.toolCallId,
                 "Gemini public API should return a random UUID on function_call" );
-        assertNotNull( toolCall.argumentsJson );
-        assertTrue( toolCall.argumentsJson.contains( "appendix-a.pdf" ) );
+        assertNotNull( response.argumentsJson );
+        assertTrue( response.argumentsJson.contains( "appendix-a.pdf" ) );
     }
 
     @Test
@@ -545,7 +562,7 @@ public class GeminiClientTest
             }
         };
 
-        GeminiClient mockClient = new GeminiClient( mock, OUTPUT_DIR, GeminiClient.GEMINI_FILE_BASE_URL );
+        GeminiClient mockClient = new GeminiClient( mock, TEST_DATA_DIR, GeminiClient.GEMINI_FILE_BASE_URL );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubUri( request );
@@ -558,5 +575,44 @@ public class GeminiClientTest
         assertTrue( response.isFailure() );
         assertEquals( "NETWORK_ERROR", response.failureReason );
         assertTrue( response.failureExplanation.contains( "network failure" ) );
+    }
+    
+    @Test
+    @Order( 18 )
+    void getEndpointUrl_usesEndpointFieldAndModelIdAndApiKey()
+            throws Exception
+    {
+        String url = client.getEndpointUrl( "gemini-2.5-flash", "test-key" );
+        assertEquals(
+                customEndpoint + "gemini-2.5-flash:generateContent?key=test-key",
+                url,
+                "getEndpointUrl must use the injected endpoint field, not the "
+                        + "hardcoded GEMINI_BASE_URL constant" );
+        
+        // Use MockHttpClient throwing IOException to simulate network failure
+        MockHttpClient mock = new MockHttpClient(
+                new MockHttpClient.MockResponse( 200, "" ) )
+        {
+            @Override
+            public <T> java.net.http.HttpResponse<T> send(
+                    java.net.http.HttpRequest              request,
+                    java.net.http.HttpResponse.BodyHandler<T> handler )
+                    throws java.io.IOException
+            {
+                throw new java.io.IOException( "Simulated network failure" );
+            }
+        };
+        
+        GeminiClient mockClient = new GeminiClient( mock, TEST_DATA_DIR, GeminiClient.GEMINI_FILE_BASE_URL );
+        
+        AIRequest request = TestSalonFixtures.buildFullRequest();
+        hydrateWithStubUri( request );
+
+        AIResponse response = assertDoesNotThrow(
+                () -> mockClient.send( request, defaultConfig,
+                        MODEL_GEMINI_FLASH, "fake-key" ) );
+        
+        
+        
     }
 }

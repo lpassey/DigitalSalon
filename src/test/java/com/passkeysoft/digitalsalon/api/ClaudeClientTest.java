@@ -1,11 +1,9 @@
 package com.passkeysoft.digitalsalon.api;
 
-import com.passkeysoft.digitalsalon.dto.AIRequest;
-import com.passkeysoft.digitalsalon.dto.AIResponse;
-import com.passkeysoft.digitalsalon.dto.Exchange;
-import com.passkeysoft.digitalsalon.dto.FileReferencePart;
-import com.passkeysoft.digitalsalon.dto.GenerationConfig;
-import com.passkeysoft.digitalsalon.dto.Part;
+import com.passkeysoft.digitalsalon.dto.*;
+
+import static com.passkeysoft.digitalsalon.api.TestSalonFixtures.SALONS_ROOT;
+import static com.passkeysoft.digitalsalon.api.TestSalonFixtures.TEST_DATA_DIR;
 import static com.passkeysoft.digitalsalon.persistence.ContributionManager.DEFAULT_SYSTEM_INSTRUCTION;
 
 import org.junit.jupiter.api.BeforeAll;
@@ -56,9 +54,7 @@ public class ClaudeClientTest
     // -------------------------------------------------------------------------
 
     static final String MODEL_ID = TestSalonFixtures.MODEL_CLAUDE;
-
-    static final Path datapath =  Path.of( "src", "test", "resources", "testdata");
-
+    
     // -------------------------------------------------------------------------
     // Simulated API responses — Anthropic Messages API wire format
     // -------------------------------------------------------------------------
@@ -216,6 +212,7 @@ public class ClaudeClientTest
 
     private static final String ANTHROPIC_FILE_ID_PREFIX = "file_";
 
+    private static final String SAlON_ID = "claude-client";
     private static final GenerationConfig config = GenerationConfig.builder()
             .instruction( DEFAULT_SYSTEM_INSTRUCTION )
             .maxOutputTokens( 2048 )
@@ -231,14 +228,14 @@ public class ClaudeClientTest
         
         CapturingClaudeClient()
         {
-            super( null, datapath, ClaudeClient.ANTHROPIC_MESSAGES_ENDPOINT );
+            super( null, TEST_DATA_DIR, ClaudeClient.ANTHROPIC_MESSAGES_ENDPOINT );
         }
         
         @Override
         public AIResponse send( AIRequest request, GenerationConfig config,
                 String modelId, String apiKey )
         {
-            lastRequestBody = buildRequestBody( request, config, modelId, apiKey );
+            lastRequestBody = buildRequestBody( request, config, modelId, 1, apiKey );
             return AIResponse.forText( modelId, "stub", null, "stub-id", 0, 0, 0 );
         }
     }
@@ -250,7 +247,7 @@ public class ClaudeClientTest
     @BeforeAll
     static void setup() throws Exception
     {
-        TestSalonFixtures.initialize( TestSalonFixtures.PROVIDER.CLAUDE );
+        TestSalonFixtures.initialize( TestSalonFixtures.PROVIDER.CLAUDE, MODEL_ID );
     }
 
 
@@ -306,7 +303,7 @@ public class ClaudeClientTest
         String pretty = TestSalonFixtures.PRETTY_MAPPER
                 .writeValueAsString( parsed );
         Files.writeString(
-                datapath.resolve("claude-client").resolve( filename ),
+                SALONS_ROOT.resolve( MODEL_ID ).resolve( filename ),
                 pretty, StandardCharsets.UTF_8 );
     }
 
@@ -329,7 +326,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
@@ -338,7 +335,7 @@ public class ClaudeClientTest
                 GenerationConfig.builder()
                         .instruction( DEFAULT_SYSTEM_INSTRUCTION )
                         .maxOutputTokens( 2048 )
-                        .build(), MODEL_ID, "fake-key" );
+                        .build(), MODEL_ID, 1, "fake-key" );
 
         writeJsonToFile( json, "request-claude-full.json" );
 
@@ -355,7 +352,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         GenerationConfig config = GenerationConfig.builder()
                 .maxOutputTokens( 4096 )
@@ -365,7 +362,7 @@ public class ClaudeClientTest
         hydrateWithStubFileId( request );
 
         String json = client.buildRequestBody( request, config,
-                MODEL_ID, "fake-key" );
+                MODEL_ID, 1, "fake-key" );
 
         assertTrue( json.contains( "\"max_tokens\":4096" )
                         || json.contains( "\"max_tokens\": 4096" ),
@@ -378,14 +375,14 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
 
         String json = client.buildRequestBody( request,
                 config,
-                MODEL_ID, "fake-key" );
+                MODEL_ID, 1,"fake-key" );
 
         int userIdx      = json.indexOf( "\"user\"" );
         int assistantIdx = json.indexOf( "\"assistant\"" );
@@ -399,14 +396,14 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
 
         String json = client.buildRequestBody( request,
                 config,
-                MODEL_ID, "fake-key" );
+                MODEL_ID, 1, "fake-key" );
 
         assertTrue( json.contains( "\"tool_use\"" ),
                 "Request must contain tool_use block for tool call" );
@@ -424,14 +421,14 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
 
         String json = client.buildRequestBody( request,
                 config,
-                MODEL_ID, "fake-key" );
+                MODEL_ID, 2, "fake-key" );
 
         int systemIdx   = json.indexOf( "\"system\"" );
         int messagesIdx = json.indexOf( "\"messages\"" );
@@ -447,14 +444,14 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
 
         String json = client.buildRequestBody( request,
                 config,
-                "claude-haiku-4-5-20251001", "fake-key" );
+                "claude-haiku-4-5-20251001", 10, "fake-key" );
 
         assertFalse( json.contains( "\"thinking\"" ),
                 "Non-thinking model must not include thinking block" );
@@ -467,7 +464,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, THINKING_RESPONSE_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         GenerationConfig config = GenerationConfig.builder()
                 .maxOutputTokens( 4096 )
@@ -478,7 +475,7 @@ public class ClaudeClientTest
         hydrateWithStubFileId( request );
 
         String json = client.buildRequestBody( request, config,
-                MODEL_ID, "fake-key" );
+                MODEL_ID, 1, "fake-key" );
 
         writeJsonToFile( json, "request-claude-thinking.json" );
 
@@ -499,14 +496,14 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
 
         String json = client.buildRequestBody( request,
                 config,
-                MODEL_ID, "fake-key" );
+                MODEL_ID, 1,"fake-key" );
 
         // The document block must use the Files API "file" source type,
         // not a base64 source. The stub file ID must appear directly.
@@ -530,7 +527,7 @@ public class ClaudeClientTest
     {
         MockHttpClient mock   = MockHttpClient.returning( 200, TEXT_RESPONSE_JSON );
         ClaudeClient   client = new ClaudeClient( mock,
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
@@ -559,7 +556,7 @@ public class ClaudeClientTest
     {
         MockHttpClient mock   = MockHttpClient.returning( 200, TEXT_RESPONSE_JSON );
         ClaudeClient   client = new ClaudeClient( mock,
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
@@ -589,7 +586,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         AIResponse response = client.parseResponse( TEXT_RESPONSE_JSON, MODEL_ID );
 
@@ -611,7 +608,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, THINKING_RESPONSE_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         AIResponse response = client.parseResponse(
                 THINKING_RESPONSE_JSON, MODEL_ID );
@@ -633,7 +630,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TOOL_USE_RESPONSE_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         AIResponse response = client.parseResponse(
                 TOOL_USE_RESPONSE_JSON, MODEL_ID );
@@ -654,7 +651,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, CACHED_RESPONSE_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         AIResponse response = client.parseResponse( CACHED_RESPONSE_JSON, MODEL_ID );
 
@@ -669,7 +666,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 401, AUTH_ERROR_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         AIResponse response = client.parseResponse( AUTH_ERROR_JSON, MODEL_ID );
 
@@ -685,7 +682,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 400, INVALID_REQUEST_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         AIResponse response = client.parseResponse(
                 INVALID_REQUEST_JSON, MODEL_ID );
@@ -705,7 +702,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
@@ -724,7 +721,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 401, AUTH_ERROR_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
@@ -751,12 +748,12 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, FILE_UPLOAD_RESPONSE_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         Path testFile = Path.of( "src", "test", "resources", "testdata", "claude-client", "test-upload.pdf" );
         Files.writeString( testFile, "dummy pdf content" );
 
-        String fileId = client.uploadFile( testFile, "fake-key" );
+        String fileId = client.uploadFile( "dummy contents".getBytes( StandardCharsets.UTF_8 ), "test-upload.pdf", "fake-key" );
 
         assertNotNull( fileId );
         assertTrue( fileId.startsWith( ANTHROPIC_FILE_ID_PREFIX ),
@@ -778,7 +775,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, FILE_LIST_RESPONSE_JSON ),
-                datapath, null );
+                TEST_DATA_DIR, null );
 
         var files = client.getFileList( "fake-key" );
 
@@ -832,8 +829,8 @@ public class ClaudeClientTest
     {
         CapturingClaudeClient claude = new CapturingClaudeClient();
         
-        com.passkeysoft.digitalsalon.dto.ToolDefinition readFile =
-                new com.passkeysoft.digitalsalon.dto.ToolDefinition(
+        ToolDefinition readFile =
+                new ToolDefinition(
                         "read_file",
                         "Reads a file from the working directory.",
                         new com.passkeysoft.digitalsalon.dto.ToolDefinition.InputSchema(
@@ -854,12 +851,12 @@ public class ClaudeClientTest
                 .tool( readFile )
                 .build();
         
-        writeJsonToFile( claude.lastRequestBody, "request-claude-with-tools.json" );
-        
         claude.send( request, toolConfig, MODEL_ID, "fake-key" );
         
         assertNotNull( claude.lastRequestBody );
-         assertTrue( claude.lastRequestBody.contains( "\"read_file\"" ),
+        writeJsonToFile( claude.lastRequestBody, "request-claude-with-tools.json" );
+        
+        assertTrue( claude.lastRequestBody.contains( "\"read_file\"" ),
                 "tools array must contain the read_file tool name" );
         assertTrue( claude.lastRequestBody.contains( "\"input_schema\"" ),
                 "tools array must contain input_schema" );
