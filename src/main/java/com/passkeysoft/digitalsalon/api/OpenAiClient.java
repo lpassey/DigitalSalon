@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.passkeysoft.digitalsalon.dto.*;
 
 import java.net.http.HttpClient;
@@ -12,6 +13,8 @@ import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
+
+import static com.passkeysoft.digitalsalon.persistence.ContributionManager.DEFAULT_SYSTEM_INSTRUCTION;
 
 
 /**
@@ -41,7 +44,7 @@ import java.util.*;
  *   <li>The matching tool result must be a {@code tool}-role message with a
  *       {@code tool_call_id} field whose value matches that {@code id}.</li>
  * </ul>
- * <p>{@link AIResponse.ToolCallResult#toolCallId} is populated from
+ * <p>{@link AIResponse#toolCallId} is populated from
  * {@code tool_calls[].id} in {@link #parseResponse}. The MCP persists this
  * in {@code ContributionRecord.toolCallId}, and {@code ContributionManager}
  * round-trips it via {@link ToolResultPart#toolCallId} when building the
@@ -97,43 +100,41 @@ public class OpenAiClient extends AIClient
     // camelCase — @JsonAlias provides fallback deserialization (§4.17).
     // Null fields are excluded from serialization via @JsonInclude(NON_NULL).
     // =========================================================================
-    
-    
+
+
     // -------------------------------------------------------------------------
     // Request wire-format classes
     // -------------------------------------------------------------------------
-    
+
     /**
      * Top-level Chat Completions API request body.
      * Wire format: {@code POST /v1/chat/completions}
      */
-    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonInclude( JsonInclude.Include.NON_NULL )
     static class ChatCompletionsRequest
     {
-        ChatCompletionsRequest()
-        {
-        }
-        
+        ChatCompletionsRequest() {}
+
         public String model;
-        
+
         @JsonProperty("max_tokens")
         public Integer maxTokens;
-        
+
         public List<ChatMessage> messages;
-        public Double temperature;
-        
-        @JsonProperty("top_p")
-        public Double topP;
-        
-        @JsonProperty("stop")
-        public List<String> stop;
-        
-        public List<ChatTool> tools;
-        
-        @JsonProperty("tool_choice")
-        public Object toolChoice;
+        public Double            temperature;
+
+        @JsonProperty( "top_p" )
+        public Double            topP;
+
+        @JsonProperty( "stop" )
+        public List<String>      stop;
+
+        public List<ChatTool>    tools;
+
+        @JsonProperty( "tool_choice" )
+        public Object            toolChoice;
     }
-    
+
     /**
      * A single message in the Chat Completions {@code messages} array.
      *
@@ -156,44 +157,44 @@ public class OpenAiClient extends AIClient
      * and a {@code List} as a JSON array, which is the correct wire
      * behaviour for both cases.</p>
      */
-    
+    @JsonInclude( JsonInclude.Include.NON_NULL )
     static class ChatMessage
     {
         ChatMessage()
         {
         }
-        
+
         public String role;
-        
+
         @JsonInclude(JsonInclude.Include.ALWAYS)
         public Object content;
-        
+
         @JsonInclude(JsonInclude.Include.NON_NULL)
         @JsonProperty("tool_calls")
         public List<ChatToolCall> tool_calls;
-        
+
         @JsonInclude(JsonInclude.Include.NON_NULL)
         @JsonProperty("tool_call_id")
         public String tool_call_id;
-        
+
         // Static factory helpers for clean message construction
-        
+
         static ChatMessage system( String text )
         {
             ChatMessage msg = new ChatMessage();
-            msg.role = "system";
+            msg.role    = "system";
             msg.content = text;
             return msg;
         }
-        
+
         static ChatMessage userText( String text )
         {
             ChatMessage msg = new ChatMessage();
-            msg.role = "user";
+            msg.role    = "user";
             msg.content = text;
             return msg;
         }
-        
+
         static ChatMessage assistantText( String text )
         {
             ChatMessage msg = new ChatMessage();
@@ -201,7 +202,7 @@ public class OpenAiClient extends AIClient
             msg.content = text;
             return msg;
         }
-        
+
         static ChatMessage assistantToolCalls( List<ChatToolCall> toolCalls )
         {
             ChatMessage msg = new ChatMessage();
@@ -210,7 +211,7 @@ public class OpenAiClient extends AIClient
             msg.tool_calls = toolCalls;
             return msg;
         }
-        
+
         static ChatMessage toolResult( String toolCallId, String resultContent )
         {
             ChatMessage msg = new ChatMessage();
@@ -220,7 +221,7 @@ public class OpenAiClient extends AIClient
             return msg;
         }
     }
-    
+
     /**
      * A single tool call in an {@code assistant} message's {@code tool_calls}
      * array.
@@ -232,22 +233,16 @@ public class OpenAiClient extends AIClient
     @JsonInclude(JsonInclude.Include.NON_NULL)
     static class ChatToolCall
     {
-        ChatToolCall()
-        {
-        }
-        
-        /**
-         * Unique tool call ID assigned by the model.
-         */
-        public String id;
-        
-        /**
-         * Always {@code "function"} for function-type tool calls.
-         */
-        public String type;
-        
+        ChatToolCall() {}
+
+        /** Unique tool call ID assigned by the model. */
+        public String           id;
+
+        /** Always {@code "function"} for function-type tool calls. */
+        public String           type;
+
         public ChatFunctionCall function;
-        
+
         ChatToolCall( String id, String functionName, String argumentsJson )
         {
             this.id = id;
@@ -255,104 +250,90 @@ public class OpenAiClient extends AIClient
             this.function = new ChatFunctionCall( functionName, argumentsJson );
         }
     }
-    
+
     /**
      * The function call details embedded in a {@link ChatToolCall}.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     static class ChatFunctionCall
     {
-        ChatFunctionCall()
-        {
-        }
-        
+        ChatFunctionCall() {}
+
         public String name;
-        
+
         /**
          * Function arguments as a JSON-encoded string. OpenAI represents
          * arguments as a JSON string rather than a parsed object.
          */
         public String arguments;
-        
+
         ChatFunctionCall( String name, String arguments )
         {
             this.name = name;
             this.arguments = arguments;
         }
     }
-    
+
     /**
      * A tool definition in the Chat Completions {@code tools} array.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     static class ChatTool
     {
-        ChatTool()
-        {
-        }
-        
-        /**
-         * Always {@code "function"} for function-type tools.
-         */
-        public String type;
-        
+        ChatTool() {}
+
+        /** Always {@code "function"} for function-type tools. */
+        public String           type;
+
         public ChatToolFunction function;
-        
+
         ChatTool( String name, String description, Map<String, Object> parameters )
         {
-            this.type = "function";
+            this.type     = "function";
             this.function = new ChatToolFunction( name, description, parameters );
         }
     }
-    
+
     /**
      * The function definition embedded in a {@link ChatTool}.
      */
-    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonInclude( JsonInclude.Include.NON_NULL )
     static class ChatToolFunction
     {
-        ChatToolFunction()
-        {
-        }
-        
-        public String name;
-        public String description;
+        ChatToolFunction() {}
+
+        public String              name;
+        public String              description;
         public Map<String, Object> parameters;
-        
+
         ChatToolFunction( String name, String description,
-                Map<String, Object> parameters )
+                          Map<String, Object> parameters )
         {
-            this.name = name;
+            this.name        = name;
             this.description = description;
-            this.parameters = parameters;
+            this.parameters  = parameters;
         }
     }
-    
+
     /**
      * A content block in a {@code user} message that contains a file
      * reference. Used when a user message includes a file attachment
      * alongside or instead of plain text.
      */
-    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonInclude( JsonInclude.Include.NON_NULL )
     static class ChatContentBlock
     {
-        ChatContentBlock()
-        {
-        }
-        
-        /**
-         * Block type: {@code "text"} or {@code "image_url"}.
-         */
-        public String type;
-        
-        /**
-         * For {@code type=text}: the text content.
-         */
-        public String text;
-        
-        @JsonProperty("image_url")
+        ChatContentBlock() {}
+
+        /** Block type: {@code "text"} or {@code "image_url"}. */
+        public String      type;
+
+        /** For {@code type=text}: the text content. */
+        public String      text;
+
+        @JsonProperty( "image_url" )
         public ChatImageUrl imageUrl;
-        
+
         static ChatContentBlock text( String text )
         {
             ChatContentBlock block = new ChatContentBlock();
@@ -360,16 +341,16 @@ public class OpenAiClient extends AIClient
             block.text = text;
             return block;
         }
-        
+
         static ChatContentBlock imageUrl( String url )
         {
             ChatContentBlock block = new ChatContentBlock();
-            block.type = "image_url";
+            block.type     = "image_url";
             block.imageUrl = new ChatImageUrl( url );
             return block;
         }
     }
-    
+
     /**
      * An image URL reference in a {@link ChatContentBlock}.
      */
@@ -379,23 +360,23 @@ public class OpenAiClient extends AIClient
         ChatImageUrl()
         {
         }
-        
+
         public String url;
-        
+
         ChatImageUrl( String url )
         {
             this.url = url;
         }
     }
-    
-    
+
+
     // -------------------------------------------------------------------------
     // Response wire-format classes
     //
     // Specified from OpenAI documentation. Will be corrected empirically
     // against real API responses per §4.14.
     // -------------------------------------------------------------------------
-    
+
     /**
      * Top-level Chat Completions API response body.
      */
@@ -405,30 +386,30 @@ public class OpenAiClient extends AIClient
         ChatCompletionsResponse()
         {
         }
-        
+
         /**
          * Unique completion ID, e.g. {@code "chatcmpl-abc123"}.
          */
         public String id;
-        
+
         /**
          * Always {@code "chat.completion"} for successful responses.
          */
         public String object;
-        
+
         /**
          * The model that generated this response.
          */
         public String model;
-        
+
         /**
          * One or more response candidates. We use only {@code choices[0]}.
          */
         public List<ChatChoice> choices;
-        
+
         public ChatUsage usage;
     }
-    
+
     /**
      * A single choice (candidate) in the Chat Completions response.
      */
@@ -438,10 +419,10 @@ public class OpenAiClient extends AIClient
         ChatChoice()
         {
         }
-        
+
         public int index;
         public ChatMessage message;
-        
+
         /**
          * Reason the model stopped generating. Typical values:
          * {@code "stop"}, {@code "tool_calls"}, {@code "length"},
@@ -451,7 +432,7 @@ public class OpenAiClient extends AIClient
         @JsonAlias("finishReason")
         public String finishReason;
     }
-    
+
     /**
      * Token usage metadata from a Chat Completions response.
      */
@@ -461,21 +442,21 @@ public class OpenAiClient extends AIClient
         ChatUsage()
         {
         }
-        
+
         @JsonProperty("prompt_tokens")
         @JsonAlias("promptTokens")
         public Integer promptTokens;
-        
+
         @JsonProperty("completion_tokens")
         @JsonAlias("completionTokens")
         public Integer completionTokens;
-        
+
         @JsonProperty("total_tokens")
         @JsonAlias("totalTokens")
         public Integer totalTokens;
     }
-    
-    
+
+
     // -------------------------------------------------------------------------
     // PHASE 2 — Responses API request wire-format classes (commented out)
     //
@@ -605,8 +586,8 @@ public class OpenAiClient extends AIClient
 //            this.parameters  = parameters;
 //        }
 //    }
-    
-    
+
+
     // -------------------------------------------------------------------------
     // PHASE 2 — Responses API response wire-format classes (commented out)
     // -------------------------------------------------------------------------
@@ -688,12 +669,12 @@ public class OpenAiClient extends AIClient
 //        @JsonAlias( "outputTokens" )
 //        public Integer outputTokens;
 //    }
-    
-    
+
+
     // -------------------------------------------------------------------------
     // Shared error response — same shape for all non-200 responses
     // -------------------------------------------------------------------------
-    
+
     /**
      * OpenAI error response body. Returned for all non-200 HTTP responses.
      */
@@ -703,10 +684,10 @@ public class OpenAiClient extends AIClient
         OpenAiErrorResponse()
         {
         }
-        
+
         public OpenAiError error;
     }
-    
+
     /**
      * The error detail object within an {@link OpenAiErrorResponse}.
      */
@@ -716,17 +697,17 @@ public class OpenAiClient extends AIClient
         OpenAiError()
         {
         }
-        
+
         public String message;
         public String type;
         public String code;
     }
-    
-    
+
+
     // =========================================================================
     // Constants
     // =========================================================================
-    
+
     /**
      * Default Chat Completions endpoint. May be overridden at the model
      * registry level — e.g. to point at OpenRouter instead of OpenAI
@@ -734,30 +715,30 @@ public class OpenAiClient extends AIClient
      */
     static final String CHAT_COMPLETIONS_ENDPOINT =
             "https://api.openai.com/v1/chat/completions";
-    
+
     // PHASE 2: Responses API endpoint
     static final String RESPONSES_API_ENDPOINT =
             "https://api.openai.com/v1/responses";
-    
+
     /**
      * Files API endpoint for upload and list operations.
      */
     static final String OPENAI_FILES_ENDPOINT =
             "https://api.openai.com/v1/files";
-    
+
     private static final int DEFAULT_MAX_TOKENS = 8192;
-    
+
     /**
      * Boundary string for multipart/form-data file upload requests.
      * Must be unique and must not appear in any uploaded file content.
      */
     private static final String MULTIPART_BOUNDARY = "DigitalSalonBoundary42";
-    
-    
+
+
     // =========================================================================
     // Constructors
     // =========================================================================
-    
+
     /**
      * Production constructor.
      */
@@ -765,12 +746,12 @@ public class OpenAiClient extends AIClient
     {
         super( httpClient, programDataDirectory, endpoint );
     }
-    
-    
+
+
     // =========================================================================
     // AIClient abstract method implementations
     // =========================================================================
-    
+
     /**
      * Returns the Chat Completions endpoint URL.
      *
@@ -797,7 +778,7 @@ public class OpenAiClient extends AIClient
         }
         return CHAT_COMPLETIONS_ENDPOINT;
     }
-    
+
     /**
      * Builds the Chat Completions JSON request body from a canonical
      * {@link AIRequest} and {@link GenerationConfig}.
@@ -831,6 +812,7 @@ public class OpenAiClient extends AIClient
     protected String buildRequestBody( AIRequest aiRequest,
             GenerationConfig generationConfig,
             String modelId,
+            int modelParticipantId,
             String apiKey )
     {
         // Compute which tool call IDs are owned by the target model.
@@ -840,25 +822,25 @@ public class OpenAiClient extends AIClient
         // the target model.
         java.util.Set<String> ownedToolCallIds =
                 computeOwnedToolCallIds( aiRequest, modelId );
-        
+
         List<ChatMessage> rawMessages = new ArrayList<>();
-        
+
         // System instruction is the first message, before all turns.
-        if (aiRequest.systemInstruction != null
-                && !aiRequest.systemInstruction.isBlank())
+//        if (aiRequest.systemInstruction != null
+//                && !aiRequest.systemInstruction.isBlank())
         {
-            rawMessages.add( ChatMessage.system( aiRequest.systemInstruction ) );
+            rawMessages.add( ChatMessage.system( DEFAULT_SYSTEM_INSTRUCTION ) );
         }
-        
+
         for (Exchange exchange : aiRequest.exchanges)
         {
             rawMessages.addAll(
                     buildChatMessages( exchange, modelId, ownedToolCallIds ) );
         }
-        
+
         List<ChatMessage> messages = collapseMessages( rawMessages );
         ensureFirstNonSystemIsUser( messages );
-        
+
         ChatCompletionsRequest request = new ChatCompletionsRequest();
         request.model = modelId;
         request.maxTokens = resolveMaxTokens( generationConfig );
@@ -869,20 +851,20 @@ public class OpenAiClient extends AIClient
                        ? generationConfig.topP : null;
         request.stop = generationConfig != null
                        ? generationConfig.stopSequences : null;
-        
-        if (aiRequest.tools != null && !aiRequest.tools.isEmpty())
+
+        if (generationConfig.tools != null && !generationConfig.tools.isEmpty())
         {
-            request.tools = buildChatTools( aiRequest.tools );
+            request.tools = buildChatTools( generationConfig.tools );
         }
-        
+
         if (generationConfig != null && generationConfig.toolChoice != null)
         {
             request.toolChoice = buildToolChoice( generationConfig );
         }
-        
+
         return toJson( request );
     }
-    
+
     /**
      * Parses the Chat Completions JSON response body into a canonical
      * {@link AIResponse}.
@@ -894,7 +876,7 @@ public class OpenAiClient extends AIClient
      *
      * <p>Tool calls are extracted from
      * {@code choices[0].message.tool_calls[]} with the {@code id} field
-     * stored as {@link AIResponse.ToolCallResult#toolCallId}. Text is
+     * stored as {@link AIResponse#toolCallId}. Text is
      * extracted from {@code choices[0].message.content}.</p>
      *
      * @param rawResponseBody the raw JSON string from OpenAI
@@ -919,83 +901,85 @@ public class OpenAiClient extends AIClient
                                 errorCheck.error.type ),
                         errorCheck.error.message, responseId() );
             }
-            
+
             ChatCompletionsResponse response =
                     fromJson( rawResponseBody, ChatCompletionsResponse.class );
-            
-            if (response == null)
+
+            if ( response == null )
             {
                 return AIResponse.forFailure( modelId, "PARSE_ERROR",
                         "Failed to deserialize Chat Completions response", responseId() );
             }
-            
+
             if (response.choices == null || response.choices.isEmpty())
             {
                 return AIResponse.forFailure( modelId, "INVALID_REQUEST",
                         "Response contained no choices: " + rawResponseBody, responseId() );
             }
-            
+
             ChatChoice choice = response.choices.getFirst();
-            
+
             if ("content_filter".equals( choice.finishReason ))
             {
                 return AIResponse.forFailure( modelId, "SAFETY_BLOCK",
                         "Response blocked by content filter.", responseId() );
             }
-            
+
             ChatMessage message = choice.message;
             if (message == null)
             {
                 return AIResponse.forFailure( modelId, "INVALID_REQUEST",
                         "Choice contained no message.", responseId() );
             }
-            
-            List<AIResponse.ToolCallResult> toolCalls = new ArrayList<>();
-            String responseText = null;
-            
-            if (message.tool_calls != null && !message.tool_calls.isEmpty())
+
+            String toolCallId   = null;
+            String toolName     = null;
+            String argumentsJson = null;
+            String responseText  = null;
+
+            if ( message.tool_calls != null && !message.tool_calls.isEmpty() )
             {
-                for (ChatToolCall tc : message.tool_calls)
+                // Only the first tool call per response — per design, one tool
+                // call per MCP loop iteration.
+                ChatToolCall tc = message.tool_calls.getFirst();
+                if ( tc.function != null && tc.function.name != null )
                 {
-                    if (tc.function != null && tc.function.name != null)
-                    {
-                        toolCalls.add( new AIResponse.ToolCallResult(
-                                tc.id,
-                                tc.function.name,
-                                tc.function.arguments ) );
-                    }
+                    toolCallId    = tc.id;
+                    toolName      = tc.function.name;
+                    argumentsJson = tc.function.arguments;
                 }
             }
-            
-            if (message.content instanceof String text && !text.isBlank())
-            {
+
+            if ( message.content instanceof String text && !text.isBlank() )
                 responseText = text;
-            }
-            
-            int inputTokens = 0;
-            int outputTokens = 0;
-            if (response.usage != null)
-            {
-                inputTokens = nvl( response.usage.promptTokens );
-                outputTokens = nvl( response.usage.completionTokens );
-            }
-            
+
             // Chat Completions does not produce thought signatures or
             // grounding metadata. cachedTokens is always 0 — OpenAI's
             // prompt caching is automatic and not reported separately
             // in the standard usage object.
-            if (!toolCalls.isEmpty())
+
+            int inputTokens  = 0;
+            int outputTokens = 0;
+            if ( response.usage != null )
             {
-                return AIResponse.forToolCalls( modelId, toolCalls, responseText,
-                        null,        /* thoughtSignature */
+                inputTokens  = nvl( response.usage.promptTokens );
+                outputTokens = nvl( response.usage.completionTokens );
+            }
+
+            if ( null != toolName )
+            {
+                return AIResponse.forToolCalls( modelId,
+                        toolCallId, toolName, argumentsJson, responseText,
+                        null,        /* thoughtSignature — not applicable */
                         response.id,
                         inputTokens, outputTokens, 0 );
             }
-            
+
             return AIResponse.forText( modelId, responseText,
-                    null,        /* thoughtSignature */
+                    null,        /* thoughtSignature — not applicable */
                     response.id,
                     inputTokens, outputTokens, 0 );
+
         }
         catch (Exception exception)
         {
@@ -1004,7 +988,7 @@ public class OpenAiClient extends AIClient
                             + exception.getMessage(), responseId() );
         }
     }
-    
+
     /**
      * Builds the HTTP request with OpenAI-specific headers.
      *
@@ -1025,7 +1009,7 @@ public class OpenAiClient extends AIClient
                 .POST( HttpRequest.BodyPublishers.ofString( requestBody ) )
                 .build();
     }
-    
+
     /**
      * Uploads a file to the OpenAI Files API and returns the file ID.
      *
@@ -1036,29 +1020,16 @@ public class OpenAiClient extends AIClient
      * {@code "file-abc123"} — which is returned as the provider file
      * reference and stored in the MCP's file ID cache.</p>
      *
-     * @param localFilePath the absolute path of the file to upload
+     * @param fileName the absolute path of the file to upload
      * @param apiKey        the OpenAI API key
      * @return the OpenAI file ID string, e.g. {@code "file-abc123"}
-     * @throws RuntimeException if the upload fails
+     * @throws ProviderFileException if the upload fails
      */
     @Override
-    public String uploadFile( Path localFilePath, String apiKey )
+    public String uploadFile( byte[] contents, String fileName, String apiKey ) throws ProviderFileException
     {
-        String displayName = localFilePath.getFileName().toString();
-        String mimeType = MimeTypeDetector.getMimeType( localFilePath.toFile() );
-        
-        byte[] fileBytes;
-        try
-        {
-            fileBytes = java.nio.file.Files.readAllBytes( localFilePath );
-        }
-        catch (java.io.IOException e)
-        {
-            throw new RuntimeException(
-                    "uploadFile: failed to read " + localFilePath
-                            + ": " + e.getMessage(), e );
-        }
-        
+        String mimeType = MimeTypeDetector.getMimeType( contents, fileName );
+
         // Build multipart/form-data body manually — HttpClient has no
         // built-in multipart support.
         // Body structure:
@@ -1073,7 +1044,7 @@ public class OpenAiClient extends AIClient
         //   {file bytes}
         //   --boundary--
         String crlf = "\r\n";
-        
+
         StringBuilder headerBuilder = new StringBuilder();
         headerBuilder.append( "--" ).append( MULTIPART_BOUNDARY ).append( crlf );
         headerBuilder.append( "Content-Disposition: form-data; name=\"purpose\"" )
@@ -1081,27 +1052,27 @@ public class OpenAiClient extends AIClient
         headerBuilder.append( "assistants" ).append( crlf );
         headerBuilder.append( "--" ).append( MULTIPART_BOUNDARY ).append( crlf );
         headerBuilder.append( "Content-Disposition: form-data; name=\"file\"; " )
-                .append( "filename=\"" ).append( displayName ).append( "\"" )
+                .append( "filename=\"" ).append( fileName ).append( "\"" )
                 .append( crlf );
         headerBuilder.append( "Content-Type: " ).append( mimeType )
                 .append( crlf ).append( crlf );
-        
+
         String footer = crlf + "--" + MULTIPART_BOUNDARY + "--" + crlf;
-        
+
         byte[] headerBytes = headerBuilder.toString()
                 .getBytes( java.nio.charset.StandardCharsets.UTF_8 );
         byte[] footerBytes = footer
                 .getBytes( java.nio.charset.StandardCharsets.UTF_8 );
-        
+
         byte[] body = new byte[
-                headerBytes.length + fileBytes.length + footerBytes.length];
+                headerBytes.length + contents.length + footerBytes.length];
         System.arraycopy( headerBytes, 0, body, 0,
                 headerBytes.length );
-        System.arraycopy( fileBytes, 0, body, headerBytes.length,
-                fileBytes.length );
-        System.arraycopy( footerBytes, 0, body, headerBytes.length + fileBytes.length,
+        System.arraycopy( contents, 0, body, headerBytes.length,
+                contents.length );
+        System.arraycopy( footerBytes, 0, body, headerBytes.length + contents.length,
                 footerBytes.length );
-        
+
         HttpRequest request = HttpRequest.newBuilder()
                 .uri( java.net.URI.create( OPENAI_FILES_ENDPOINT ) )
                 .header( "Content-Type",
@@ -1110,7 +1081,7 @@ public class OpenAiClient extends AIClient
                 .timeout( Duration.ofSeconds( 300 ) )
                 .POST( HttpRequest.BodyPublishers.ofByteArray( body ) )
                 .build();
-        
+
         HttpResponse<String> response;
         try
         {
@@ -1119,44 +1090,44 @@ public class OpenAiClient extends AIClient
         }
         catch (Exception e)
         {
-            throw new RuntimeException(
-                    "uploadFile: HTTP request failed for " + displayName
+            throw new ProviderFileException(
+                    "uploadFile: HTTP request failed for " + fileName
                             + ": " + e.getMessage(), e );
         }
-        
+
         String responseBody = response.body();
         if (response.statusCode() != 200)
         {
-            throw new RuntimeException(
+            throw new ProviderFileException(
                     "uploadFile: Files API returned HTTP "
-                            + response.statusCode() + " for " + displayName
+                            + response.statusCode() + " for " + fileName
                             + ": " + responseBody );
         }
-        
+
         try
         {
             @SuppressWarnings("unchecked")
             Map<String, Object> responseMap =
                     MAPPER.readValue( responseBody, Map.class );
-            
+
             Object id = responseMap.get( "id" );
             if (id instanceof String fileId)
             {
                 return fileId;
             }
-            
-            throw new RuntimeException(
+
+            throw new ProviderFileException(
                     "uploadFile: response missing id field for "
-                            + displayName + ": " + responseBody );
+                            + fileName + ": " + responseBody );
         }
         catch (com.fasterxml.jackson.core.JsonProcessingException e)
         {
-            throw new RuntimeException(
+            throw new ProviderFileException(
                     "uploadFile: failed to parse upload response for "
-                            + displayName + ": " + e.getMessage(), e );
+                            + fileName + ": " + e.getMessage(), e );
         }
     }
-    
+
     /**
      * Returns all files currently stored on the OpenAI Files API.
      *
@@ -1184,6 +1155,7 @@ public class OpenAiClient extends AIClient
      */
     @Override
     public List<ProviderFile> getFileList( String apiKey )
+            throws ProviderFileException
     {
         HttpRequest request = HttpRequest.newBuilder()
                 .uri( java.net.URI.create( OPENAI_FILES_ENDPOINT ) )
@@ -1191,7 +1163,7 @@ public class OpenAiClient extends AIClient
                 .timeout( Duration.ofSeconds( 30 ) )
                 .GET()
                 .build();
-        
+
         HttpResponse<String> response;
         try
         {
@@ -1200,28 +1172,28 @@ public class OpenAiClient extends AIClient
         }
         catch (Exception e)
         {
-            throw new RuntimeException(
+            throw new ProviderFileException(
                     "getFileList: request failed: " + e.getMessage(), e );
         }
-        
+
         String body = response.body();
         if (response.statusCode() != 200)
         {
-            throw new RuntimeException(
+            throw new ProviderFileException(
                     "getFileList: Files API returned HTTP "
                             + response.statusCode() + ": " + body );
         }
-        
+
         try
         {
             @SuppressWarnings("unchecked")
             Map<String, Object> responseMap =
                     MAPPER.readValue( body, Map.class );
-            
+
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> data =
                     (List<Map<String, Object>>) responseMap.get( "data" );
-            
+
             List<ProviderFile> files = new ArrayList<>();
             if (data != null)
             {
@@ -1230,7 +1202,7 @@ public class OpenAiClient extends AIClient
                     String id = stringField( file, "id" );
                     String filename = stringField( file, "filename" );
                     String purpose = stringField( file, "purpose" );
-                    
+
                     if (id != null && filename != null)
                     {
                         // OpenAI files have no separate URI — the id is the
@@ -1247,30 +1219,30 @@ public class OpenAiClient extends AIClient
             }
             return Collections.unmodifiableList( files );
         }
-        catch (com.fasterxml.jackson.core.JsonProcessingException e)
+        catch (JsonProcessingException e)
         {
-            throw new RuntimeException(
+            throw new ProviderFileException(
                     "getFileList: failed to parse response: "
                             + e.getMessage(), e );
         }
     }
-    
+
     @Override
     protected String getCachedFileKey( String localFilePath )
     {
         return "";
     }
-    
+
     @Override
     protected void cacheFileKey( String localFilePath, String fileKey )
     {
-    
+
     }
-    
+
     // =========================================================================
     // Private — API selection predicate
     // =========================================================================
-    
+
     /**
      * Returns true if the model should use the Responses API rather than the
      * Chat Completions API.
@@ -1292,16 +1264,16 @@ public class OpenAiClient extends AIClient
         return modelId.startsWith( "o3" )
                 || modelId.startsWith( "o4" );
     }
-    
-    
+
+
     // =========================================================================
     // Private — tool ownership
     // =========================================================================
-    
+
     /**
      * Returns the set of tool call IDs owned by the target model.
      *
-     * <p>A tool call is owned if its {@link ToolCallPart#modelId} matches
+     * <p>A tool call is owned if its {@link Part#participantId} matches
      * the target model. Owned tool calls are emitted as structured
      * {@code tool_calls} / {@code tool} message pairs. Foreign-model tool
      * calls are flattened to descriptive text in user-role messages,
@@ -1334,12 +1306,12 @@ public class OpenAiClient extends AIClient
         }
         return Collections.unmodifiableSet( owned );
     }
-    
-    
+
+
     // =========================================================================
     // Private — message construction
     // =========================================================================
-    
+
     /**
      * Translates an Exchange into one or more {@link ChatMessage}s.
      *
@@ -1355,7 +1327,7 @@ public class OpenAiClient extends AIClient
             Set<String> ownedToolCallIds )
     {
         List<ChatMessage> messages = new ArrayList<>();
-        
+
         for (Part part : exchange.parts)
         {
             if (part instanceof FileReferencePart fileRef)
@@ -1420,10 +1392,10 @@ public class OpenAiClient extends AIClient
                         formatAsMessage( part ) ) );
             }
         }
-        
+
         return messages;
     }
-    
+
     /**
      * Collapses consecutive same-role messages by merging their text content.
      *
@@ -1440,7 +1412,7 @@ public class OpenAiClient extends AIClient
     private List<ChatMessage> collapseMessages( List<ChatMessage> raw )
     {
         List<ChatMessage> result = new ArrayList<>();
-        
+
         for (ChatMessage current : raw)
         {
             if (result.isEmpty())
@@ -1448,22 +1420,22 @@ public class OpenAiClient extends AIClient
                 result.add( shallowCopy( current ) );
                 continue;
             }
-            
+
             ChatMessage last = result.getLast();
-            
+
             // Never collapse tool messages or assistant messages with
             // tool_calls — both kinds must remain structurally distinct.
             boolean lastIsSpecial = "tool".equals( last.role )
                     || (last.tool_calls != null && !last.tool_calls.isEmpty());
             boolean currentIsSpecial = "tool".equals( current.role )
                     || (current.tool_calls != null && !current.tool_calls.isEmpty());
-            
+
             if (lastIsSpecial || currentIsSpecial)
             {
                 result.add( shallowCopy( current ) );
                 continue;
             }
-            
+
             if (last.role.equals( current.role )
                     && last.content instanceof String lastText
                     && current.content instanceof String currentText)
@@ -1476,10 +1448,10 @@ public class OpenAiClient extends AIClient
                 result.add( shallowCopy( current ) );
             }
         }
-        
+
         return result;
     }
-    
+
     /**
      * Ensures the first non-system message in the list is a {@code user}
      * message. If it is an {@code assistant} message, a synthetic user
@@ -1495,7 +1467,7 @@ public class OpenAiClient extends AIClient
             {
                 continue;
             }
-            
+
             if ("assistant".equals( role ))
             {
                 messages.add( i, ChatMessage.userText(
@@ -1504,16 +1476,16 @@ public class OpenAiClient extends AIClient
             }
             return;
         }
-        
+
         // All messages were system messages or the list was empty.
         messages.add( ChatMessage.userText( "[System: empty conversation]" ) );
     }
-    
-    
+
+
     // =========================================================================
     // Private — tool definitions and choice
     // =========================================================================
-    
+
     /**
      * Builds the Chat Completions {@code tools} array from the provided
      * tool definitions.
@@ -1530,28 +1502,51 @@ public class OpenAiClient extends AIClient
         for (ToolDefinition td : toolDefinitions)
         {
             if (td.name == null || td.name.isBlank()) continue;
-            
-            Map<String, Object> parameters = null;
-            if (td.schemaJson != null && !td.schemaJson.isBlank())
+
+            // Translate InputSchema to the Chat Completions wire-format
+            // parameters map:
+            // { "type": "object",
+            //   "properties": { "path": { "type": "string",
+            //                             "description": "..." } },
+            //   "required": [ "path" ] }
+            Map<String, Object> parameters;
+            if ( td.arguments != null )
             {
-                try
+                parameters = new LinkedHashMap<>();
+                parameters.put( "type", "object" );
+
+                if (   td.arguments.parameters != null
+                        && !td.arguments.parameters.isEmpty() )
                 {
-                    parameters = MAPPER.readValue( td.schemaJson, Map.class );
+                    Map<String, Object> properties = new LinkedHashMap<>();
+                    for ( Map.Entry<String, ToolDefinition.InputSchema.ParameterDescriptor>
+                            entry : td.arguments.parameters.entrySet() )
+                    {
+                        Map<String, String> propDef = new LinkedHashMap<>();
+                        propDef.put( "type", entry.getValue().type );
+                        if (   entry.getValue().description != null
+                                && !entry.getValue().description.isBlank() )
+                            propDef.put( "description", entry.getValue().description );
+                        properties.put( entry.getKey(), propDef );
+                    }
+                    parameters.put( "properties", properties );
                 }
-                catch (Exception ignored)
-                { /* fall through to minimal schema */ }
+
+                if (   td.arguments.required != null
+                        && !td.arguments.required.isEmpty() )
+                    parameters.put( "required", td.arguments.required );
             }
-            if (parameters == null)
+            else
             {
-                parameters = Map.of( "type", "object",
-                        "properties", Map.of() );
+                // No schema defined — emit minimal object schema.
+                parameters = Map.of( "type", "object", "properties", Map.of() );
             }
-            
+
             tools.add( new ChatTool( td.name, td.description, parameters ) );
         }
         return tools;
     }
-    
+
     /**
      * Builds the Chat Completions {@code tool_choice} value from
      * {@link GenerationConfig}.
@@ -1582,12 +1577,12 @@ public class OpenAiClient extends AIClient
                             : "" ) );
         };
     }
-    
-    
+
+
     // =========================================================================
     // Private — error code mapping
     // =========================================================================
-    
+
     /**
      * Maps OpenAI error {@code code} and {@code type} strings to canonical
      * Digital Salon failure reason codes.
@@ -1626,12 +1621,12 @@ public class OpenAiClient extends AIClient
         }
         return "INVALID_REQUEST";
     }
-    
-    
+
+
     // =========================================================================
     // Private — helpers
     // =========================================================================
-    
+
     /**
      * Extracts the args map from a tool parameters JSON string.
      *
@@ -1661,7 +1656,7 @@ public class OpenAiClient extends AIClient
             return Map.of();
         }
     }
-    
+
     /**
      * Renders a foreign-model {@link ToolCallPart} as descriptive text
      * for a user-role message. The target model sees a record of what
@@ -1676,7 +1671,7 @@ public class OpenAiClient extends AIClient
                 + " invoked tool '" + toolCall.toolName
                 + "' with arguments: " + args + "]";
     }
-    
+
     /**
      * Renders a foreign-model {@link ToolResultPart} as descriptive text
      * for a user-role message. Pairs with {@link #flattenToolCallToText}
@@ -1691,7 +1686,7 @@ public class OpenAiClient extends AIClient
                 + (toolResult.isError ? " an error" : "")
                 + ": " + result + "]";
     }
-    
+
     /**
      * Returns a shallow copy of a ChatMessage to avoid list aliasing.
      */
@@ -1704,7 +1699,7 @@ public class OpenAiClient extends AIClient
         copy.tool_call_id = original.tool_call_id;
         return copy;
     }
-    
+
     /**
      * Resolves max tokens from config, falling back to the default.
      */
@@ -1716,7 +1711,7 @@ public class OpenAiClient extends AIClient
         }
         return DEFAULT_MAX_TOKENS;
     }
-    
+
     /**
      * Retrieves a string value from a map by key; returns null if absent.
      */
@@ -1725,7 +1720,7 @@ public class OpenAiClient extends AIClient
         Object value = map.get( key );
         return value instanceof String ? (String) value : null;
     }
-    
+
     private static int nvl( Integer value )
     {
         return value != null ? value : 0;

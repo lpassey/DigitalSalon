@@ -9,6 +9,7 @@ import com.passkeysoft.digitalsalon.dto.*;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
@@ -641,6 +642,7 @@ public class ClaudeClient extends AIClient
     protected String buildRequestBody( AIRequest        aiRequest,
                                        GenerationConfig generationConfig,
                                        String           modelId,
+                                       int              modelParticipantId,
                                        String           apiKey )
     {
         boolean thinking = supportsThinking( modelId );
@@ -662,7 +664,7 @@ public class ClaudeClient extends AIClient
         
         for ( Exchange exchange : aiRequest.exchanges )
         {
-            String role = projectRole( exchange, modelId );
+            String role = projectRole( exchange, modelParticipantId );
 
             if ( "assistant".equals( role ) )
             {
@@ -783,8 +785,8 @@ public class ClaudeClient extends AIClient
             }
             
             // Tools &mdash; currently active tools only (no history re-declaration needed).
-            if (!aiRequest.tools.isEmpty())
-                request.tools = buildClaudeTools( aiRequest.tools );
+            if (generationConfig.tools != null && !generationConfig.tools.isEmpty())
+                request.tools = buildClaudeTools( generationConfig.tools );
             
             // Tool choice policy.
             if (generationConfig.toolChoice != null)
@@ -934,15 +936,15 @@ public class ClaudeClient extends AIClient
                 .POST( HttpRequest.BodyPublishers.ofString( requestBody ) )
                 .build();
     }
-
+    
     /**
      * Uploads a file to the Anthropic Files API and returns the file ID.
      *
      * <p>Uses a {@code multipart/form-data} POST to
      * {@code https://api.anthropic.com/v1/files}. The
      * {@code anthropic-beta: files-api-2025-04-14} header is required.
-     * The response JSON contains an {@code id} field &mdash; e.g.,
-     * {@code "file_011CNha8iCJcU1wXNR6q4V8w"} &mdash; which is returned as the
+     * The response JSON contains an {@code id} field — e.g.,
+     * {@code "file_011CNha8iCJcU1wXNR6q4V8w"} — which is returned as the
      * provider file reference for storage in the MCP's file ID cache.</p>
      *
      * <p>Unlike Gemini, Anthropic files do not expire automatically. They
@@ -954,67 +956,55 @@ public class ClaudeClient extends AIClient
      * be corrected empirically against real API responses when an API key
      * is available.</p>
      *
-     * @param localFilePath the absolute path of the file to upload
-     * @param apiKey        the Anthropic API key
+     * @param fileContent the raw file bytes to upload
+     * @param fileName    the display filename; used in the multipart header
+     *                    and for MIME type detection
+     * @param apiKey      the Anthropic API key
      * @return the Anthropic file ID string,
      *         e.g. {@code "file_011CNha8iCJcU1wXNR6q4V8w"}
      * @throws RuntimeException if the upload fails
      */
     @Override
-    public String uploadFile( Path localFilePath, String apiKey )
+    public String uploadFile( byte[] fileContent, String fileName, String apiKey )
     {
-        String displayName = localFilePath.getFileName().toString();
-        String mimeType    = MimeTypeDetector.getMimeType( localFilePath.toFile() );
-
-        byte[] fileBytes;
-        try
-        {
-            fileBytes = java.nio.file.Files.readAllBytes( localFilePath );
-        }
-        catch ( java.io.IOException e )
-        {
-            throw new RuntimeException(
-                    "uploadFile: failed to read " + localFilePath
-                    + ": " + e.getMessage(), e );
-        }
-
+        String mimeType = MimeTypeDetector.getMimeType( fileContent, fileName );
+        
         // Build multipart/form-data body. The Files API expects a single
         // "file" part containing the file bytes.
         String crlf = "\r\n";
-
+        
         StringBuilder headerBuilder = new StringBuilder()
                 .append( "--" ).append( MULTIPART_BOUNDARY ).append( crlf )
                 .append( "Content-Disposition: form-data; name=\"file\"; " )
-                     .append( "filename=\"" ).append( displayName ).append( "\"" ).append( crlf )
-                     .append( "Content-Type: " ).append( mimeType )
-                     .append( crlf ).append( crlf );
-
+                .append( "filename=\"" ).append( fileName ).append( "\"" ).append( crlf )
+                .append( "Content-Type: " ).append( mimeType )
+                .append( crlf ).append( crlf );
+        
         String footer = crlf + "--" + MULTIPART_BOUNDARY + "--" + crlf;
-
+        
         byte[] headerBytes = headerBuilder.toString()
                 .getBytes( java.nio.charset.StandardCharsets.UTF_8 );
         byte[] footerBytes = footer
                 .getBytes( java.nio.charset.StandardCharsets.UTF_8 );
-
+        
         byte[] body = new byte[
-                headerBytes.length + fileBytes.length + footerBytes.length ];
-        System.arraycopy( headerBytes, 0, body, 0,  headerBytes.length );
-        System.arraycopy( fileBytes,   0, body, headerBytes.length,
-                          fileBytes.length );
-        System.arraycopy( footerBytes, 0, body, headerBytes.length + fileBytes.length,
-                          footerBytes.length );
-
+                headerBytes.length + fileContent.length + footerBytes.length ];
+        System.arraycopy( headerBytes,  0, body, 0,                               headerBytes.length );
+        System.arraycopy( fileContent,  0, body, headerBytes.length,              fileContent.length );
+        System.arraycopy( footerBytes,  0, body, headerBytes.length + fileContent.length,
+                footerBytes.length );
+        
         HttpRequest request = HttpRequest.newBuilder()
                 .uri( java.net.URI.create( ANTHROPIC_FILES_ENDPOINT ) )
                 .header( "Content-Type",
-                         "multipart/form-data; boundary=" + MULTIPART_BOUNDARY )
+                        "multipart/form-data; boundary=" + MULTIPART_BOUNDARY )
                 .header( "x-api-key",         apiKey )
                 .header( "anthropic-version", ANTHROPIC_VERSION )
                 .header( "anthropic-beta",    ANTHROPIC_BETA_FILES )
                 .timeout( Duration.ofSeconds( 300 ) )
                 .POST( HttpRequest.BodyPublishers.ofByteArray( body ) )
                 .build();
-
+        
         HttpResponse<String> response;
         try
         {
@@ -1024,38 +1014,38 @@ public class ClaudeClient extends AIClient
         catch ( Exception e )
         {
             throw new RuntimeException(
-                    "uploadFile: HTTP request failed for " + displayName
-                    + ": " + e.getMessage(), e );
+                    "uploadFile: HTTP request failed for " + fileName
+                            + ": " + e.getMessage(), e );
         }
-
+        
         String responseBody = response.body();
         if ( response.statusCode() != 200 )
         {
             throw new RuntimeException(
                     "uploadFile: Files API returned HTTP "
-                    + response.statusCode() + " for " + displayName
-                    + ": " + responseBody );
+                            + response.statusCode() + " for " + fileName
+                            + ": " + responseBody );
         }
-
+        
         try
         {
             ClaudeFileObject fileObject =
                     fromJson( responseBody, ClaudeFileObject.class );
-
+            
             if ( null == fileObject || null == fileObject.id )
             {
                 throw new RuntimeException(
                         "uploadFile: response missing id field for "
-                        + displayName + ": " + responseBody );
+                                + fileName + ": " + responseBody );
             }
-
+            
             return fileObject.id;
         }
         catch ( Exception e )
         {
             throw new RuntimeException(
                     "uploadFile: failed to parse upload response for "
-                    + displayName + ": " + e.getMessage(), e );
+                            + fileName + ": " + e.getMessage(), e );
         }
     }
 
@@ -1224,15 +1214,15 @@ public class ClaudeClient extends AIClient
      * ToolCallPart with matching modelId &rarr; assistant.
      * Everything else &rarr; user (will be collapsed into XML narrative).
      */
-    private String projectRole( Exchange exchange, String targetModelId )
+    private String projectRole( Exchange exchange, int targetModelId )
     {
         for ( Part part : exchange.parts )
         {
             if ( part instanceof AiResponsePart aiPart
-                    && targetModelId.equals( aiPart.modelId ) )
+                    && targetModelId == aiPart.participantId )
                 return "assistant";
             if ( part instanceof ToolCallPart tcp
-                    && targetModelId.equals( tcp.participantId ) )
+                    && targetModelId == tcp.participantId )
                 // For ToolCallParts the participantId is the modelId
                 return "assistant";
         }

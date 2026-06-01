@@ -1,5 +1,7 @@
 package com.passkeysoft.digitalsalon.api;
 
+import com.passkeysoft.digitalsalon.svn.FileStore;
+
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -13,7 +15,7 @@ public class MimeTypeDetector
     // considering offsets. For WAV/WEBP, we check up to 12 bytes. For MP4/MOV, 'ftyp' is at offset 4,
     // so we need to read at least 8 bytes.
     private static final int MAX_MAGIC_NUMBER_BYTES = 12;
-    
+
     /**
      * Represents a magic number entry for file type detection.
      * Contains the byte sequence to match, a corresponding mask for wildcard bytes,
@@ -25,7 +27,7 @@ public class MimeTypeDetector
         private final byte[] mask;
         private final String mimeType;
         private final int offset;
-        
+
         /**
          * Constructs a new MagicNumberEntry.
          *
@@ -48,7 +50,7 @@ public class MimeTypeDetector
             this.mimeType = mimeType;
             this.offset = offset;
         }
-        
+
         /**
          * Returns a defensive copy of the magic byte sequence.
          *
@@ -58,7 +60,7 @@ public class MimeTypeDetector
         {
             return Arrays.copyOf( magicBytes, magicBytes.length );
         }
-        
+
         /**
          * Returns a defensive copy of the mask.
          *
@@ -68,7 +70,7 @@ public class MimeTypeDetector
         {
             return Arrays.copyOf( mask, mask.length );
         }
-        
+
         /**
          * Returns the MIME type.
          *
@@ -78,7 +80,7 @@ public class MimeTypeDetector
         {
             return mimeType;
         }
-        
+
         /**
          * Returns the offset where the magic bytes should be found.
          *
@@ -89,7 +91,7 @@ public class MimeTypeDetector
             return offset;
         }
     }
-    
+
     /**
      * Creates a mask where all bytes are significant (0xFF).
      *
@@ -102,7 +104,7 @@ public class MimeTypeDetector
         Arrays.fill( mask, (byte) 0xFF );
         return mask;
     }
-    
+
     // Array of known magic number entries. Ordered by specificity or commonality if overlaps exist.
     private static final MagicNumberEntry[] MAGIC_NUMBER_ENTRIES = {
             // PNG: 8 bytes
@@ -134,7 +136,7 @@ public class MimeTypeDetector
                     "audio/mpeg", 0 ), // audio/mpeg is more general for MP3
             // MP3 (MPEG audio frame sync word - less reliable as it can appear later, but common at start): 2 bytes
             new MagicNumberEntry( new byte[]{(byte) 0xFF, (byte) 0xFB}, allSignificantMask( 2 ), "audio/mpeg", 0 ),
-            
+
             // WAV: RIFF at 0, WAVE at 8. (12 bytes total, 4 bytes in middle are size, so wildcard)
             new MagicNumberEntry(
                     new byte[]{(byte) 0x52, (byte) 0x49, (byte) 0x46, (byte) 0x46, 0x00, 0x00, 0x00, 0x00, (byte) 0x57, (byte) 0x41, (byte) 0x56, (byte) 0x45},
@@ -154,7 +156,7 @@ public class MimeTypeDetector
                     "video/mp4", 0
             )
     };
-    
+
     /**
      * Determines the MIME type of a given file by first checking its magic number
      * (file header bytes) and then falling back to its file extension if no
@@ -168,151 +170,166 @@ public class MimeTypeDetector
      * @param file The {@link File} object for which to determine the MIME type.
      * @return A {@link String} representing the detected MIME type (e.g., "image/jpeg", "application/pdf").
      * Returns "application/octet-stream" if the type cannot be determined by magic number or extension.
-     * @throws IOException If an I/O error occurs while reading the file.
      */
     public static String getMimeType( File file )
     {
-        // 1. Attempt to determine MIME type by magic number
         try
         {
-            String magicNumberMimeType = getMimeTypeByMagicNumber( file );
-            if (magicNumberMimeType != null)
+            byte[] header = new byte[MAX_MAGIC_NUMBER_BYTES];
+            int    bytesRead;
+            try ( InputStream inputStream = Files.newInputStream( file.toPath() ) )
             {
-                return magicNumberMimeType;
+                bytesRead = inputStream.read( header );
+            }
+            if ( bytesRead > 0 )
+            {
+                String magicMimeType = getMimeTypeByMagicNumber( header );
+                if ( null != magicMimeType )
+                    return magicMimeType;
             }
         }
-        catch (IOException ignore)
+        catch ( IOException ignore )
         {
         }
-        
-        // 2. Fallback to file extension if magic number detection fails
-        return getMimeTypeByExtension( file );
+        return getMimeTypeByExtension( file.getName() );
     }
-    
+
     /**
-     * Attempts to determine the MIME type of a file by reading its magic number
-     * (header bytes).
+     * Determines the MIME type from raw file bytes and a filename.
      *
-     * @param file The {@link File} object.
-     * @return The detected MIME type as a {@link String}, or {@code null} if
-     * no magic number match is found or the file is too small or unreadable.
-     * @throws IOException If an I/O error occurs while reading the file.
+     * <p>Attempts magic number detection against the supplied bytes first.
+     * Falls back to extension-based detection from {@code fileName} if no
+     * magic number match is found.</p>
+     *
+     * <p>This overload is used when file content has already been read into
+     * memory — for example, when bytes were obtained from SVN via
+     * {@link FileStore#readBytes} — so
+     * that a redundant file read is avoided.</p>
+     *
+     * @param fileBytes the raw file bytes; only the first
+     *                  {@value #MAX_MAGIC_NUMBER_BYTES} bytes are examined
+     * @param fileName  the filename, used for extension fallback
+     * @return the detected MIME type; never null;
+     *         {@code "application/octet-stream"} if undetermined
      */
-    private static String getMimeTypeByMagicNumber( File file )
-            throws IOException
+    public static String getMimeType( byte[] fileBytes, String fileName )
     {
-        if (!file.exists() || !file.isFile() || !file.canRead())
+        String magicMimeType = getMimeTypeByMagicNumber( fileBytes );
+        if ( null != magicMimeType )
+            return magicMimeType;
+        magicMimeType = getMimeTypeByExtension( fileName );
+        if ("application/octet-stream".equals( magicMimeType ) && looksLikeText( fileBytes ))
+            return "text/plain";
+        return magicMimeType;
+    }
+
+    /**
+     * Attempts to determine the MIME type from raw bytes by examining
+     * the magic number (header bytes).
+     *
+     * <p>Examines up to {@value #MAX_MAGIC_NUMBER_BYTES} bytes from the
+     * supplied array. Returns {@code null} if the array is empty or no
+     * magic number matches.</p>
+     *
+     * @param fileBytes the raw file bytes
+     * @return the detected MIME type, or {@code null} if no match found
+     */
+    private static String getMimeTypeByMagicNumber( byte[] fileBytes )
+    {
+        if ( null == fileBytes || fileBytes.length == 0 )
+            return null;
+
+        int bytesRead = Math.min( fileBytes.length, MAX_MAGIC_NUMBER_BYTES );
+
+        for ( MagicNumberEntry entry : MAGIC_NUMBER_ENTRIES )
         {
-            return null; // Cannot read file, cannot determine magic number
-        }
-        
-        // Read the first MAX_MAGIC_NUMBER_BYTES from the file
-        byte[] fileHeader = new byte[MAX_MAGIC_NUMBER_BYTES];
-        int bytesRead = 0;
-        
-        try (InputStream inputStream = Files.newInputStream( file.toPath() ))
-        {
-            bytesRead = inputStream.read( fileHeader );
-        }
-        
-        if (bytesRead <= 0)
-        {
-            return null; // Empty file or read error
-        }
-        
-        // Iterate through known magic numbers
-        for (MagicNumberEntry entry : MAGIC_NUMBER_ENTRIES)
-        {
-            byte[] magic = entry.getMagicBytes();
-            byte[] mask = entry.getMask();
-            int offset = entry.getOffset();
-            
-            // Ensure we have enough bytes in the fileHeader to compare the magic number
-            if (bytesRead >= offset + magic.length)
+            byte[] magic  = entry.getMagicBytes();
+            byte[] mask   = entry.getMask();
+            int    offset = entry.getOffset();
+
+            if ( bytesRead >= offset + magic.length )
             {
                 boolean match = true;
-                for (int i = 0; i < magic.length; i++)
+                for ( int i = 0; i < magic.length; i++ )
                 {
-                    // Apply mask for comparison: (actual_byte & mask) == (expected_byte & mask)
-                    // If mask byte is 0x00, then (actual_byte & 0x00) == (expected_byte & 0x00) which is 0 == 0, always true.
-                    // If mask byte is 0xFF, then (actual_byte & 0xFF) == (expected_byte & 0xFF) which is actual_byte == expected_byte.
-                    if ((fileHeader[offset + i] & mask[i]) != (magic[i] & mask[i]))
+                    if ( (fileBytes[offset + i] & mask[i]) != (magic[i] & mask[i]) )
                     {
                         match = false;
                         break;
                     }
                 }
-                if (match)
-                {
+                if ( match )
                     return entry.getMimeType();
-                }
             }
         }
-        
-        return null; // No magic number match
+        return null;
     }
-    
+
+    private static boolean looksLikeText( byte[] bytes )
+    {
+        int checkBytes = Math.min( bytes.length, 512 );
+        int i = 0;
+        while ( i < checkBytes )
+        {
+            int b = bytes[i] & 0xFF;
+
+            // Reject C0 control characters except tab, LF, CR.
+            if ( b < 0x09 ) return false;
+            if ( b > 0x0D && b < 0x20 ) return false;
+            if ( b == 0x7F ) return false;
+
+            // Determine UTF-8 sequence length from leading byte.
+            int sequenceLength;
+            if      ( b <= 0x7F ) sequenceLength = 1;  // ASCII
+            else if ( b <= 0xBF ) return false;         // Continuation byte without leader
+            else if ( b <= 0xDF ) sequenceLength = 2;   // 2-byte sequence
+            else if ( b <= 0xEF ) sequenceLength = 3;   // 3-byte sequence
+            else if ( b <= 0xF7 ) sequenceLength = 4;   // 4-byte sequence
+            else return false;                           // Invalid UTF-8 leader
+
+            // Verify continuation bytes.
+            for ( int j = 1; j < sequenceLength && ( i + j ) < checkBytes; j++ )
+            {
+                int cb = bytes[i + j] & 0xFF;
+                if ( cb < 0x80 || cb > 0xBF )
+                    return false;
+            }
+            i += sequenceLength;
+        }
+        return true;
+    }
+
     /**
      * Determines the MIME type of a file based on its file extension.
      * This method serves as a fallback when magic number detection is not possible
      * or does not yield a result.
      *
-     * @param file The {@link File} object.
+     * @param fileName The fileName being evaluated
      * @return The detected MIME type as a {@link String}, or "application/octet-stream"
      * if the extension is unknown or missing.
      */
-    private static String getMimeTypeByExtension( File file )
+    private static String getMimeTypeByExtension( String fileName )
     {
-        String fileName = file.getName();
         int dotIndex = fileName.lastIndexOf( '.' );
-        
+
         if (dotIndex == -1 || dotIndex == fileName.length() - 1)
         {
             return "application/octet-stream"; // No extension or extension is empty
         }
-        
+
         String extension = fileName.substring( dotIndex ).toLowerCase();
-        
-        switch (extension)
+
+        return switch ( extension )
         {
-        case ".jpg":
-        case ".jpeg":
-            return "image/jpeg";
-        case ".png":
-            return "image/png";
-        case ".pdf":
-            return "application/pdf";
-        case ".json":
-            return "application/json";
-        case ".xml":
-        case ".fxml":
-            return "application/xml";
-        case ".csv":
-            return "text/csv";
-        case ".gif":
-            return "image/gif";
-        case ".webp":
-            return "image/webp";
-        case ".mp3":
-            return "audio/mpeg"; // More general for MP3
-        case ".m4a":
-            return "audio/mp4";
-        case ".wav":
-            return "audio/wav";
-        case ".mp4":
-        case ".m4v":
-            return "video/mp4";
-        case ".mov":
-            return "video/quicktime";
-        case ".html":
-        case ".htm":
-        case ".xhtml":
-            return "text/html";
-        default:
-            return "application/octet-stream"; // Fallback for unknown extensions
-        }
+            case ".json"                    -> "application/json";
+            case ".xml", ".fxml"            -> "application/xml";
+            case ".csv"                     -> "text/csv";
+            case ".html", ".htm", ".xhtml"  -> "text/html";
+            case ".md", ".txt"              -> "text/plain";
+            default -> "application/octet-stream"; // Fallback for unknown extensions
+        };
     }
-    
+
     /**
      * Converts a detected MIME type to "text/plain" if it is determined to be a
      * text-based file, to ensure compatibility with API endpoints that only support
@@ -330,7 +347,7 @@ public class MimeTypeDetector
         {
             return "text/plain";
         }
-        
+
         // Check for supported binary/multimodal types that must NOT be converted.
         // This includes all image, audio, video, PDF, and ZIP types.
         if (mimeType.startsWith( "image/" ) ||
@@ -341,7 +358,7 @@ public class MimeTypeDetector
         {
             return mimeType;
         }
-        
+
         // All other types, including application/xml, application/json, text/csv, etc.,
         // are treated as plain text for API compatibility.
         return "text/plain";
