@@ -44,7 +44,7 @@ public abstract class Part
      * {@code participant_id} field of the originating Contribution.
      * {@code "system"} for tool responses.
      */
-    public final String participantId;
+    public final int participantId;
 
     /**
      * The timestamp of the Contribution from which this Part was derived.
@@ -79,7 +79,7 @@ public abstract class Part
      * @param timestamp     when this contribution was made
      * @param contributionId      the database record ID; 0 for transient Parts
      */
-    protected Part( String participantId, Instant timestamp, int contributionId )
+    protected Part( int participantId, Instant timestamp, int contributionId )
     {
         this.participantId = participantId;
         this.timestamp     = timestamp;

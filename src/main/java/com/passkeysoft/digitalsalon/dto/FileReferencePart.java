@@ -55,7 +55,7 @@ public class FileReferencePart extends Part
      * @param fileKey       stable local key for the file in FileRepository
      * @param mimeType      the MIME type of the referenced file
      */
-    public FileReferencePart( String participantId,
+    public FileReferencePart( int participantId,
                               Instant timestamp,
                               int     contributionId,
                               String fileKey,

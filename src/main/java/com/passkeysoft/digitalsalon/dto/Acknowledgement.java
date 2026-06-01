@@ -4,6 +4,8 @@ import com.passkeysoft.digitalsalon.persistence.ContributionManager;
 import com.passkeysoft.digitalsalon.core.MasterControlProgram;
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 
+import java.io.IOException;
+
 
 /**
  * Canonical broadcast message returned by
@@ -30,9 +32,9 @@ public class Acknowledgement
 
     /**
      * The participant who authored the contribution.
-     * {@code "system"} for tool responses and scars.
+     * 0 for tool responses and scars.
      */
-    public final String participantId;
+    public final int participantId;
 
     /**
      * The display name of the authoring participant, included so the
@@ -65,50 +67,30 @@ public class Acknowledgement
      * send it to this model.
      */
     public final String modelId;
-
+    
+    public final boolean isAiGenerated;
+ 
     /**
-     * Maximum number of characters included in {@code contentPreview}.
-     */
-    private static final int PREVIEW_MAX_CHARS = 120;
-
-    /**
-     * Constructs an Acknowledgement from the given parameters.
+     * Constructs an Acknowledgement from the given contribution.
      *
-     * @param contributionRecordId the SQLite record_id of the contribution
-     * @param participantId        the authoring participant's ID
+     * @param contribution    the ContributionRecord
      * @param displayName          the authoring participant's display name
-     * @param timestamp            the contribution timestamp, epoch millis
-     * @param fullContent          the full contribution text, or null
      * @param salonId              the ID of the Salon
-     * @param modelId              the ID of the model to include in this conversation.
-     *                             if non-null, an AIRequest will be built and sent to this model.
      */
-    public Acknowledgement( int contributionRecordId,
-            String participantId,
-            String displayName,
-            long timestamp,
-            String fullContent,
-            String salonId,
-            String modelId )
+    public Acknowledgement(String salonId, String displayName, ContributionRecord contribution )
+            throws IOException
     {
-        this.contributionRecordId = contributionRecordId;
-        this.participantId        = participantId;
+        StringBuilder content = new StringBuilder();
+        if (null != contribution.originalFilename)
+            content.append( "(referencing " ).append( contribution.originalFilename ).append( ")<br/>\n" );
+        content.append( contribution.getUtterance() );
+        this.fullContent = content.toString();
+        this.contributionRecordId = contribution.recordId;
+        this.participantId        = contribution.participantId;
         this.displayName          = displayName;
-        this.timestamp            = timestamp;
+        this.timestamp            = contribution.timestamp;
         this.salonId              = salonId;
-        this.fullContent          = fullContent;
-        this.modelId              = modelId;
-      /*
-        if ( fullContent != null )
-        {
-            this.contentPreview = fullContent.length() <= PREVIEW_MAX_CHARS
-                                  ? fullContent
-                                  : fullContent.substring( 0, PREVIEW_MAX_CHARS ) + "…";
-        }
-        else
-        {
-            this.contentPreview = null;
-        }
-*/
+        this.modelId              = contribution.modelId;
+        this.isAiGenerated        = contribution.isAiGenerated();
     }
 }

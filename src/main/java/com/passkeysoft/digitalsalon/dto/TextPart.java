@@ -35,7 +35,7 @@ public class TextPart extends Part
      * @param contributionId      the database record ID; 0 for transient Parts
      * @param text          the raw text content
      */
-    public TextPart( String participantId, Instant timestamp,
+    public TextPart( int participantId, Instant timestamp,
                      int contributionId, String text )
     {
         super( participantId, timestamp, contributionId );

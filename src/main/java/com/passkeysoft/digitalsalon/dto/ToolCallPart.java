@@ -52,7 +52,7 @@ public class ToolCallPart extends Part
      * Constructs a ToolCallPart with the given attribution, timestamp,
      * contribution ID, tool call ID, tool name, arguments, and model ID.
      *
-     * @param modelId  the AI participant that is requesting the
+     * @param modelParticipandId  the AI participant that is requesting the
      *                       tool invocation
      * @param timestamp      when this tool call was made
      * @param contributionId       the database record ID of this contribution
@@ -60,14 +60,14 @@ public class ToolCallPart extends Part
      * @param toolName       the name of the tool to invoke
      * @param argumentsJson  the tool arguments as a JSON string
      */
-    public ToolCallPart( String modelId,
+    public ToolCallPart( int modelParticipandId,
                          Instant timestamp,
                          int     contributionId,
                          String toolCallId,
                          String toolName,
                          String argumentsJson )
     {
-        super( modelId, timestamp, contributionId );
+        super( modelParticipandId, timestamp, contributionId );
         this.toolCallId     = toolCallId;
         this.toolName       = toolName;
         this.argumentsJson  = argumentsJson;

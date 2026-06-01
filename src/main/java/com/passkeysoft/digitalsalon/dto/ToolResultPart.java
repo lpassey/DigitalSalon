@@ -69,7 +69,7 @@ public class ToolResultPart extends Part
      * @param resultJson    the tool result as a JSON string
      * @param isError       whether the tool invocation produced an error
      */
-    public ToolResultPart( String participantId,
+    public ToolResultPart( int participantId,
                            Instant timestamp,
                            int    contributionId,
                            String toolName,
@@ -97,7 +97,7 @@ public class ToolResultPart extends Part
      * @param isError       whether the tool invocation produced an error
      * @param contentParts  the multimodal content parts of the result
      */
-    public ToolResultPart( String participantId,
+    public ToolResultPart( int participantId,
                            Instant timestamp,
                            int        recordId,
                            String toolCallId,

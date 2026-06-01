@@ -76,7 +76,7 @@ public class AiResponsePart extends TextPart
      * @param thoughtSignature  opaque Gemini reasoning state, or null
      * @param responseId        OpenAI chain pointer, or null
      */
-    public AiResponsePart( String  participantId,
+    public AiResponsePart( int  participantId,
                            Instant timestamp,
                            int     contributionId,
                            String  text,

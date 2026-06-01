@@ -42,7 +42,7 @@ public class ScarPart extends Part
      * @param failureExplanation the provider's raw explanation text, or null
      *                           if no explanation was recorded
      */
-    public ScarPart( String modelId,
+    public ScarPart( int modelId,
             Instant timestamp,
             int     contributionId,
             String  failureReason,

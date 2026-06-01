@@ -41,7 +41,7 @@ public class InlineDataPart extends Part
      * @param data          the binary content
      * @param mimeType      the MIME type of the binary content
      */
-    public InlineDataPart( String participantId,
+    public InlineDataPart( int participantId,
                            Instant timestamp,
                            int contributionId,
                            byte[] data,

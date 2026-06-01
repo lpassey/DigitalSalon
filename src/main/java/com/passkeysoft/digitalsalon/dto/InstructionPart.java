@@ -83,7 +83,7 @@ public class InstructionPart extends TextPart
      * @param instruction   the instruction text; must not be null
      * @param scope         the scope of this instruction; must not be null
      */
-    public InstructionPart( String  participantId,
+    public InstructionPart( int  participantId,
                             Instant timestamp,
                             int     contributionId,
                             String  instruction,
