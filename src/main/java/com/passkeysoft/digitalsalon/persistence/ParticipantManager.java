@@ -307,6 +307,10 @@ public class ParticipantManager
         }
     }
 
+    //============================================
+    // Participant/model intersection table
+    //============================================
+    
     /**
      * Data holder and DAO for the {@code participant_models} table.
      * Associates a participant with a model they are authorized to invoke,
@@ -420,7 +424,117 @@ public class ParticipantManager
             return record;
         }
     }
-
+    
+    
+    /**
+     * Inserts a row into {@code participant_models}.
+     * Called by {@link #addParticipantModel}.
+     *
+     * @param participantId the participant identifier
+     * @param modelId       the model identifier
+     * @param apiKey        the API key (encryption TBD)
+     * @param isDefault     whether this is the default key for this
+     *                      participant/model combination
+     * @throws SQLException if the insert fails
+     */
+    private void insertParticipantModel( int participantId, String modelId,
+            String apiKey, boolean isDefault )
+            throws SQLException
+    {
+        ParticipantModelRecord record = new ParticipantModelRecord( programDataDirectory );
+        record.participantId   = participantId;
+        record.modelId         = modelId;
+        record.encryptedApiKey = apiKey;   // TODO: encrypt before storing
+        record.isDefault       = isDefault;
+        record.save();
+    }
+    
+    /**
+     * Clears the {@code is_default} flag on all rows for the given
+     * participant and model. Called before inserting a new default key
+     * to ensure at most one row carries the default flag.
+     *
+     * @param participantId the participant identifier
+     * @param modelId       the model identifier
+     * @throws SQLException if the update fails
+     */
+    private void clearDefaultForParticipantModel( int participantId,
+            String modelId )
+            throws SQLException
+    {
+        ParticipantModelRecord dao =
+                new ParticipantModelRecord( programDataDirectory );
+        dao.executeUpdate(
+                "UPDATE participant_models SET is_default = 0"
+                        + " WHERE participant_id = ? AND model_id = ?",
+                participantId, modelId );
+    }
+    
+    /**
+     * Adds an additional model and API key to an existing participant's
+     * authorizations.
+     *
+     * <p>A participant may hold multiple API keys for the same model
+     * (e.g. a university key and a personal key). The composite primary
+     * key on {@code (participant_id, model_id, api_key)} permits this.</p>
+     *
+     * <p>If {@code setAsDefault} is {@code true}, any existing default
+     * for this participant and model is cleared before the new row is
+     * inserted.</p>
+     *
+     * @param participantId the stable participant identifier
+     * @param modelId       the model_id to associate; must exist in the
+     *                      models registry
+     * @param apiKey        the API key for this model (encryption TBD)
+     * @param setAsDefault  if {@code true}, this key becomes the default
+     *                      for this participant/model combination
+     * @throws SQLException             if any database operation fails
+     * @throws IllegalArgumentException if {@code modelId} is not found in
+     *                                  the models registry
+     */
+    public void addParticipantModel( int participantId, String modelId,
+            String apiKey, boolean setAsDefault )
+            throws SQLException
+    {
+        if ( !modelExists( modelId ) )
+        {
+            throw new IllegalArgumentException(
+                    "addParticipantModel: model_id '"
+                            + modelId + "' is not registered in the models table" );
+        }
+        
+        if ( setAsDefault )
+            clearDefaultForParticipantModel( participantId, modelId );
+        
+        insertParticipantModel( participantId, modelId, apiKey, setAsDefault );
+    }
+    
+    /**
+     * Returns the list of model IDs available to the given participant,
+     * ordered so the default model appears first.
+     * Used to populate the model selector in the contribution dialog.
+     *
+     * @param participantId the participant to query
+     * @return list of model ID strings; never null, may be empty
+     * @throws SQLException if the query fails
+     */
+    public List<String> getModelsForParticipant( int participantId )
+            throws SQLException
+    {
+        ParticipantModelRecord dao = new ParticipantModelRecord( programDataDirectory );
+        List<ParticipantModelRecord> rows = dao.findWhere(
+                "SELECT * FROM participant_models WHERE participant_id = ?"
+                        + " ORDER BY is_default DESC",
+                participantId );
+        List<String> modelIds = new ArrayList<>( rows.size() );
+        for ( ParticipantModelRecord row : rows )
+            modelIds.add( row.modelId );
+        return modelIds;
+    }
+    
+    //=================================================
+    // salon participants
+    //==================================================
     /**
      * Data holder and DAO for the {@code salon_participants} table.
      *
@@ -710,6 +824,14 @@ public class ParticipantManager
         return results.isEmpty() ? null : results.getFirst();
     }
     
+    public ModelRecord findModel( int modelParticipantId ) throws SQLException
+    {
+        ModelRecord dao = new ModelRecord( programDataDirectory );
+        List<ModelRecord> results = dao.findWhere(
+                "SELECT * FROM models WHERE participant_id = ?", modelParticipantId );
+        return results.isEmpty() ? null : results.getFirst();
+    }
+    
     /**
      * Returns {@code true} if the given {@code modelId} exists in the
      * models registry. Used for application-layer FK enforcement before
@@ -812,45 +934,6 @@ public class ParticipantManager
 //        insertParticipantModel( participantId, initialModelId, apiKey, true );
 
         return record.recordId;
-    }
-
-    /**
-     * Adds an additional model and API key to an existing participant's
-     * authorizations.
-     *
-     * <p>A participant may hold multiple API keys for the same model
-     * (e.g. a university key and a personal key). The composite primary
-     * key on {@code (participant_id, model_id, api_key)} permits this.</p>
-     *
-     * <p>If {@code setAsDefault} is {@code true}, any existing default
-     * for this participant and model is cleared before the new row is
-     * inserted.</p>
-     *
-     * @param participantId the stable participant identifier
-     * @param modelId       the model_id to associate; must exist in the
-     *                      models registry
-     * @param apiKey        the API key for this model (encryption TBD)
-     * @param setAsDefault  if {@code true}, this key becomes the default
-     *                      for this participant/model combination
-     * @throws SQLException             if any database operation fails
-     * @throws IllegalArgumentException if {@code modelId} is not found in
-     *                                  the models registry
-     */
-    public void addParticipantModel( int participantId, String modelId,
-                                     String apiKey, boolean setAsDefault )
-            throws SQLException
-    {
-        if ( !modelExists( modelId ) )
-        {
-            throw new IllegalArgumentException(
-                    "addParticipantModel: model_id '"
-                    + modelId + "' is not registered in the models table" );
-        }
-
-        if ( setAsDefault )
-            clearDefaultForParticipantModel( participantId, modelId );
-
-        insertParticipantModel( participantId, modelId, apiKey, setAsDefault );
     }
     
     /**
@@ -1183,49 +1266,5 @@ public class ParticipantManager
             suffix++;
         }
         return id;
-    }
-
-    /**
-     * Inserts a row into {@code participant_models}.
-     * Called by {@link #addParticipantModel}.
-     *
-     * @param participantId the participant identifier
-     * @param modelId       the model identifier
-     * @param apiKey        the API key (encryption TBD)
-     * @param isDefault     whether this is the default key for this
-     *                      participant/model combination
-     * @throws SQLException if the insert fails
-     */
-    private void insertParticipantModel( int participantId, String modelId,
-                                         String apiKey, boolean isDefault )
-            throws SQLException
-    {
-        ParticipantModelRecord record = new ParticipantModelRecord( programDataDirectory );
-        record.participantId   = participantId;
-        record.modelId         = modelId;
-        record.encryptedApiKey = apiKey;   // TODO: encrypt before storing
-        record.isDefault       = isDefault;
-        record.save();
-    }
-
-    /**
-     * Clears the {@code is_default} flag on all rows for the given
-     * participant and model. Called before inserting a new default key
-     * to ensure at most one row carries the default flag.
-     *
-     * @param participantId the participant identifier
-     * @param modelId       the model identifier
-     * @throws SQLException if the update fails
-     */
-    private void clearDefaultForParticipantModel( int participantId,
-                                                  String modelId )
-            throws SQLException
-    {
-        ParticipantModelRecord dao =
-                new ParticipantModelRecord( programDataDirectory );
-        dao.executeUpdate(
-                "UPDATE participant_models SET is_default = 0"
-                + " WHERE participant_id = ? AND model_id = ?",
-                participantId, modelId );
     }
 }

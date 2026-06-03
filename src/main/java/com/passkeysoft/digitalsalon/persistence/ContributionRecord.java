@@ -157,8 +157,8 @@ public class ContributionRecord extends Record<ContributionRecord>
 
     // -- AI provenance fields — null for human contributions --
 
-    /** Model identifier, e.g. {@code "gemini-2.5-flash"}. */
-    public String modelId;
+    /** Model identifier; the participantId of the target model */
+    public int modelId;
 
     /** Generation temperature parameter. */
     public Double temperature;
@@ -306,7 +306,7 @@ public class ContributionRecord extends Record<ContributionRecord>
      */
     public boolean isToolCall()
     {
-        return toolCallName != null && modelId != null && responseId != null;
+        return toolCallName != null && modelId > 0 && responseId != null;
     }
 
     /**
@@ -316,7 +316,7 @@ public class ContributionRecord extends Record<ContributionRecord>
      */
     public boolean isToolResult()
     {
-        return toolCallName != null && null == modelId && null != toolParameters;
+        return toolCallName != null && 0 == modelId && null != toolParameters;
     }
 
     /** Returns true if this contribution is a scar. */
@@ -327,12 +327,11 @@ public class ContributionRecord extends Record<ContributionRecord>
 
     /**
      * Returns true if this contribution was produced by an LLM.
-     * Presence of both modelId and responseId is the distinguishing
-     * signal — only LLMs produce a responseId.
+     * only LLMs produce a responseId.
      */
     public boolean isAiGenerated()
     {
-        return modelId != null && responseId != null;
+        return 0 < modelId  && responseId != null;
     }
 
     /**
@@ -356,11 +355,6 @@ public class ContributionRecord extends Record<ContributionRecord>
      */
     public String getScarDescription()
     {
-        if ( failureReason == null )
-        {
-            throw new IllegalStateException(
-                    "getScarDescription() called on a non-scar contribution." );
-        }
         if ( utterance != null )
             return "[" + failureReason + "] " + utterance;
         return "[" + failureReason + "]";
@@ -518,7 +512,7 @@ public class ContributionRecord extends Record<ContributionRecord>
                     tool_parameters          TEXT,
                     timestamp                INTEGER NOT NULL,
                     superseded_by_id         INTEGER NOT NULL DEFAULT -1,
-                    model_id                 TEXT,
+                    model_id                 INTEGER,
                     temperature              REAL,
                     top_p                    REAL,
                     input_tokens             INTEGER,
@@ -567,7 +561,7 @@ public class ContributionRecord extends Record<ContributionRecord>
         statement.setString( 8,  toolParameters );
         statement.setLong(   9,  timestamp );
         statement.setInt(    10, supersededById );
-        statement.setString( 11, modelId );
+        statement.setInt( 11, modelId );
 
         if ( temperature != null )
             statement.setDouble( 12, temperature );
@@ -682,7 +676,7 @@ public class ContributionRecord extends Record<ContributionRecord>
         record.toolParameters       = resultSet.getString( "tool_parameters" );
         record.timestamp            = resultSet.getLong(   "timestamp" );
         record.supersededById       = resultSet.getInt(    "superseded_by_id" );
-        record.modelId              = resultSet.getString( "model_id" );
+        record.modelId              = resultSet.getInt( "model_id" );
 
         double tempVal              = resultSet.getDouble( "temperature" );
         record.temperature          = resultSet.wasNull() ? null : tempVal;

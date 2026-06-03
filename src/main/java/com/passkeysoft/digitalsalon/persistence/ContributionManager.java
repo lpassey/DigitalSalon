@@ -151,23 +151,6 @@ public class ContributionManager
         this.salonsRootDirectory = salonsRootDirectory;
     }
 
-
-    // -------------------------------------------------------------------------
-    // Path resolution — private
-    // -------------------------------------------------------------------------
-
-//    /**
-//     * Resolves the absolute path for a specific Salon's directory.
-//     *
-//     * @param salonId the Salon identifier
-//     * @return absolute path to the Salon's directory
-//     */
-//    private Path salonsRootDirectory.resolve( String salonId )
-//    {
-//        return salonsRootDirectory.resolve( salonId );
-//    }
-
-
     // -------------------------------------------------------------------------
     // Factory methods — construct ContributionRecords for each kind
     // -------------------------------------------------------------------------
@@ -180,7 +163,7 @@ public class ContributionManager
      * @param salonId       the Salon this contribution belongs to
      * @param participantId the human participant's ID
      * @param utteranceText the natural language text, or null if none
-     * @param modelId       the model that should respond; null if no LLM
+     * @param modelId       the model that should respond; 0 if no LLM
      *                      response is needed
      * @param filePath      path to the uploaded file, or null if none
      * @return a new ContributionRecord for a human statement
@@ -192,8 +175,9 @@ public class ContributionManager
             String salonId,
             int participantId,
             String utteranceText,
-            String modelId,
-            Path   filePath ) throws SQLException, IOException
+            int modelId,
+            Path filePath )
+            throws SQLException, IOException
     {
         ContributionRecord record = new ContributionRecord( salonsRootDirectory.resolve( salonId ));
         record.participantId = participantId;
@@ -237,9 +221,9 @@ public class ContributionManager
      */
     public ContributionRecord forAiResponse(
             String  salonId,
-            int  participantId,
+            int     participantId,
             String  utteranceText,
-            String  modelId,
+            int     modelId,
             String  responseId,
             Double  temperature,
             Double  topP,
@@ -274,13 +258,14 @@ public class ContributionManager
      * @throws IOException  if the utterance blob file cannot be written
      * @throws SQLException if the database cannot be initialized
      */
-    public ContributionRecord forAiResponse( String salonId, AIResponse response )
+    public ContributionRecord forAiResponse( String salonId, int modelParticipant,
+            AIResponse response )
             throws SQLException, IOException
     {
         ContributionRecord record = new ContributionRecord(
                 salonsRootDirectory.resolve( salonId ) );
-        record.participantId    = 0;
-        record.modelId          = response.modelId;
+        record.participantId    = modelParticipant;
+        record.modelId          = response.modelParticipantId;
         record.responseId       = response.responseId;
         record.inputTokens      = response.inputTokens;
         record.outputTokens     = response.outputTokens;
@@ -298,21 +283,18 @@ public class ContributionManager
      *
      * @param salonId        the Salon this contribution belongs to
      * @param participantId  the AI participant requesting the invocation
-     *                       (equals modelId)
      * @param toolCallName   the name of the tool being called
      * @param toolCallId     unique ID linking this call to its result
      * @param toolParameters the tool arguments as a JSON string
-     * @param modelId        the model that issued the tool call
      * @param responseId     opaque provider response ID
      * @return a new ContributionRecord for a tool call
      */
     public ContributionRecord forToolCall(
             String salonId,
-            int participantId,
+            int    participantId,
             String toolCallName,
             String toolCallId,
             String toolParameters,
-            String modelId,
             String responseId )
             throws SQLException
     {
@@ -321,7 +303,7 @@ public class ContributionManager
         record.toolCallName   = toolCallName;
         record.toolCallId     = toolCallId;
         record.toolParameters = toolParameters;
-        record.modelId        = modelId;
+        record.modelId        = participantId;
         record.responseId     = responseId;
         return record;
     }
@@ -391,7 +373,7 @@ public class ContributionManager
             String responseId,
             String failureReason,
             String failureExplanation,
-            String modelId ) throws SQLException, IOException
+            int   modelId ) throws SQLException, IOException
     {
         ContributionRecord record = new ContributionRecord( salonsRootDirectory.resolve( salonId ) );
         record.participantId = participantId;
