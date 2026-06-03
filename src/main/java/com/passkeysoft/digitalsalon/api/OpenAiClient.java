@@ -45,7 +45,7 @@ import static com.passkeysoft.digitalsalon.persistence.ContributionManager.DEFAU
  *       {@code tool_call_id} field whose value matches that {@code id}.</li>
  * </ul>
  * <p>{@link AIResponse#toolCallId} is populated from
- * {@code tool_calls[].id} in {@link #parseResponse}. The MCP persists this
+ * {@code tool_calls[].id} in {@link AIClient#parseResponse}. The MCP persists this
  * in {@code ContributionRecord.toolCallId}, and {@code ContributionManager}
  * round-trips it via {@link ToolResultPart#toolCallId} when building the
  * next request.</p>
@@ -879,13 +879,15 @@ public class OpenAiClient extends AIClient
      * stored as {@link AIResponse#toolCallId}. Text is
      * extracted from {@code choices[0].message.content}.</p>
      *
-     * @param rawResponseBody the raw JSON string from OpenAI
+     * @param httpResponse the raw HttpResponse from OpenAI
      * @param modelId         the model that produced this response
      * @return a canonical AIResponse; never null
      */
     @Override
-    protected AIResponse parseResponse( String rawResponseBody, String modelId )
+    protected AIResponse parseResponse( HttpResponse<String> httpResponse,
+            int modelParticipantId, String modelId )
     {
+        String rawResponseBody = httpResponse.body();   // the raw JSON string from OpenAI
         try
         {
             // Check for error response first. OpenAI returns errors with
@@ -896,7 +898,7 @@ public class OpenAiClient extends AIClient
                     && errorCheck.error != null
                     && errorCheck.error.message != null)
             {
-                return AIResponse.forFailure( modelId,
+                return AIResponse.forFailure( modelParticipantId, modelId,
                         mapErrorCode( errorCheck.error.code,
                                 errorCheck.error.type ),
                         errorCheck.error.message, responseId() );
@@ -907,13 +909,13 @@ public class OpenAiClient extends AIClient
 
             if ( response == null )
             {
-                return AIResponse.forFailure( modelId, "PARSE_ERROR",
+                return AIResponse.forFailure( modelParticipantId, modelId, "PARSE_ERROR",
                         "Failed to deserialize Chat Completions response", responseId() );
             }
 
             if (response.choices == null || response.choices.isEmpty())
             {
-                return AIResponse.forFailure( modelId, "INVALID_REQUEST",
+                return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
                         "Response contained no choices: " + rawResponseBody, responseId() );
             }
 
@@ -921,14 +923,14 @@ public class OpenAiClient extends AIClient
 
             if ("content_filter".equals( choice.finishReason ))
             {
-                return AIResponse.forFailure( modelId, "SAFETY_BLOCK",
+                return AIResponse.forFailure( modelParticipantId, modelId, "SAFETY_BLOCK",
                         "Response blocked by content filter.", responseId() );
             }
 
             ChatMessage message = choice.message;
             if (message == null)
             {
-                return AIResponse.forFailure( modelId, "INVALID_REQUEST",
+                return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
                         "Choice contained no message.", responseId() );
             }
 
@@ -968,14 +970,14 @@ public class OpenAiClient extends AIClient
 
             if ( null != toolName )
             {
-                return AIResponse.forToolCalls( modelId,
+                return AIResponse.forToolCalls( modelParticipantId, modelId,
                         toolCallId, toolName, argumentsJson, responseText,
                         null,        /* thoughtSignature — not applicable */
                         response.id,
                         inputTokens, outputTokens, 0 );
             }
 
-            return AIResponse.forText( modelId, responseText,
+            return AIResponse.forText( modelParticipantId, modelId, responseText,
                     null,        /* thoughtSignature — not applicable */
                     response.id,
                     inputTokens, outputTokens, 0 );
@@ -983,7 +985,7 @@ public class OpenAiClient extends AIClient
         }
         catch (Exception exception)
         {
-            return AIResponse.forFailure( modelId, "PARSE_ERROR",
+            return AIResponse.forFailure( modelParticipantId, modelId, "PARSE_ERROR",
                     "Exception parsing Chat Completions response: "
                             + exception.getMessage(), responseId() );
         }

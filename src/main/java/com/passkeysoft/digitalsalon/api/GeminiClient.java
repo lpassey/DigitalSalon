@@ -6,10 +6,10 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.passkeysoft.digitalsalon.dto.*;
-import com.passkeysoft.digitalsalon.dto.ToolDefinition.InputSchema.ParameterDescriptor;
 
 import java.net.URI;
 import java.util.*;
+import java.util.stream.Collectors;
 
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -50,6 +50,22 @@ import java.time.Duration;
  * declare every tool referenced anywhere in the conversation history. The
  * {@code tool_config} is the execution policy for the current turn only,
  * derived from {@link GenerationConfig#toolChoice}.</p>
+ *
+ * <h2>Web search grounding</h2>
+ * <p>When {@link GenerationConfig#useWebSearch} is true, a
+ * {@code {"google_search": {}}} entry is appended to the tools array as a
+ * standalone object alongside any function declarations. This is NOT a
+ * {@code function_declaration} entry. The {@code allowed_function_names}
+ * whitelist in {@code tool_config} must never include {@code "google_search"} —
+ * Gemini rejects built-in tool names in that list.</p>
+ *
+ * <h2>tool_config / allowed_function_names pattern</h2>
+ * <p>Historic tool declarations always appear in the tools registry (required
+ * for conversation history validation). {@code allowed_function_names} contains
+ * only currently-active custom tools from {@link GenerationConfig#tools}.
+ * Mode is AUTO when current tools exist, NONE when the active list is empty.
+ * This prevents Gemini from calling historic tools on the current turn while
+ * still satisfying the API validator.</p>
  *
  * <h2>Gemini wire-format constraints</h2>
  * <ul>
@@ -229,12 +245,32 @@ public class GeminiClient extends AIClient
         public Map<String, Object> response;
     }
 
+    /**
+     * One entry in the Gemini {@code tools} array. An entry may carry either
+     * {@code functionDeclarations} (for custom tools) or {@code googleSearch}
+     * (for the Google Search grounding built-in) — never both in the same
+     * entry. {@code @JsonInclude(NON_NULL)} ensures the absent field is
+     * omitted from the serialized JSON.
+     *
+     * <p>CRITICAL: {@code googleSearch} entries must never appear in
+     * {@code allowed_function_names} — Gemini rejects built-in names in
+     * that whitelist. {@link #buildToolConfig} handles this exclusion.</p>
+     */
     @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiFunctionDeclarations
     {
         @JsonProperty( "function_declarations" )
         public List<GeminiFunctionDeclaration> functionDeclarations;
+        
+        /**
+         * Google Search grounding tool. When non-null, serializes as
+         * {@code "google_search": {}} in the tools array. Mutually exclusive
+         * with {@code functionDeclarations} in the same entry — a Google
+         * Search entry is always a standalone object in the tools array.
+         */
+        @JsonProperty( "google_search" )
+        public Map<String, Object> googleSearch;
     }
 
     @JsonIgnoreProperties( ignoreUnknown = true )
@@ -663,7 +699,7 @@ public class GeminiClient extends AIClient
 
         for ( Exchange exchange : aiRequest.exchanges )
         {
-            ROLE role  = projectRole( exchange, modelId );
+            ROLE role  = projectRole( exchange, modelParticipantId );
             if ( role == ROLE.model )
             {
                 // Flush the accumulated user-role cache before this model turn.
@@ -691,6 +727,16 @@ public class GeminiClient extends AIClient
                         // Deduplicate by fileUri — Gemini reads the file for
                         // every file_data part present, wasting tokens on duplicates.
                         String uri = fileRef.fileKey;
+                        if ( null == uri )
+                        {
+                            // File could not be read or uploaded — inject a note so the
+                            // model knows a file was referenced but is unavailable.
+                            GeminiPart note = new GeminiPart(
+                                    "[A file was referenced here but could not be retrieved: "
+                                            + fileRef.fileName + "]" );
+                            geminiPartsCache.add( note );
+                            continue;
+                        }
                         boolean alreadyPresent = fileRefCache.stream()
                                 .anyMatch( gp -> uri.equals( gp.fileKey ) );
                         if ( !alreadyPresent )
@@ -744,7 +790,7 @@ public class GeminiClient extends AIClient
         // Step 3: Inject thought_signature for Gemini 3 models.
         if ( gemini3 )
         {
-            String sig = extractThoughtSignature( aiRequest, modelId );
+            String sig = extractThoughtSignature( aiRequest, modelParticipantId );
             if ( sig != null )
                 injectThoughtSignature( contents, sig );
         }
@@ -787,14 +833,24 @@ public class GeminiClient extends AIClient
      * Parses a Gemini generateContent JSON response into a canonical
      * {@link AIResponse}.
      *
-     * @param rawResponseBody the raw JSON string from Gemini
-     * @param modelId         the model that produced this response
+     * @param httpResponse the raw JSON string from Gemini
+     * @param modelId         the participantId of the model that produced this response
      * @return a canonical AIResponse; never null
      */
     @Override
-    protected AIResponse parseResponse( String rawResponseBody, String modelId )
+    protected AIResponse parseResponse( HttpResponse<String> httpResponse,
+            int modelParticipantId, String modelId )
     {
-        try
+        String rawResponseBody = httpResponse.body();
+        if (httpResponse.statusCode() != 200)
+        {
+            // TODO: Deal with all gemini's vagaries here.
+            return AIResponse.forFailure( modelParticipantId, modelId,
+                    "TBD", // failureReason,
+                    httpResponse.body(),    // failureExplanation,
+                    responseId() );
+        }
+        else try
         {
             GeminiGenerateContentResponse response =
                     fromJson( rawResponseBody, GeminiGenerateContentResponse.class );
@@ -809,7 +865,7 @@ public class GeminiClient extends AIClient
                                    ? rawResponseBody.substring( 0, 500 ) + "... [truncated]"
                                    : rawResponseBody;
 
-                return AIResponse.forFailure( modelId,
+                return AIResponse.forFailure( modelParticipantId, modelId,
                         "PARSE_ERROR",
                         "Jackson returned null deserializing response. "
                                 + "Raw body (truncated): " + truncated, responseId() );
@@ -818,13 +874,13 @@ public class GeminiClient extends AIClient
             if (   response.promptFeedback != null
                 && response.promptFeedback.blockReason != null )
             {
-                return AIResponse.forFailure( modelId, "SAFETY_BLOCK",
+                return AIResponse.forFailure( modelParticipantId, modelId, "SAFETY_BLOCK",
                         "Blocked: " + response.promptFeedback.blockReason, responseId() );
             }
 
             if ( response.candidates == null || response.candidates.isEmpty() )
             {
-                return AIResponse.forFailure( modelId, "INVALID_REQUEST",
+                return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
                         "Response contained no candidates: " + rawResponseBody, responseId() );
             }
 
@@ -836,20 +892,20 @@ public class GeminiClient extends AIClient
                 switch ( candidate.finishReason )
                 {
                     case "SAFETY":
-                        return AIResponse.forFailure( modelId, "SAFETY_BLOCK",
+                        return AIResponse.forFailure( modelParticipantId, modelId, "SAFETY_BLOCK",
                                 "Candidate blocked by safety filters.", responseId() );
                     case "RECITATION":
-                        return AIResponse.forFailure( modelId, "MODEL_REFUSAL",
+                        return AIResponse.forFailure( modelParticipantId, modelId, "MODEL_REFUSAL",
                                 "Candidate stopped due to recitation policy.", responseId() );
                     case "OTHER":
-                        return AIResponse.forFailure( modelId, "MODEL_REFUSAL",
+                        return AIResponse.forFailure( modelParticipantId, modelId, "MODEL_REFUSAL",
                                 "Candidate stopped for unspecified reason.", responseId() );
                 }
             }
 
             if ( candidate.content == null || candidate.content.parts == null )
             {
-                return AIResponse.forFailure( modelId, "INVALID_REQUEST",
+                return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
                         "Candidate has no content parts.", responseId() );
             }
 
@@ -863,6 +919,25 @@ public class GeminiClient extends AIClient
             if (response.responseId == null)
                 response.responseId = responseId();
 
+            /*
+            You will still get an HTTP 200 OK, but the candidates array will be empty.
+
+The JSON response would look like this:
+code JSON
+
+{
+  "promptFeedback": {
+    "blockReason": "SAFETY",
+    "safetyRatings": [
+      {
+        "category": "HARM_CATEGORY_HARASSMENT",
+        "probability": "HIGH",
+        "blocked": true
+      }
+    ]
+  }
+}
+             */
             for ( GeminiPart part : candidate.content.parts )
             {
                 if ( part.text != null && !part.isThought() )
@@ -891,8 +966,8 @@ public class GeminiClient extends AIClient
             {
                 try
                 {
-                    groundingJson = MAPPER.writeValueAsString(
-                            candidate.groundingMetadata );
+                    groundingJson = convertGroundingMetadataToMarkdown(
+                            MAPPER.writeValueAsString( candidate.groundingMetadata ));
                 }
                 catch ( Exception ignored ) { /* best effort */ }
             }
@@ -912,22 +987,23 @@ public class GeminiClient extends AIClient
 
             if ( null != toolName && !toolName.isEmpty() )
             {
-                AIResponse aiResponse = AIResponse.forToolCalls( modelId, toolId,
+                return AIResponse.forToolCalls( modelParticipantId, modelId, toolId,
                         toolName, toolArgs, responseText,
                         thoughtSignature, response.responseId,
                         inputTokens, outputTokens, cachedTokens );
-                if (null != groundingJson)
-                    aiResponse.groundingMetadata = groundingJson;
-                return aiResponse;
-            }
-
-            return AIResponse.forText( modelId, responseText,
+             }
+            
+            AIResponse aiResponse =  AIResponse.forText( modelParticipantId, modelId, responseText,
                     thoughtSignature, response.responseId,
                     inputTokens, outputTokens, cachedTokens );
+            if (null != groundingJson)
+                aiResponse.groundingMetadata = groundingJson;
+            return aiResponse;
+            
         }
         catch ( Exception exception )
         {
-            return AIResponse.forFailure( modelId, "INVALID_REQUEST",
+            return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
                     "Failed to parse Gemini response: "
                     + exception.getMessage()
                     + " | Raw: " + rawResponseBody, responseId() );
@@ -974,16 +1050,16 @@ public class GeminiClient extends AIClient
      * ToolCallPart with matching modelId → model.
      * Everything else → user.
      */
-    private ROLE projectRole( Exchange exchange, String targetModelId )
+    private ROLE projectRole( Exchange exchange, int targetModelId )
     {
         for ( Part part : exchange.parts )
         {
             if ( part instanceof AiResponsePart aiPart
-                    && targetModelId.equals( aiPart.modelId ) )
+                    && targetModelId == aiPart.modelId )
                 return ROLE.model;
 
             if (   part instanceof ToolCallPart tcp
-                && targetModelId.equals( tcp.participantId ) )
+                && targetModelId == tcp.participantId )
                 // For ToolCallParts the participantId is the modelId
                 return ROLE.model;
         }
@@ -1108,7 +1184,7 @@ public class GeminiClient extends AIClient
      * matches the target model and returns its thoughtSignature.
      */
     private String extractThoughtSignature( AIRequest aiRequest,
-                                            String    targetModelId )
+                                            int    targetModelId )
     {
         String last = null;
         for ( Exchange exchange : aiRequest.exchanges )
@@ -1116,7 +1192,7 @@ public class GeminiClient extends AIClient
             for ( Part part : exchange.parts )
             {
                 if ( part instanceof AiResponsePart aiPart
-                        && targetModelId.equals( aiPart.modelId )
+                        && targetModelId == aiPart.modelId
                         && aiPart.thoughtSignature != null )
                 {
                     last = aiPart.thoughtSignature;
@@ -1163,10 +1239,16 @@ public class GeminiClient extends AIClient
     /**
      * Builds the Gemini tools registry array.
      *
-     * <p>Declares every tool referenced in the conversation history.
+     * <p>Declares every custom tool referenced in the conversation history.
      * Full schemas from {@code config.tools} take precedence; historic
      * tools not in that list get minimal declarations inferred from
      * actual args used in conversation history.</p>
+     *
+     * <p>When {@link GenerationConfig#useWebSearch} is true, a standalone
+     * {@code {"google_search": {}}} entry is appended to the returned list.
+     * This entry is distinct from function declarations and must never
+     * appear in {@code allowed_function_names} — {@link #buildToolConfig}
+     * handles that exclusion.</p>
      */
     private List<GeminiFunctionDeclarations> buildGeminiTools(
             AIRequest        aiRequest,
@@ -1272,23 +1354,50 @@ public class GeminiClient extends AIClient
                 declarations.put( name, decl );
             }
         }
-
-        if ( declarations.isEmpty() )
-            return List.of();
-
-        GeminiFunctionDeclarations functionDeclarations = new GeminiFunctionDeclarations();
-        functionDeclarations.functionDeclarations = new ArrayList<>( declarations.values() );
-        return List.of( functionDeclarations );
+        
+        List<GeminiFunctionDeclarations> result = new ArrayList<>();
+        
+        if ( !declarations.isEmpty() )
+        {
+            GeminiFunctionDeclarations functionDeclarations = new GeminiFunctionDeclarations();
+            functionDeclarations.functionDeclarations = new ArrayList<>( declarations.values() );
+            result.add( functionDeclarations );
+        }
+        
+        // Append the Google Search grounding tool as a standalone entry when
+        // useWebSearch is true. This is NOT a function_declaration — it is a
+        // distinct object in the tools array. It must never appear in
+        // allowed_function_names; buildToolConfig() handles that exclusion.
+        if ( config.useWebSearch )
+        {
+            GeminiFunctionDeclarations googleSearchEntry = new GeminiFunctionDeclarations();
+            googleSearchEntry.googleSearch = new LinkedHashMap<>();
+            result.add( googleSearchEntry );
+        }
+        
+        return result;
     }
 
 
     /**
-     * Builds the tool_config from {@link GenerationConfig}.
-     * Defaults to AUTO mode when no explicit toolChoice is set.
+     * Builds the {@code tool_config} from {@link GenerationConfig}.
+     *
+     * <p>Mode is derived from {@link GenerationConfig#toolChoice}. For AUTO
+     * mode, {@code allowed_function_names} is populated with the names of
+     * currently-active custom tools from {@link GenerationConfig#tools}.
+     * This restricts Gemini to only the tools available on the current turn,
+     * preventing it from calling tools that appeared in conversation history
+     * but are no longer active.</p>
+     *
+     * <p>Provider built-ins (google_search) are excluded from the whitelist —
+     * Gemini rejects built-in names in {@code allowed_function_names}. Since
+     * google_search is injected directly by {@link #buildGeminiTools} and
+     * never appears in {@link GenerationConfig#tools}, it is naturally absent
+     * from the whitelist computed here.</p>
      */
     private GeminiToolConfig buildToolConfig( GenerationConfig config )
     {
-        String       mode                 = "AUTO";
+        String       mode                 = "NONE";
         List<String> allowedFunctionNames = null;
 
         if ( config != null && config.toolChoice != null )
@@ -1305,6 +1414,21 @@ public class GeminiClient extends AIClient
                     && config.toolChoiceName != null )
             {
                 allowedFunctionNames = List.of( config.toolChoiceName );
+            }
+            else if ( "AUTO".equals( mode )
+                    && config.tools != null
+                    && !config.tools.isEmpty() )
+            {
+                // Whitelist only the currently-active custom tools. Historic
+                // tools declared in the registry but not in config.tools are
+                // intentionally excluded. Provider built-ins (google_search)
+                // never appear in config.tools, so they are excluded here too.
+                List<String> activeNames = config.tools.stream()
+                        .map( td -> td.name )
+                        .filter( name -> name != null && !name.isBlank() )
+                        .collect( Collectors.toList() );
+                if ( !activeNames.isEmpty() )
+                    allowedFunctionNames = activeNames;
             }
         }
 
@@ -1509,7 +1633,194 @@ public class GeminiClient extends AIClient
     // -------------------------------------------------------------------------
     // Private helpers
     // -------------------------------------------------------------------------
-
+    
+    /**
+     * Converts raw Gemini grounding metadata JSON into a compact Markdown
+     * summary suitable for inclusion in cross-model context.
+     *
+     * <p>The raw grounding blob contains several fields. This method retains
+     * only what is meaningful to a downstream LLM:</p>
+     * <ul>
+     *   <li>{@code webSearchQueries} — the queries Gemini actually ran</li>
+     *   <li>{@code groundingChunks} — source titles and resolved final URLs</li>
+     *   <li>{@code groundingSupports} — mappings from response text spans
+     *       to the chunk indices that supported them</li>
+     * </ul>
+     *
+     * <p>{@code searchEntryPoint} is discarded — it contains only a rendered
+     * HTML attribution badge with no informational content.</p>
+     *
+     * <p>Each redirect URL in {@code groundingChunks} is resolved to its final
+     * destination via an HTTP HEAD request with
+     * {@link java.net.http.HttpClient.Redirect#ALWAYS} redirect following.
+     * The redirect URLs are opaque and ephemeral; the final URLs are what
+     * carry source attribution and credibility signal for downstream LLMs.
+     * If resolution fails for any chunk, the title is retained without a URL
+     * rather than failing the entire conversion.</p>
+     *
+     * <p>Returns null if the input is null, blank, or cannot be parsed.</p>
+     *
+     * @param groundingJson the raw grounding metadata JSON string from the
+     *                      Gemini response
+     * @return a Markdown string summarising the grounding context, or null
+     *         if the input is absent or unparseable
+     */
+    static String convertGroundingMetadataToMarkdown( String groundingJson )
+    {
+        if ( groundingJson == null || groundingJson.isBlank() )
+            return null;
+        
+        // A dedicated client that follows all redirects, used only for
+        // resolving grounding chunk URLs to their final destinations.
+        HttpClient redirectFollowingClient = HttpClient.newBuilder()
+                .followRedirects( HttpClient.Redirect.ALWAYS )
+                .connectTimeout( Duration.ofSeconds( 10 ) )
+                .build();
+        
+        try
+        {
+            @SuppressWarnings( "unchecked" )
+            Map<String, Object> root = MAPPER.readValue( groundingJson, Map.class );
+            
+            StringBuilder md = new StringBuilder();
+            md.append( "## Grounding Context (Google Search)\n\n" );
+            
+            // Section 1: queries Gemini ran.
+            @SuppressWarnings( "unchecked" )
+            List<String> queries = (List<String>) root.get( "webSearchQueries" );
+            if ( queries != null && !queries.isEmpty() )
+            {
+                md.append( "**Queries:** " );
+                md.append( String.join( "; ", queries ) );
+                md.append( "\n\n" );
+            }
+            
+            // Section 2: sources consulted — title and redirect URL.
+            // Index position matters: groundingSupports references these by index.
+            @SuppressWarnings( "unchecked" )
+            List<Map<String, Object>> chunks =
+                    (List<Map<String, Object>>) root.get( "groundingChunks" );
+            List<String> sourceTitles = new ArrayList<>(); // parallel list for supports section
+            if ( chunks != null && !chunks.isEmpty() )
+            {
+                md.append( "**Sources:**\n" );
+                for ( int i = 0; i < chunks.size(); i++ )
+                {
+                    @SuppressWarnings( "unchecked" )
+                    Map<String, Object> web =
+                            (Map<String, Object>) chunks.get( i ).get( "web" );
+                    if ( web == null )
+                    {
+                        sourceTitles.add( "Source " + ( i + 1 ) );
+                        continue;
+                    }
+                    String title = (String) web.get( "title" );
+                    String uri   = (String) web.get( "uri" );
+                    if ( title == null ) title = "Source " + ( i + 1 );
+                    sourceTitles.add( title );
+                    
+                    // Resolve the opaque redirect URL to the final destination.
+                    // Fall back to no URL rather than emitting a meaningless redirect.
+                    String finalUri = resolveRedirect( uri, redirectFollowingClient );
+                    if ( finalUri != null )
+                        md.append( "- [" ).append( title ).append( "](" )
+                                .append( finalUri ).append( ")\n" );
+                    else
+                        md.append( "- [" ).append( title ).append( "](" )
+                                .append( uri ).append( ")\n" );
+                }
+                md.append( "\n" );
+            }
+            
+            // Section 3: which sources support which spans of Gemini's response.
+            @SuppressWarnings( "unchecked" )
+            List<Map<String, Object>> supports =
+                    (List<Map<String, Object>>) root.get( "groundingSupports" );
+            if ( supports != null && !supports.isEmpty() )
+            {
+                md.append( "**Supported claims:**\n" );
+                for ( Map<String, Object> support : supports )
+                {
+                    @SuppressWarnings( "unchecked" )
+                    Map<String, Object> segment =
+                            (Map<String, Object>) support.get( "segment" );
+                    String text = segment != null ? (String) segment.get( "text" ) : null;
+                    if ( text == null || text.isBlank() )
+                        continue;
+                    
+                    @SuppressWarnings( "unchecked" )
+                    List<Integer> indices =
+                            (List<Integer>) support.get( "groundingChunkIndices" );
+                    
+                    md.append( "- \"" ).append( text ).append( "\"" );
+                    if ( indices != null && !indices.isEmpty() && !sourceTitles.isEmpty() )
+                    {
+                        md.append( " — " );
+                        for ( int i = 0; i < indices.size(); i++ )
+                        {
+                            int idx = indices.get( i );
+                            if ( i > 0 ) md.append( ", " );
+                            md.append( idx < sourceTitles.size()
+                                       ? sourceTitles.get( idx )
+                                       : "Source " + ( idx + 1 ) );
+                        }
+                    }
+                    md.append( "\n" );
+                }
+                md.append( "\n" );
+            }
+            
+            String result = md.toString().trim();
+            return result.isEmpty() ? null : result;
+        }
+        catch ( Exception e )
+        {
+            // Grounding metadata is supplementary — a parse failure should not
+            // abort any operation. Return null and let the caller proceed without it.
+            return null;
+        }
+    }
+    
+    /**
+     * Resolves a redirect URL to its final destination by issuing an HTTP HEAD
+     * request and following all redirects.
+     *
+     * <p>Returns the final URL as a string, or null if the input is null,
+     * blank, not a valid URI, or the request fails for any reason. Failures
+     * are best-effort — grounding metadata is supplementary context and a
+     * single unresolvable URL must not abort the conversion.</p>
+     *
+     * @param redirectUri             the opaque redirect URL to resolve
+     * @param redirectFollowingClient an HttpClient configured with
+     *                                {@link java.net.http.HttpClient.Redirect#ALWAYS}
+     * @return the final resolved URL string, or null on any failure
+     */
+    private static String resolveRedirect( String     redirectUri,
+            HttpClient redirectFollowingClient )
+    {
+        if ( redirectUri == null || redirectUri.isBlank() )
+            return null;
+        try
+        {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri( URI.create( redirectUri ) )
+                    .method( "HEAD", HttpRequest.BodyPublishers.noBody() )
+                    .timeout( Duration.ofSeconds( 10 ) )
+                    .build();
+            
+            HttpResponse<Void> response = redirectFollowingClient.send(
+                    request, HttpResponse.BodyHandlers.discarding() );
+            
+            // After following all redirects, the request URI on the final
+            // response is the resolved destination URL.
+            return response.uri().toString();
+        }
+        catch ( Exception e )
+        {
+            return null;
+        }
+    }
+    
     /**
      * Retrieves a string value from a map by trying camelCase key first,
      * then snake_case fallback. Google API responses have been observed

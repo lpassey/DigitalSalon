@@ -52,8 +52,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *   <li>{@link #buildRequestBody(AIRequest, GenerationConfig, String, int, String)}
  *       — translates the canonical AIRequest and GenerationConfig into the
  *       provider's JSON wire format.</li>
- *   <li>{@link #parseResponse(String, String)} — parses the provider's raw
- *       JSON response body into a canonical {@link AIResponse}.</li>
+ *   <li>{@link #parseResponse(HttpResponse, int, String)} — parses the provider's response
+ *      into a canonical {@link AIResponse}, which may include a failure message.</li>
  *   <li>{@link #uploadFile(byte[], String, String)} — uploads a file to the provider's
  *       file storage and returns the provider file URI or ID.</li>
  * </ul>
@@ -210,12 +210,12 @@ public abstract class AIClient
      * Parses the provider's raw JSON response body into a canonical
      * {@link AIResponse}.
      *
-     * @param rawResponseBody the raw JSON string from the provider
+     * @param httpResponse the raw HttpResponse from the provider
      * @param modelId         the model that produced this response
      * @return a canonical AIResponse; never null
      */
-    protected abstract AIResponse parseResponse( String rawResponseBody,
-            String modelId );
+    protected abstract AIResponse parseResponse( HttpResponse<String> httpResponse,
+            int modelParticipantId, String modelId );
 
     /**
      * Uploads a file to the provider's file storage and returns the full
@@ -272,23 +272,24 @@ public abstract class AIClient
      *
      * @param aiRequest        the canonical request from ContributionManager
      * @param generationConfig the generation parameters for this invocation
-     * @param modelId          the model to invoke
+     * @param modelName          the model to invoke
      * @param apiKey           the provider API key
      * @return a canonical AIResponse; never null
      */
     public AIResponse send( AIRequest        aiRequest,
             GenerationConfig generationConfig,
-            String           modelId,
+            String           modelName,
             String           apiKey )
     {
+        int modelParticipantId = 0;
         try
         {
-            ParticipantManager.ModelRecord particpant = new ParticipantManager( programDataDirectory ).findModel( modelId );
+            modelParticipantId = new ParticipantManager( programDataDirectory ).findModel( modelName ).participantId;
             String requestBody = buildRequestBody( aiRequest, generationConfig,
-                    modelId, particpant.participantId, apiKey );
+                    modelName, modelParticipantId, apiKey );
 
             HttpRequest httpRequest = buildHttpRequest(
-                    requestBody, modelId, apiKey );
+                    requestBody, modelName, apiKey );
 
             HttpResponse<String> httpResponse = httpClient.send(
                     httpRequest, HttpResponse.BodyHandlers.ofString() );
@@ -298,23 +299,23 @@ public abstract class AIClient
             // to re-upload the file and retry. Perhaps parseResponse should accept
             // the httpReponse as a parameter so it can respond appropriately
             
-            if ( httpResponse.statusCode() == 200 )
+//            if ( httpResponse.statusCode() == 200 )
             {
-                return parseResponse( httpResponse.body(), modelId );
+                return parseResponse( httpResponse, modelParticipantId, modelName );
             }
-            else
-            {
-                return AIResponse.forFailure(
-                        modelId,
-                        "HTTP_ERROR_" + httpResponse.statusCode(),
-                        httpResponse.body(), "response1" );
-            }
+//            else
+//            {
+//                return AIResponse.forFailure(
+//                        modelId,
+//                        "HTTP_ERROR_" + httpResponse.statusCode(),
+//                        httpResponse.body(), "response1" );
+//            }
         }
         catch ( InterruptedException interruptedException )
         {
             Thread.currentThread().interrupt();
             return AIResponse.forFailure(
-                    modelId,
+                    modelParticipantId, modelName,
                     "NETWORK_ERROR",
                     "Request interrupted: "
                             + interruptedException.getMessage(), "parseResponse(  )" );
@@ -322,7 +323,7 @@ public abstract class AIClient
         catch ( Exception exception )
         {
             return AIResponse.forFailure(
-                    modelId,
+                    modelParticipantId, modelName,
                     "NETWORK_ERROR",
                     exception.getMessage(), "response3" );
         }
@@ -508,9 +509,13 @@ public abstract class AIClient
                 Part attribution = (textPart != null)
                                    ? textPart
                                    : fileRefs.getFirst();
-
-                appendFileTextMessage( xml, fileRefs, text, attribution );
-            }
+                try
+                {
+                    appendFileTextMessage( xml, fileRefs, text, attribution );
+                }
+                catch (SQLException ignore ) {}
+            
+        }
             else if ( textPart != null ) try
             {
                 // Plain text message — no file references in this Exchange.
@@ -522,7 +527,20 @@ public abstract class AIClient
         xml.append( "</conversation>" );
         return xml.toString();
     }
-
+    
+    private String getParticipantName( Part part )
+            throws SQLException
+    {
+        String displayName = "mcp";
+        if (part.participantId > 0)
+        {
+            ParticipantRecord particpant = new ParticipantManager( programDataDirectory )
+                    .findParticipant( part.participantId );
+            if (null != particpant)
+                displayName = particpant.participantName;
+        }
+        return displayName;
+    }
     /**
      * Appends a combined file-and-text {@code <message>} element.
      * {@code <file-name>} children appear first (in encounter order),
@@ -534,15 +552,16 @@ public abstract class AIClient
      * @param attribution the Part whose contributionId, participantId, and
      *                    timestamp are used for the message attributes
      */
-    private void appendFileTextMessage( StringBuilder         xml,
+    private void appendFileTextMessage( StringBuilder  xml,
             List<FileReferencePart> fileRefs,
             String                text,
             Part                  attribution )
+            throws SQLException
     {
         xml.append( "    <message" )
                 .append( " contribution=\"" ).append( attribution.contributionId ).append( "\"" )
                 .append( " type=\"TEXT\"" )
-                .append( " participant=\"" ).append( attribution.participantId ).append( "\"" )
+                .append( " participant=\"" ).append( getParticipantName( attribution )).append( "\"" )
                 .append( " timestamp=\"" ).append( attribution.timestamp ).append( "\"" )
                 .append( ">\n" );
 
@@ -569,19 +588,11 @@ public abstract class AIClient
     private void appendMessageElement( StringBuilder xml, Part part )
             throws SQLException
     {
-        String displayName = "mcp";
         String type = messageType( part );
-        if (part.participantId > 0)
-        {
-            ParticipantRecord particpant = new ParticipantManager( programDataDirectory )
-                    .findParticipant( part.participantId );
-            if (null != particpant)
-                displayName = particpant.participantName;
-        }
         xml.append( "    <message" )
                 .append( " contribution=\"" ).append( part.contributionId ).append( "\"" )
                 .append( " type=\"" ).append( type ).append( "\"" )
-                .append( " participant=\"" ).append( displayName ).append( "\"" )
+                .append( " participant=\"" ).append( getParticipantName( part )).append( "\"" )
                 .append( " timestamp=\"" ).append( part.timestamp.toString() ).append( "\"" )
                 .append( ">\n" );
 
@@ -747,6 +758,7 @@ public abstract class AIClient
                 {
                     System.err.println( "hydrateFileReferences: readBytes returned"
                             + " null for: " + fileRef.fileKey );
+                    fileRef.fileKey = null;
                     continue;
                 }
 

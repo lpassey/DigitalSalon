@@ -9,7 +9,6 @@ import com.passkeysoft.digitalsalon.dto.*;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
@@ -799,13 +798,14 @@ public class ClaudeClient extends AIClient
      * Parses an Anthropic Messages API JSON response into a canonical
      * {@link AIResponse}.
      *
-     * @param rawResponseBody the raw JSON string from Anthropic
-     * @param modelId         the model that produced this response
+     * @param httpResponse the raw HttpResponse from Anthropic
+     * @param modelId      the model that produced this response
      * @return a canonical AIResponse; never null
      */
     @Override
-    protected AIResponse parseResponse( String rawResponseBody, String modelId )
+    protected AIResponse parseResponse( HttpResponse<String> httpResponse, int modelParticipantId, String modelId )
     {
+        String rawResponseBody = httpResponse.body();   //the raw JSON string from Anthropic
         try
         {
             // Check for error response first
@@ -815,7 +815,7 @@ public class ClaudeClient extends AIClient
                 && "error".equals( errorResponse.type )
                 && errorResponse.error != null )
             {
-                return AIResponse.forFailure( modelId,
+                return AIResponse.forFailure( modelParticipantId, modelId,
                         mapErrorType( errorResponse.error.type ),
                         errorResponse.error.message, responseId() );
             }
@@ -825,19 +825,19 @@ public class ClaudeClient extends AIClient
 
             if ( null == response )
             {
-                return AIResponse.forFailure( modelId, "PARSE_ERROR",
+                return AIResponse.forFailure( modelParticipantId, modelId, "PARSE_ERROR",
                         "Failed to parse response body", responseId() );
             }
 
             if ( "error".equals( response.type ) )
             {
-                return AIResponse.forFailure( modelId, "INVALID_REQUEST",
+                return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
                         "Response type was error: " + rawResponseBody, responseId() );
             }
 
             if ( response.content == null || response.content.isEmpty() )
             {
-                return AIResponse.forFailure( modelId, "INVALID_REQUEST",
+                return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
                         "Response contained no content blocks", responseId() );
             }
 
@@ -897,18 +897,18 @@ public class ClaudeClient extends AIClient
 
             if ( null != toolName && !toolName.isBlank() )
             {
-                return AIResponse.forToolCalls( modelId, toolId, toolName,toolArgs, responseText,
+                return AIResponse.forToolCalls( modelParticipantId, modelId, toolId, toolName,toolArgs, responseText,
                         thoughtSignature, response.id,
                         inputTokens, outputTokens, cachedTokens );
             }
 
-            return AIResponse.forText( modelId, responseText,
+            return AIResponse.forText( modelParticipantId, modelId, responseText,
                     thoughtSignature, response.id,
                     inputTokens, outputTokens, cachedTokens );
         }
         catch ( Exception exception )
         {
-            return AIResponse.forFailure( modelId, "PARSE_ERROR",
+            return AIResponse.forFailure( modelParticipantId, modelId, "PARSE_ERROR",
                     "Exception parsing response: " + exception.getMessage(), responseId() );
         }
     }
@@ -1256,7 +1256,7 @@ public class ClaudeClient extends AIClient
      */
     private void flushCache( List<Exchange>    exchangeCache,
                              List<ClaudeBlock> docBlockCache,
-                              List<ClaudeMessage> messages )
+                             List<ClaudeMessage> messages )
     {
         if ( exchangeCache.isEmpty() && docBlockCache.isEmpty() )
             return;
