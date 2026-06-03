@@ -120,9 +120,11 @@ public class AIResponse
     public final String failureExplanation;
 
     /**
-     * The model that produced (or was targeted by) this response.
-     * Always non-null.
+     * The participantId of the model that produced (or was targeted by)
+     * this response. 0 is reserved for the Master Control Program
      */
+    public final int modelParticipantId;
+    
     public final String modelId;
 
     /**
@@ -136,7 +138,9 @@ public class AIResponse
     // Private constructor — use factory methods
     // -------------------------------------------------------------------------
 
-    private AIResponse( String           modelId,
+    private AIResponse(
+            int     modelParticipantId,
+            String           modelId,
             String           responseText,
             String           thoughtSignature,
             String           responseId,
@@ -150,6 +154,7 @@ public class AIResponse
             String argumentsJson
 )
     {
+        this.modelParticipantId = modelParticipantId;
         this.modelId            = modelId;
         this.responseText       = responseText;
         this.toolCallId         = toolCallId;
@@ -172,7 +177,7 @@ public class AIResponse
     /**
      * Creates a successful text response.
      *
-     * @param modelId           the model that produced this response
+     * @param modelId           the participantId of the model that produced this response
      * @param responseText      the model's text output
      * @param thoughtSignature  Gemini reasoning state, or null
      * @param responseId OpenAI chain pointer, or null
@@ -181,15 +186,17 @@ public class AIResponse
      * @param cachedTokens      tokens served from cache
      * @return a successful AIResponse
      */
-    public static AIResponse forText( String modelId,
-                                      String responseText,
-                                      String thoughtSignature,
-                                      String responseId,
-                                      int    inputTokens,
-                                      int    outputTokens,
-                                      int    cachedTokens )
+    public static AIResponse forText(
+          int modelParticipantId,
+          String modelId,
+          String responseText,
+          String thoughtSignature,
+          String responseId,
+          int    inputTokens,
+          int    outputTokens,
+          int    cachedTokens )
     {
-        return new AIResponse( modelId, responseText,
+        return new AIResponse( modelParticipantId, modelId, responseText,
                 thoughtSignature, responseId,
                 inputTokens, outputTokens, cachedTokens,
                 null, null, null, null, null );
@@ -198,7 +205,7 @@ public class AIResponse
     /**
      * Creates a tool call response.
      *
-     * @param modelId           the model that produced this response
+     * @param modelId           the participantId of the model that produced this response
      * @param responseText      optional preamble text, or null
      * @param thoughtSignature  Gemini reasoning state, or null
      * @param responseId OpenAI chain pointer, or null
@@ -207,18 +214,20 @@ public class AIResponse
      * @param cachedTokens      tokens served from cache
      * @return a tool call AIResponse
      */
-    public static AIResponse forToolCalls( String modelId,
-            String      toolCallId,
-            String      toolName,
-            String      argumentsJson,
-           String       responseText,
-           String       thoughtSignature,
-           String       responseId,
-           int          inputTokens,
-           int          outputTokens,
-           int          cachedTokens )
+    public static AIResponse forToolCalls(
+            int modelParticipantId,
+            String modelId,
+            String toolCallId,
+            String toolName,
+            String argumentsJson,
+            String responseText,
+            String thoughtSignature,
+            String responseId,
+            int inputTokens,
+            int outputTokens,
+            int cachedTokens )
     {
-        return new AIResponse( modelId, responseText,
+        return new AIResponse( modelParticipantId, modelId, responseText,
                 thoughtSignature, responseId,
                 inputTokens, outputTokens, cachedTokens,
                 null, null, toolCallId, toolName, argumentsJson );
@@ -228,18 +237,20 @@ public class AIResponse
      * Creates a failure response. MasterControlProgram must persist a
      * scar ContributionRecord when it receives a failure AIResponse.
      *
-     * @param modelId           the model that was targeted
+     * @param modelId           the participantId of the model that was targeted
      * @param failureReason     the failure reason code
      * @param failureExplanation the provider's error explanation
      * @return a failure AIResponse
      */
-    public static AIResponse forFailure( String modelId,
-                                         String failureReason,
-                                         String failureExplanation,
-                                         String responseId
+    public static AIResponse forFailure(
+            int modelParticipantId,
+            String modelId,
+            String failureReason,
+            String failureExplanation,
+            String responseId
     )
     {
-        return new AIResponse( modelId, null, null,
+        return new AIResponse( modelParticipantId, modelId, null, null,
                 responseId,
                 0, 0, 0,
                 failureReason, failureExplanation, null, null, null );

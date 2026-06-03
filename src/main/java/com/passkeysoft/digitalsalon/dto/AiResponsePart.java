@@ -36,11 +36,11 @@ import java.util.UUID;
 public class AiResponsePart extends TextPart
 {
     /**
-     * The model identifier that produced this response.
-     * Examples: {@code "gemini-2.5-flash"}, {@code "claude-sonnet-4-6"},
-     * {@code "gpt-4o"}. Never null for AI-generated Parts.
+     * The model participant identifier that produced this response.
+     * Use {@link ParticipantManager#findModel(int)} to retrieve the model name,
+     * Always > 0 for AI-generated Parts.
      */
-    public final String modelId;
+    public final int modelId;
 
     /**
      * Opaque reasoning-state blob required by Gemini 3.x models that
@@ -80,7 +80,7 @@ public class AiResponsePart extends TextPart
                            Instant timestamp,
                            int     contributionId,
                            String  text,
-                           String  modelId,
+                           int  modelId,
                            String  thoughtSignature,
                            String  responseId )
     {

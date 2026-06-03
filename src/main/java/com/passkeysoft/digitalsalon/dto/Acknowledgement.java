@@ -62,11 +62,11 @@ public class Acknowledgement
     public final String salonId;
 
     /**
-     * The ID of the model to include in this conversation. If non-null
+     * The ID of the model to include in this conversation. If non-zero
      * the {@link MasterControlProgram} will create an AIRequest object and
      * send it to this model.
      */
-    public final String modelId;
+    public final int modelParticipantId;
     
     public final boolean isAiGenerated;
  
@@ -90,7 +90,7 @@ public class Acknowledgement
         this.displayName          = displayName;
         this.timestamp            = contribution.timestamp;
         this.salonId              = salonId;
-        this.modelId              = contribution.modelId;
+        this.modelParticipantId   = contribution.modelId;
         this.isAiGenerated        = contribution.isAiGenerated();
     }
 }

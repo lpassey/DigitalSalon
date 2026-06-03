@@ -63,14 +63,14 @@ public class Submission
      * @param salonId           the Salon this contribution belongs to
      * @param participantId     the submitting participant's ID
      * @param utterance         the natural language text, or null
-     * @param modelId           the model to invoke, or null
+     * @param modelName         the name of the model to invoke, or null
      * @param fileNames          local path of an uploaded file, or null
      * @param customInstruction behavioral augmentation for the LLM, or null
      */
     public Submission( String salonId,
                               int    participantId,
                               String utterance,
-                              String modelId,
+                              String modelName,
                               List<String> fileNames,
                               boolean useWebSearch,
                               String customInstruction )
@@ -78,7 +78,7 @@ public class Submission
         this.salonId           = salonId;
         this.participantId     = participantId;
         this.utterance         = utterance;
-        this.modelId           = modelId;
+        this.modelId           = modelName;
         this.fileNames          = fileNames;
         this.useWebSearch       = useWebSearch;
         this.customInstruction = customInstruction;
