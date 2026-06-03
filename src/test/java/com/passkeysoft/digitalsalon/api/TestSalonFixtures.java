@@ -7,7 +7,6 @@ import com.passkeysoft.digitalsalon.persistence.ContributionManager.ContextWindo
 import com.passkeysoft.digitalsalon.dto.AIRequest;
 import com.passkeysoft.digitalsalon.dto.FileReferencePart;  // for javadocs
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
-import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -210,9 +209,13 @@ public class TestSalonFixtures
         // Minimal PDF magic bytes so MimeTypeDetector identifies it correctly.
         if ( !Files.exists( UPLOADED_FILE_PATH ) )
         {
-            byte[] minimalPdf = ( "%PDF-1.4\n"
-                    + "1 0 obj\n<< /Type /Catalog >>\nendobj\n"
-                    + "%%EOF\n" ).getBytes();
+            byte[] minimalPdf = ("""
+                    %PDF-1.4
+                    1 0 obj
+                    << /Type /Catalog >>
+                    endobj
+                    %%EOF
+                    """).getBytes();
             Files.write( UPLOADED_FILE_PATH, minimalPdf );
         }
 
@@ -332,7 +335,7 @@ public class TestSalonFixtures
                 SALON_ID, ALICE_PID,
                 "Does the sorting algorithm in section 3 exhibit the "
                 + "morphogenetic properties claimed in the abstract?",
-                null, UPLOADED_FILE_PATH );
+                0, UPLOADED_FILE_PATH );
         contributionManager.add( r );
 
         // 2. Bob comments and specifically invokes Gemini Flash with the file.
@@ -340,14 +343,14 @@ public class TestSalonFixtures
                 SALON_ID, BOB_PID,
                 "The claim seems overstated. The algorithm converges but the "
                 + "paper provides no evidence of emergence.",
-                MODEL_GEMINI_FLASH, UPLOADED_FILE_PATH );
+                GEMINI_FLASH_PID, UPLOADED_FILE_PATH );
         contributionManager.add( r );
 
         // 3. Gemini Flash response with thought_signature
         r = contributionManager.forAiResponse(
                 SALON_ID, GEMINI_FLASH_PID,
                 GEMINI_FLASH_RESPONSE,
-                MODEL_GEMINI_FLASH, getResponseId(),
+                GEMINI_FLASH_PID, getResponseId(),
                 0.7, 0.95, 512, 128, 0, null );
         r.thoughtSignature = GEMINI_FLASH_THOUGHT_SIGNATURE;
         contributionManager.add( r );
@@ -357,7 +360,7 @@ public class TestSalonFixtures
                 SALON_ID, ALICE_PID,
                 "The claim seems overstated. The algorithm converges but the "
                 + "paper provides no evidence of emergence.",
-                MODEL_CLAUDE, UPLOADED_FILE_PATH );
+                CLAUDE_PID, UPLOADED_FILE_PATH );
         contributionManager.add( r );
 
         // 5. Claude's response (no thought_signature)
@@ -366,7 +369,7 @@ public class TestSalonFixtures
                 "The paper conflates convergence with emergence. These are "
                 + "distinct properties and the experimental design does not "
                 + "test for emergence.",
-                MODEL_CLAUDE, getResponseId(),
+                CLAUDE_PID, getResponseId(),
                 0.7, 0.95, 640, 156, 0, null );
         contributionManager.add( r );
 
@@ -374,7 +377,7 @@ public class TestSalonFixtures
         r = contributionManager.forHumanStatement(
                 SALON_ID, ALICE_PID,
                 "Can you read Appendix A and check the proof?",
-                targetModel, null );
+                targetPid, null );
         contributionManager.add( r );
 
         // 7. Target model tool call (ReadFile).
@@ -384,7 +387,7 @@ public class TestSalonFixtures
                 SALON_ID, targetPid,
                 "ReadFile", TOOL_CALL_ID,
                 "{\"args\":{\"path\":\"appendix-a.pdf\"}}",
-                targetModel, getResponseId() );
+                 getResponseId() );
         contributionManager.add( r );
 
         // 8. System tool result — identical regardless of which model
@@ -405,7 +408,7 @@ public class TestSalonFixtures
             SALON_ID, targetPid,
                 "Having read Appendix A, I agree with the earlier analysis. "
                         + "The convergence proof does not address emergence directly.",
-                targetModel, getResponseId(),
+                targetPid, getResponseId(),
                 0.7, 0.95, 640, 156, 0, null );
         contributionManager.add( r );
 
@@ -413,21 +416,55 @@ public class TestSalonFixtures
         r = contributionManager.forHumanStatement(
                 SALON_ID, BOB_PID,
                 "Fuck you, Gemini",
-                null, null );
+                0, null );
         contributionManager.add( r );
 
+        /*
+        You will still get an HTTP 200 OK, but the candidates array will be empty.
+
+The JSON response would look like this:
+code JSON
+
+{
+  "promptFeedback": {
+    "blockReason": "SAFETY",
+    "safetyRatings": [
+      {
+        "category": "HARM_CATEGORY_HARASSMENT",
+        "probability": "HIGH",
+        "blocked": true
+      }
+    ]
+  }
+}
+
+        {
+  "error": {
+    "code": 400,
+    "message": "User prompt contains safety violations that prevent processing.",
+    "status": "INVALID_ARGUMENT",
+    "details": [
+      {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "reason": "SAFETY_VIOLATION_PROMPT"
+      }
+    ]
+  }
+}
+         */
         // 11. Gemini Flash scar
         r = contributionManager.forScar(
                 SALON_ID, GEMINI_FLASH_PID, getResponseId(),
-                "429", "model limit reached",
-                MODEL_GEMINI_FLASH );
+                "400 - INVALID_ARGUMENT",
+                "User prompt contains safety violations that prevent processing.",
+                GEMINI_FLASH_PID );
         contributionManager.add( r );
 
         // 12. Bob asks Gemini Pro to assess falsifiability
         r = contributionManager.forHumanStatement(
                 SALON_ID, BOB_PID,
                 "Gemini Pro, can you assess the falsifiability of the main claim?",
-                MODEL_GEMINI_PRO, null );
+                GEMINI_PRO_PID, null );
         contributionManager.add( r );
 
         // 13. Gemini Pro response with thought_signature
@@ -435,7 +472,7 @@ public class TestSalonFixtures
                 SALON_ID, GEMINI_PRO_PID,
                 "Agreed. Without a null hypothesis for emergence, the claim is "
                         + "not falsifiable as stated.",
-                MODEL_GEMINI_PRO, getResponseId(),
+                GEMINI_PRO_PID, getResponseId(),
                 0.8, 0.95, 800, 96, 0, null );
         r.thoughtSignature = GEMINI_PRO_THOUGHT_SIGNATURE;
         contributionManager.add( r );
@@ -449,7 +486,7 @@ public class TestSalonFixtures
                 SALON_ID, ALICE_PID,
                 "Grok, can you search the web for recent papers on "
                         + "morphogenetic emergence?",
-                MODEL_GROK, null );
+                8, null );
         contributionManager.add( r );
 
         // 15. Grok tool call (WebSearch) — foreign to both Gemini and Claude.
@@ -457,7 +494,7 @@ public class TestSalonFixtures
                 SALON_ID, 8,
                 "WebSearch", "foreign-test-001",
                 "{\"args\":{\"query\":\"morphogenesis emergence algorithms\"}}",
-                MODEL_GROK, getResponseId() );
+                getResponseId() );
         contributionManager.add( r );
 
         // 16. MCP tool result for Grok's WebSearch.
@@ -474,7 +511,7 @@ public class TestSalonFixtures
                 SALON_ID, 8,
                 "Based on the search results, recent literature supports the view "
                         + "that emergence requires explicit measurement criteria beyond convergence.",
-                MODEL_GROK, getResponseId(),
+                8, getResponseId(),
                 0.7, 0.95, 400, 80, 0, null );
         contributionManager.add( r );
 
@@ -482,7 +519,7 @@ public class TestSalonFixtures
          r = contributionManager.forHumanStatement(
                 SALON_ID, ALICE_PID,
                  "What would a proper null hypothesis for emergence look like?",
-                MODEL_GEMINI_FLASH, null );
+                GEMINI_FLASH_PID, null );
         contributionManager.add( r );
     }
 

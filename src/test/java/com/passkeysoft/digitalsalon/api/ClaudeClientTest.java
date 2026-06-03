@@ -12,9 +12,17 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import javax.net.ssl.SSLSession;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -233,13 +241,27 @@ public class ClaudeClientTest
         
         @Override
         public AIResponse send( AIRequest request, GenerationConfig config,
-                String modelId, String apiKey )
+                String modelName, String apiKey )
         {
-            lastRequestBody = buildRequestBody( request, config, modelId, 1, apiKey );
-            return AIResponse.forText( modelId, "stub", null, "stub-id", 0, 0, 0 );
+            lastRequestBody = buildRequestBody( request, config, modelName, 1, apiKey );
+            return AIResponse.forText( 1, modelName, "stub", null, "stub-id", 0, 0, 0 );
         }
     }
     
+    private static <T> HttpResponse<T> mockResponse( int statusCode, T body )
+    {
+        return new HttpResponse<T>()
+        {
+            public int statusCode() { return statusCode; }
+            public T body() { return body; }
+            public HttpRequest request() { return null; }
+            public Optional<HttpResponse<T>> previousResponse() { return Optional.empty(); }
+            public HttpHeaders headers() { return HttpHeaders.of( Map.of(), ( a, b ) -> true ); }
+            public Optional<SSLSession> sslSession() { return Optional.empty(); }
+            public URI uri() { return null; }
+            public HttpClient.Version version() { return HttpClient.Version.HTTP_1_1; }
+        };
+    }
     // -------------------------------------------------------------------------
     // Setup
     // -------------------------------------------------------------------------
@@ -587,8 +609,8 @@ public class ClaudeClientTest
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
                 TEST_DATA_DIR, null );
-
-        AIResponse response = client.parseResponse( TEXT_RESPONSE_JSON, MODEL_ID );
+        HttpResponse<String> httpResponse = mockResponse( 200, TEXT_RESPONSE_JSON );
+        AIResponse response = client.parseResponse( httpResponse, 1, MODEL_ID );
 
         assertFalse( response.isFailure() );
         assertFalse( response.isToolCall() );
@@ -609,9 +631,10 @@ public class ClaudeClientTest
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, THINKING_RESPONSE_JSON ),
                 TEST_DATA_DIR, null );
+        HttpResponse<String> httpResponse = mockResponse( 200, THINKING_RESPONSE_JSON );
 
         AIResponse response = client.parseResponse(
-                THINKING_RESPONSE_JSON, MODEL_ID );
+                httpResponse, 1, MODEL_ID );
 
         assertFalse( response.isFailure() );
         assertNotNull( response.responseText );
@@ -631,9 +654,10 @@ public class ClaudeClientTest
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TOOL_USE_RESPONSE_JSON ),
                 TEST_DATA_DIR, null );
+        HttpResponse<String> httpResponse = mockResponse( 200, TOOL_USE_RESPONSE_JSON );
 
         AIResponse response = client.parseResponse(
-                TOOL_USE_RESPONSE_JSON, MODEL_ID );
+                httpResponse, 1, MODEL_ID );
 
         assertFalse( response.isFailure() );
         assertTrue( response.isToolCall() );
@@ -652,8 +676,9 @@ public class ClaudeClientTest
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, CACHED_RESPONSE_JSON ),
                 TEST_DATA_DIR, null );
+        HttpResponse<String> httpResponse = mockResponse( 200, CACHED_RESPONSE_JSON );
 
-        AIResponse response = client.parseResponse( CACHED_RESPONSE_JSON, MODEL_ID );
+        AIResponse response = client.parseResponse( httpResponse, 1, MODEL_ID );
 
         assertFalse( response.isFailure() );
         assertEquals( 531, response.cachedTokens,
@@ -667,8 +692,8 @@ public class ClaudeClientTest
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 401, AUTH_ERROR_JSON ),
                 TEST_DATA_DIR, null );
-
-        AIResponse response = client.parseResponse( AUTH_ERROR_JSON, MODEL_ID );
+        HttpResponse<String> httpResponse = mockResponse( 401, AUTH_ERROR_JSON );
+        AIResponse response = client.parseResponse( httpResponse, 1, MODEL_ID );
 
         assertTrue( response.isFailure() );
         assertEquals( "AUTH_ERROR", response.failureReason,
@@ -683,9 +708,9 @@ public class ClaudeClientTest
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 400, INVALID_REQUEST_JSON ),
                 TEST_DATA_DIR, null );
-
+        HttpResponse<String> httpResponse = mockResponse( 400, INVALID_REQUEST_JSON );
         AIResponse response = client.parseResponse(
-                INVALID_REQUEST_JSON, MODEL_ID );
+                httpResponse, 1, MODEL_ID );
 
         assertTrue( response.isFailure() );
         assertEquals( "INVALID_REQUEST", response.failureReason );
@@ -731,7 +756,7 @@ public class ClaudeClientTest
                 MODEL_ID, "bad-key" );
 
         assertTrue( response.isFailure() );
-        assertEquals( "HTTP_ERROR_401", response.failureReason );
+        assertEquals( "AUTH_ERROR", response.failureReason );
     }
 
     /**
@@ -803,6 +828,9 @@ public class ClaudeClientTest
         GenerationConfig multiConfig = GenerationConfig.builder()
                 .instruction( DEFAULT_SYSTEM_INSTRUCTION )
                 .instruction( "Focus exclusively on falsifiability." )
+                .instruction( "Participants in this Salon:\n" +
+                        "- alice-ashford (Alice Ashford, MD, infectious disease, Salon admin)\n" +
+                        "- bob-bergman (Bob Bergman, A really friendly guy)" )
                 .maxOutputTokens( 2048 )
                 .build();
         

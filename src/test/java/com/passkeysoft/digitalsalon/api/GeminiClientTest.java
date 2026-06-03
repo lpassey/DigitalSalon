@@ -1,18 +1,26 @@
 package com.passkeysoft.digitalsalon.api;
 
 import com.passkeysoft.digitalsalon.dto.*;
-import java.nio.file.Path;
+
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import javax.net.ssl.SSLSession;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
-import static com.passkeysoft.digitalsalon.api.TestSalonFixtures.TEST_DATA_DIR;
+import static com.passkeysoft.digitalsalon.api.TestSalonFixtures.*;
 import static com.passkeysoft.digitalsalon.persistence.ContributionManager.DEFAULT_SYSTEM_INSTRUCTION;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -53,7 +61,22 @@ public class GeminiClientTest
     static GeminiClient     client;
 
     static String customEndpoint = "https://custom.example.com/v1beta/models/";
-    private static String SALON_ID = "gemini-client";
+    private static final String SALON_ID = "gemini-client";
+    
+    private static <T> HttpResponse<T> mockResponse( int statusCode, T body )
+    {
+        return new HttpResponse<T>()
+        {
+            public int statusCode() { return statusCode; }
+            public T body() { return body; }
+            public HttpRequest request() { return null; }
+            public Optional<HttpResponse<T>> previousResponse() { return Optional.empty(); }
+            public HttpHeaders headers() { return HttpHeaders.of( Map.of(), ( a, b ) -> true ); }
+            public Optional<SSLSession> sslSession() { return Optional.empty(); }
+            public URI uri() { return null; }
+            public HttpClient.Version version() { return HttpClient.Version.HTTP_1_1; }
+        };
+    }
     
     // -------------------------------------------------------------------------
     // Setup
@@ -169,7 +192,7 @@ public class GeminiClientTest
         assertInstanceOf( AiResponsePart.class, part );
 
         AiResponsePart aiPart = (AiResponsePart) part;
-        assertEquals( MODEL_GEMINI_FLASH, aiPart.modelId );
+        assertEquals( GEMINI_FLASH_PID, aiPart.modelId );
 //        assertEquals( TestSalonFixtures.PROVIDER_GEMINI, aiPart.provider );
         assertEquals( TestSalonFixtures.GEMINI_FLASH_THOUGHT_SIGNATURE,
                 aiPart.thoughtSignature );
@@ -187,7 +210,7 @@ public class GeminiClientTest
         assertInstanceOf( AiResponsePart.class, part );
 
         AiResponsePart aiPart = (AiResponsePart) part;
-        assertEquals( TestSalonFixtures.MODEL_CLAUDE, aiPart.modelId );
+        assertEquals( TestSalonFixtures.CLAUDE_PID, aiPart.modelId );
 
         assertNull( aiPart.thoughtSignature );
     }
@@ -204,7 +227,7 @@ public class GeminiClientTest
         assertInstanceOf( AiResponsePart.class, part );
 
         AiResponsePart aiPart = (AiResponsePart) part;
-        assertEquals( MODEL_GEMINI_PRO, aiPart.modelId );
+        assertEquals( GEMINI_PRO_PID, aiPart.modelId );
         assertEquals( TestSalonFixtures.GEMINI_PRO_THOUGHT_SIGNATURE,
                 aiPart.thoughtSignature );
         assertNotEquals( TestSalonFixtures.GEMINI_FLASH_THOUGHT_SIGNATURE, aiPart.thoughtSignature,
@@ -262,7 +285,7 @@ public class GeminiClientTest
         {
             String prevRole = parsed.contents.get( i - 1 ).role;
             String currRole = parsed.contents.get( i ).role;
-            assertFalse( prevRole.equals( currRole ),
+            assertNotEquals( prevRole, currRole,
                     "Consecutive same-role turns at index " + i
                     + ": " + prevRole );
         }
@@ -368,7 +391,7 @@ public class GeminiClientTest
         hydrateWithStubUri( request );
 
         String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_PRO, 2, "test-api-key" );
+                MODEL_GEMINI_PRO, GEMINI_PRO_PID, "test-api-key" );
 
         assertNotNull( json );
         assertTrue( json.contains(
@@ -398,10 +421,9 @@ public class GeminiClientTest
         List<GeminiClient.GeminiContent> contents = parsed.contents;
         for ( int i = 1; i < contents.size(); i++ )
         {
-            assertFalse( contents.get( i - 1 ).role.equals(
-                            contents.get( i ).role ),
+            assertNotEquals( contents.get( i - 1 ).role, contents.get( i ).role,
                     "Consecutive same-role turns at index " + i
-                    + " for gemini-pro: " + contents.get( i ).role );
+                            + " for gemini-pro: " + contents.get( i ).role );
         }
     }
 
@@ -422,13 +444,11 @@ public class GeminiClientTest
 
         assertNotNull( parsed.contents );
         assertFalse( parsed.contents.isEmpty() );
-        assertEquals( "user", parsed.contents.get( 0 ).role,
+        assertEquals( "user", parsed.contents.getFirst().role,
                 "First content turn must be user" );
         for ( int i = 1; i < parsed.contents.size(); i++ )
         {
-            assertFalse(
-                    parsed.contents.get( i - 1 ).role.equals(
-                            parsed.contents.get( i ).role ),
+            assertNotEquals( parsed.contents.get( i - 1 ).role, parsed.contents.get( i ).role,
                     "Role alternation violated at index " + i );
         }
 
@@ -442,7 +462,7 @@ public class GeminiClientTest
 
     @Test
     @Order( 14 )
-    void parseResponse_textResponse_withThoughtSignature() throws Exception
+    void parseResponse_textResponse_withThoughtSignature()
     {
         String simulatedResponse = """
                 {
@@ -465,8 +485,9 @@ public class GeminiClientTest
                   "responseId": "test-response-id-001"
                 }
                 """;
-
-        AIResponse response = client.parseResponse( simulatedResponse,
+        
+        HttpResponse<String> httpResponse = mockResponse( 200, simulatedResponse );
+        AIResponse response = client.parseResponse( httpResponse, GEMINI_PRO_PID,
                 MODEL_GEMINI_PRO );
 
         assertFalse( response.isFailure() );
@@ -481,7 +502,7 @@ public class GeminiClientTest
 
     @Test
     @Order( 15 )
-    void parseResponse_toolCallResponse() throws Exception
+    void parseResponse_toolCallResponse()
     {
         // Note: Gemini public v1beta API does not return id on function_call.
         // toolCallId is always null for Gemini responses.
@@ -506,8 +527,9 @@ public class GeminiClientTest
                 }
                 """;
 
-        AIResponse response = client.parseResponse( simulatedResponse,
-                MODEL_GEMINI_FLASH );
+        HttpResponse<String> httpResponse = mockResponse( 200, simulatedResponse );
+        AIResponse response = client.parseResponse( httpResponse,
+                GEMINI_FLASH_PID, MODEL_GEMINI_FLASH );
 
         assertFalse( response.isFailure() );
         assertTrue( response.isToolCall() );
@@ -521,7 +543,7 @@ public class GeminiClientTest
 
     @Test
     @Order( 16 )
-    void parseResponse_safetyBlock_returnsFailureResponse() throws Exception
+    void parseResponse_safetyBlock_returnsFailureResponse()
     {
         String simulatedResponse = """
                 {
@@ -530,9 +552,9 @@ public class GeminiClientTest
                   }
                 }
                 """;
-
-        AIResponse response = client.parseResponse( simulatedResponse,
-                MODEL_GEMINI_FLASH );
+        HttpResponse<String> httpResponse = mockResponse( 200, simulatedResponse );
+        AIResponse response = client.parseResponse( httpResponse,
+                GEMINI_FLASH_PID, MODEL_GEMINI_FLASH );
 
         assertTrue( response.isFailure() );
         assertEquals( "SAFETY_BLOCK", response.failureReason );

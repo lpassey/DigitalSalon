@@ -9,8 +9,16 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import javax.net.ssl.SSLSession;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
+import java.util.Optional;
 
 import static com.passkeysoft.digitalsalon.api.TestSalonFixtures.TEST_DATA_DIR;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -252,7 +260,21 @@ public class OpenAiClientTest
             }
             """;
     
-    private static byte[] fileBytes;
+    private static <T> HttpResponse<T> mockResponse( int statusCode, T body )
+    {
+        return new HttpResponse<T>()
+        {
+            public int statusCode() { return statusCode; }
+            public T body() { return body; }
+            public HttpRequest request() { return null; }
+            public Optional<HttpResponse<T>> previousResponse() { return Optional.empty(); }
+            public HttpHeaders headers() { return HttpHeaders.of( Map.of(), ( a, b ) -> true ); }
+            public Optional<SSLSession> sslSession() { return Optional.empty(); }
+            public URI uri() { return null; }
+            public HttpClient.Version version() { return HttpClient.Version.HTTP_1_1; }
+        };
+    }
+    
     // =========================================================================
     // Setup
     // =========================================================================
@@ -360,7 +382,7 @@ public class OpenAiClientTest
                 GenerationConfig.builder().maxOutputTokens( 2048 ).build(),
                 MODEL_GPT, 3, "fake-key" );
 
-        Path output = Path.of( "src", "test", "resources", "testdata", "gemini-client",
+        Path output = Path.of( "src", "test", "resources", "testdata",
                 "request-openai-chat-full.json" );
         Files.writeString(
                 output,
@@ -627,9 +649,9 @@ public class OpenAiClientTest
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, CHAT_TEXT_RESPONSE_JSON ),
                 TEST_DATA_DIR, null );
-
+        HttpResponse<String> httpResponse = mockResponse( 200, CHAT_TEXT_RESPONSE_JSON );
         AIResponse response = client.parseResponse(
-                CHAT_TEXT_RESPONSE_JSON, MODEL_GPT );
+                httpResponse, 3, MODEL_GPT );
 
         assertFalse( response.isFailure() );
         assertFalse( response.isToolCall() );
@@ -658,9 +680,10 @@ public class OpenAiClientTest
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, CHAT_TOOL_USE_RESPONSE_JSON ),
                 TEST_DATA_DIR, null );
+        HttpResponse<String> httpResponse = mockResponse( 200, CHAT_TOOL_USE_RESPONSE_JSON );
 
         AIResponse response = client.parseResponse(
-                CHAT_TOOL_USE_RESPONSE_JSON, MODEL_GPT );
+                httpResponse, 3, MODEL_GPT );
 
         assertFalse( response.isFailure() );
         assertTrue( response.isToolCall() );
@@ -683,9 +706,10 @@ public class OpenAiClientTest
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, CHAT_CONTENT_FILTER_RESPONSE_JSON ),
                 TEST_DATA_DIR, null );
+        HttpResponse<String> httpResponse = mockResponse( 200, CHAT_CONTENT_FILTER_RESPONSE_JSON );
 
         AIResponse response = client.parseResponse(
-                CHAT_CONTENT_FILTER_RESPONSE_JSON, MODEL_GPT );
+                httpResponse, 3, MODEL_GPT );
 
         assertTrue( response.isFailure() );
         assertEquals( "SAFETY_BLOCK", response.failureReason );
@@ -702,9 +726,10 @@ public class OpenAiClientTest
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 401, CHAT_AUTH_ERROR_JSON ),
                 TEST_DATA_DIR, null );
+        HttpResponse<String> httpResponse = mockResponse( 401, CHAT_AUTH_ERROR_JSON );
 
         AIResponse response = client.parseResponse(
-                CHAT_AUTH_ERROR_JSON, MODEL_GPT );
+                httpResponse, 3, MODEL_GPT );
 
         assertTrue( response.isFailure() );
         assertEquals( "NETWORK_ERROR", response.failureReason,
@@ -729,7 +754,7 @@ public class OpenAiClientTest
                 MODEL_GPT, "bad-key" );
 
         assertTrue( response.isFailure() );
-        assertEquals( "HTTP_ERROR_401", response.failureReason );
+        assertEquals( "NETWORK_ERROR", response.failureReason );
     }
 
 
@@ -748,9 +773,10 @@ public class OpenAiClientTest
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, RESPONSES_TEXT_RESPONSE_JSON ),
                 TEST_DATA_DIR, null );
+        HttpResponse<String> httpResponse = mockResponse( 200, RESPONSES_TEXT_RESPONSE_JSON );
 
         AIResponse response = client.parseResponse(
-                RESPONSES_TEXT_RESPONSE_JSON, MODEL_O3 );
+                httpResponse, 3, MODEL_O3 );
 
         assertFalse( response.isFailure() );
         assertFalse( response.isToolCall() );
@@ -783,9 +809,10 @@ public class OpenAiClientTest
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, RESPONSES_TOOL_USE_JSON ),
                 TEST_DATA_DIR, null );
+        HttpResponse<String> httpResponse = mockResponse( 200, RESPONSES_TOOL_USE_JSON );
 
         AIResponse response = client.parseResponse(
-                RESPONSES_TOOL_USE_JSON, MODEL_O3 );
+                httpResponse, 3, MODEL_O3 );
 
         assertFalse( response.isFailure() );
         assertTrue( response.isToolCall() );
@@ -808,9 +835,10 @@ public class OpenAiClientTest
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 401, RESPONSES_AUTH_ERROR_JSON ),
                 TEST_DATA_DIR, null );
+        HttpResponse<String> httpResponse = mockResponse( 200, RESPONSES_AUTH_ERROR_JSON );
 
         AIResponse response = client.parseResponse(
-                RESPONSES_AUTH_ERROR_JSON, MODEL_O3 );
+                httpResponse, 3, MODEL_O3 );
 
         assertTrue( response.isFailure() );
         assertEquals( "NETWORK_ERROR", response.failureReason,

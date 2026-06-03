@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
 import java.net.http.HttpClient;
+import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
@@ -109,8 +110,8 @@ public class AIClientTest
         }
 
         @Override
-        protected AIResponse parseResponse( String rawResponseBody,
-                                            String modelId )
+        protected AIResponse parseResponse( HttpResponse<String> httpResponse,
+                                            int participantModelId, String modelId )
         {
             throw new UnsupportedOperationException( "stub" );
         }
@@ -470,7 +471,8 @@ public class AIClientTest
 
         @Override protected String buildRequestBody( AIRequest r, GenerationConfig c,
                 String m, int p, String k ) { return ""; }
-        @Override protected AIResponse parseResponse( String b, String m ) { return null; }
+        @Override protected AIResponse parseResponse( HttpResponse<String> b, int participantModelId, String m )
+        { return null; }
         @Override protected java.net.http.HttpRequest buildHttpRequest(
                 String b, String m, String k ) { return null; }
     }
@@ -509,7 +511,7 @@ public class AIClientTest
 
         @Override protected String buildRequestBody( AIRequest r, GenerationConfig c,
                 String m, int p, String k ) { return ""; }
-        @Override protected AIResponse parseResponse( String b, String m ) { return null; }
+        @Override protected AIResponse parseResponse( HttpResponse<String> b, int participantModelId, String m ) { return null; }
         @Override protected java.net.http.HttpRequest buildHttpRequest(
                 String b, String m, String k ) { return null; }
     }
@@ -752,7 +754,7 @@ public class AIClientTest
         @Override public List<ProviderFile> getFileList( String k ) { return List.of(); }
         @Override protected String buildRequestBody( AIRequest r, GenerationConfig c,
                 String m, int p, String k ) { return ""; }
-        @Override protected AIResponse parseResponse( String b, String m ) { return null; }
+        @Override protected AIResponse parseResponse( HttpResponse<String> b, int participantModelId, String m ) { return null; }
         @Override protected java.net.http.HttpRequest buildHttpRequest(
                 String b, String m, String k ) { return null; }
     }
@@ -863,8 +865,8 @@ public class AIClientTest
 
         hydratableClient.hydrateFileReferences( request,  reader,"fake-key" );
 
-        assertEquals( localPath, fileRef.fileKey,
-                "fileKey must remain as local path when upload fails" );
+        assertNull( fileRef.fileKey,
+                "fileKey must be set to when upload fails" );
         assertNull( hydratableClient.cachedKey,
                 "cacheFileKey must not be called when upload fails" );
     }
