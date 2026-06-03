@@ -249,7 +249,8 @@ public class GenerationConfig
      * levels to named strings and ignores this field.
      */
     public final Integer reasoningBudgetTokens;
-
+    
+    public final boolean useWebSearch;
     /**
      * Tool invocation policy. Null defaults to {@link ToolChoice#AUTO}.
      */
@@ -280,6 +281,7 @@ public class GenerationConfig
                                Double          frequencyPenalty,
                                ReasoningEffort reasoningEffort,
                                Integer         reasoningBudgetTokens,
+                               boolean         useWebSearch,
                                ToolChoice      toolChoice,
                                String          toolChoiceName,
                                List<String> systemInstructions,
@@ -298,6 +300,7 @@ public class GenerationConfig
         this.frequencyPenalty     = frequencyPenalty;
         this.reasoningEffort      = reasoningEffort;
         this.reasoningBudgetTokens = reasoningBudgetTokens;
+        this.useWebSearch         = useWebSearch;
         this.toolChoice           = toolChoice;
         this.toolChoiceName       = toolChoiceName;
         this.systemInstructions   = systemInstructions;
@@ -411,8 +414,8 @@ public class GenerationConfig
          * this and reduce the budget if necessary rather than letting the API reject the request.
          */
         private Integer         reasoningBudgetTokens;
-
-        private ToolChoice      toolChoice = ToolChoice.AUTO;
+        private boolean         useWebSearch = false;
+        private ToolChoice      toolChoice = ToolChoice.NONE;
         private String          toolChoiceName = null;
         List<String> systemInstructions = new ArrayList<>();
         List<ToolDefinition> tools = new ArrayList<>();
@@ -429,7 +432,10 @@ public class GenerationConfig
         public Builder tool( ToolDefinition tool )
         {
             if (null != tool )
+            {
                 tools.add( tool );
+                toolChoice = ToolChoice.AUTO;
+            }
             return this;
         }
         
@@ -493,6 +499,12 @@ public class GenerationConfig
             return this;
         }
 
+        public Builder useWebSearch( boolean useIt )
+        {
+            useWebSearch = useIt;
+            return this;
+        }
+        
         public Builder toolChoice( ToolChoice choice )
         {
             this.toolChoice = choice;
@@ -510,7 +522,7 @@ public class GenerationConfig
             return new GenerationConfig(
                     maxOutputTokens, temperature, topP, topK,
                     stopSequences, seed, presencePenalty, frequencyPenalty,
-                    reasoningEffort, reasoningBudgetTokens,
+                    reasoningEffort, reasoningBudgetTokens, useWebSearch,
                     toolChoice, toolChoiceName, systemInstructions, tools );
         }
     }
