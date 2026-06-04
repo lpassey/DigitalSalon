@@ -14,10 +14,10 @@
         .salon-desc { color: #666; font-style: italic; font-size: 0.9em; }
         .header-buttons { margin-left: auto; display: flex; gap: 0.5rem; }
         #conversation { flex: 1; overflow-y: auto; padding: 1rem; }
-        #load-more-bar { text-align: center; padding: 0.5rem; }
-        #load-more-btn { font-size: 1rem; padding: 0.4rem 1.5rem; }
-        .contribution { border: 1px solid #ddd; border-radius: 4px;
-                padding: 0.6rem 0.8rem; margin-bottom: 0.6rem; }
+        #load-more-bar { text-align: center; padding: 0.2rem; }
+        #load-more-btn { font-size: .85rem; }
+        .contribution { border: 1px solid #ddd; border-radius: 3px;
+                padding: 0.2rem 0.6rem; margin-bottom: 0.2rem; }
         .contrib-title { display: flex; align-items: baseline; gap: 0.4rem; }
       #contrib-titlebar { display: flex; justify-content: space-between;
                           align-items: center; background: #ddd; color: #333;
@@ -33,13 +33,17 @@
       #contrib-close:hover { background: #c00 !important; color: white !important; }
         .contrib-who { font-weight: bold; }
         .contrib-time { color: #888; font-size: 0.85em; }
-        .contrib-body { margin-top: 0.3rem; line-height: 1.6; }
-        .contrib-model { color: #888; font-size: 0.85em; font-style: italic; }
-
+        .contrib-body { margin-top: 0.1rem; line-height: 1.4; }
+        .contrib-body p { margin: 0.1rem 0; }
+        .contrib-body h1, .contrib-body h2, .contrib-body h3,
+        .contrib-body h4, .contrib-body h5, .contrib-body h6 {
+            font-size: 1.05em; font-weight: bold; margin: 0.2rem 0; }
+        .contrib-model { color: #888; font-size: 0.65em; font-style: italic; }
+        .contrib-file { color: #888; font-size: 0.85em; font-style: italic; }
         /* Contribution dialog */
-        #contribute-dialog { width: min(72vw, 800px); height: 320px; padding: 0;
-                             resize: both; overflow: hidden; display: flex;
-                             flex-direction: column; }
+        #contribute-dialog { width: min(72vw, 800px); height: 200px; padding: 0;
+                             resize: both; overflow: hidden; }
+        #contribute-dialog[open] { display: flex; flex-direction: column; }
         #contribute-dialog form { display: flex; flex-direction: column;
                                    height: calc(100% - 2.2rem); }
         #contrib-utterance { flex: 1; width: 100%; box-sizing: border-box;
@@ -55,16 +59,40 @@
 </head>
 <body>
 <header>
-    <span class="salon-name">%SALON%</span> <span class="salon-desc">%DESC%</span>
+    <span class="salon-name">%SALON%</span>
+    <span class="salon-desc">%DESC%</span>
     <span class="salon-owner">%OWNER%</span>
+    <span style="flex:1; text-align:center;">
+        <button id="load-more-btn" onclick="loadMore()">Load More</button>
+    </span>
     <div class="header-buttons">
         %ADMIN_BTN% %MEMBER_BTN% %CONTRIBUTE_BTN%
     </div>
 </header>
-<div id="load-more-bar">
-    <button id="load-more-btn" onclick="loadMore()">↑ Load earlier contributions</button>
-</div>
+<!-- header>
+    <span class="salon-name">%SALON%</span>
+    <span class="salon-desc">%DESC%</span>
+    <span class="salon-owner">%OWNER%</span>
+    <span style="flex:1; text-align:center;">
+        <button id="load-more-btn" onclick="loadMore()">↑ Earlier</button>
+    </span>
+    <div class="header-buttons">
+        %ADMIN_BTN% %MEMBER_BTN% %CONTRIBUTE_BTN%
+    </div>
+</header -->
 <div id="conversation"></div>
+
+<dialog id="full-contribution-dialog">
+    <div id="full-contrib-titlebar"
+    style="display:flex; justify-content:space-between; align-items:center; background:#ddd; padding:0.4rem 0.75rem;">
+        <b><span id="full-contrib-author"></span></b>
+        %FULL_CONTRIB_BTN%
+        <button type="button"
+        onclick="document.getElementById('full-contribution-dialog').close()">&#x2715;
+        </button>
+    </div>
+    <div id="full-contrib-body" style="padding:1rem; overflow-y:auto; max-height:70vh;"></div>
+</dialog>
 
 <!-- Contribution dialog -->
 <dialog id="contribute-dialog">
@@ -77,17 +105,18 @@
             </button>
         </div>
     </div>
-    <form id="contribute-form" style="display:flex; flex-direction:column; height:calc(100% - 2.2rem);">
-        <div style="flex:1; overflow-y:auto; padding:0.75rem 1rem 0 1rem;">
-      <textarea id="contrib-utterance" name="utterance" rows="6"
-      style="width:100%; box-sizing:border-box; resize:vertical;"></textarea>
-        </div>
-        <div class="selector-panel" style="padding:0.5rem 1rem; border-top:1px solid #ccc;">
+    <form id="contribute-form">
+        <textarea id="contrib-utterance" name="utterance" autocomplete="off"></textarea>
+        <div class="selector-panel" style="padding:0 1rem; ">
             <div>
                 <label for="model-select">Ask a model</label>
                 <select id="model-select" name="model_id" style="width:100%; margin-top:0.25rem;">
                     <option value="">None</option>
                 </select>
+            </div>
+            <div class="web-search-panel" style="flex: 0; white-space: nowrap;">
+                <label style="font-weight:normal; display:block; margin-top:0;">
+                    <input type="checkbox" name="use_web_search" value="true" disabled> Enable web search </label>
             </div>
             <div>
                 <details id="file-details">
@@ -100,6 +129,8 @@
         </div>
     </form>
 </dialog>
+
+
 <script type="text/javascript">
     const conversation = document.getElementById( 'conversation' );
     const rendered = new Map();
@@ -127,7 +158,13 @@
          modelSpan.textContent = '(including ' + ack.model_id + ')';
          title.appendChild( modelSpan );
       }
-
+        if ( ack.fileNames )
+        {
+            const fileSpan = document.createElement( 'span' );
+            fileSpan.className = 'contrib-file';
+            fileSpan.textContent = 'referencing ' + ack.fileNames;
+            title.appendChild( fileSpan );
+        }
       const time = document.createElement( 'span' );
       time.className = 'contrib-time';
       time.textContent = new Date( ack.timestamp ).toLocaleTimeString();
@@ -139,6 +176,32 @@
 
       card.appendChild( title );
       card.appendChild( body );
+
+      const COLLAPSE_HEIGHT = 80; // px, approximately 4 lines
+      body.style.maxHeight = COLLAPSE_HEIGHT + 'px';
+      body.style.overflow = 'hidden';
+
+       // After inserting the card, check actual height
+       requestAnimationFrame( () =>
+       {
+          if ( body.scrollHeight > COLLAPSE_HEIGHT )
+          {
+            const toggle = document.createElement( 'a' );
+            toggle.href = '#';
+            toggle.textContent = 'Show more';
+            toggle.style.fontSize = '0.8em';
+            toggle.addEventListener( 'click', function( e ) {
+                e.preventDefault();
+                openFullContribution( ack.display_name, ack.full_content );
+            } );
+            card.appendChild( toggle );
+          }
+          else
+          {
+            body.style.maxHeight = '';
+            body.style.overflow = '';
+          }
+       } );
 
       insertInOrder( card, ack.contribution_record_id );
       rendered.set( ack.contribution_record_id, card );
@@ -184,23 +247,26 @@
 
     // Wire up the Contribute button to open the dialog and
     // lazy-load the model and file lists.
-    document.getElementById( 'contribute-btn' ).addEventListener( 'click', function() {
-    fetch( '/salon/%SALON_ENC%/models' )
-
-.then( r => r.json() )
-.then( models => {
-const select = document.getElementById( 'model-select' );
-select.innerHTML = '<option value="">None</option>';
-models.forEach( modelId => {
-const option = document.createElement( 'option' );
-option.value       = modelId;
-option.textContent = modelId;
-select.appendChild( option );
-} );
-} );
-      fetch( '/salon/%SALON_ENC%/files' )
+    function openContributeDialog( modal )
+    {
+        fetch( '/salon/%SALON_ENC%/models' )
+            .then( r => r.json() )
+            .then( models =>
+            {
+                const select = document.getElementById( 'model-select' );
+                select.innerHTML = '<option value="">None</option>';
+                models.forEach( modelId =>
+                {
+                    const option = document.createElement( 'option' );
+                    option.value       = modelId;
+                    option.textContent = modelId;
+                    select.appendChild( option );
+                } );
+            } );
+        fetch( '/salon/%SALON_ENC%/files' )
           .then( r => r.json() )
-          .then( files => {
+          .then( files =>
+          {
               const container = document.getElementById( 'file-list' );
               container.innerHTML = '';
               if ( files.length === 0 )
@@ -208,7 +274,8 @@ select.appendChild( option );
                   container.innerHTML = '<em>No files</em>';
                   return;
               }
-              files.forEach( fileName => {
+              files.forEach( fileName =>
+              {
                   const label = document.createElement( 'label' );
                   const input = document.createElement( 'input' );
                   input.type  = 'checkbox';
@@ -221,8 +288,16 @@ select.appendChild( option );
               } );
           } );
 
-      document.getElementById( 'contribute-dialog' ).showModal();
-    } );
+            const dlg = document.getElementById( 'contribute-dialog' );
+            if ( modal )
+                dlg.showModal();
+            else
+                dlg.show();      document.getElementById( 'model-select' ).addEventListener( 'change', function() {
+            const webSearch = document.querySelector( 'input[name="use_web_search"]' );
+            webSearch.disabled = !this.value;
+            if ( !this.value ) webSearch.checked = false;
+        } );
+    }
 
     function submitContribution()
     {
@@ -245,12 +320,15 @@ select.appendChild( option );
           }
       } );
     }
-    (function() {
+
+    (function()
+    {
         const dlg = document.getElementById( 'contribute-dialog' );
         const handle = document.getElementById( 'contrib-titlebar' );
         let dragging = false, startX, startY, origX, origY;
 
-        handle.addEventListener( 'mousedown', function( e ) {
+        handle.addEventListener( 'mousedown', function( e )
+        {
             dragging = true;
             startX = e.clientX;
             startY = e.clientY;
@@ -260,7 +338,8 @@ select.appendChild( option );
             e.preventDefault();
         } );
 
-        document.addEventListener( 'mousemove', function( e ) {
+        document.addEventListener( 'mousemove', function( e )
+        {
             if ( !dragging ) return;
             dlg.style.left = (origX + e.clientX - startX) + 'px';
             dlg.style.top  = (origY + e.clientY - startY) + 'px';
@@ -269,6 +348,7 @@ select.appendChild( option );
 
         document.addEventListener( 'mouseup', function() { dragging = false; } );
     }());
+
     function updateFileSelectionLabel()
     {
         const checked = Array.from(
@@ -276,6 +356,13 @@ select.appendChild( option );
         ).map( cb => cb.value );
         const label = document.getElementById( 'file-selection-label' );
         label.textContent = checked.length > 0 ? '(' + checked.join( ', ' ) + ')' : '(optional)';
+    }
+
+    function openFullContribution( author, content )
+    {
+        document.getElementById( 'full-contrib-author' ).textContent = author;
+        document.getElementById( 'full-contrib-body' ).innerHTML = content;
+        document.getElementById( 'full-contribution-dialog' ).showModal();
     }
 </script>
 </body>
