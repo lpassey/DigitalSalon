@@ -4,6 +4,7 @@ import com.passkeysoft.digitalsalon.api.AIClient;
 import com.passkeysoft.digitalsalon.api.ClientInstantiationException;
 import com.passkeysoft.digitalsalon.dto.*;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager.SalonParticipantRecord;
+import com.passkeysoft.digitalsalon.persistence.ParticipantManager.ModelRecord;
 import com.passkeysoft.digitalsalon.persistence.ContributionManager;
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
@@ -66,7 +67,7 @@ public class MasterControlProgram
      * Delivers Acknowledgements to logged-in human participants. Provided
      * by the caller at construction time. Never null.
      */
-    private final Broadcaster broadcaster;
+    private QueueDeQueue queuer;
     
     private final HttpClient httpClient;
     
@@ -91,13 +92,10 @@ public class MasterControlProgram
      *                             located here
      * @param salonDirectory       name of the salon directory as an immediate child
      *                             of the programDataDirectory
-     * @param broadcaster          the Broadcaster implementation to use
-     *                             for delivering Acknowledgements
      * @throws SQLException if ParticipantManager table initialisation fails
      */
     public MasterControlProgram( Path        programDataDirectory,
-                                 String      salonDirectory,
-                                 Broadcaster broadcaster )
+                                 String      salonDirectory)
             throws SQLException
     {
         this.programDataDirectory = programDataDirectory;
@@ -106,13 +104,16 @@ public class MasterControlProgram
         this.participantManager  = new ParticipantManager( programDataDirectory );
         this.contributionManager = new ContributionManager( programDataDirectory.resolve( salonDirectory ));
         this.toolDefinitionManager = new ToolDefinitionManager( programDataDirectory );
-        this.broadcaster         = broadcaster;
         this.httpClient = HttpClient.newBuilder()
                 .version( HttpClient.Version.HTTP_2 )
                 .connectTimeout( Duration.ofSeconds( 30 ) )
                 .build();
     }
 
+    public void setQueue( QueueDeQueue qdq )
+    {
+        queuer = qdq;
+    }
 
     // -------------------------------------------------------------------------
     // contribute() — persist a human submission
@@ -141,12 +142,13 @@ public class MasterControlProgram
             Path filePath = ( submission.fileNames != null )
                     ? Path.of( submission.fileNames.getFirst() )
                     : null;
-
+            
+            ModelRecord model = participantManager.findModel( submission.modelId );
             ContributionRecord record = contributionManager.forHumanStatement(
                     submission.salonId,
                     submission.participantId,
                     submission.utterance,
-                    submission.modelId,
+                    null == model ? 0 : model.participantId,
                     filePath );
 
             if ( submission.customInstruction != null )
@@ -175,30 +177,27 @@ public class MasterControlProgram
     {
         int recordId = contribute( submission );
         if ( recordId < 0 )
-            return;   // contribute() already logged the failure
+            return;   //TODO: contribute() already logged the failure, but did it record the scar?
         
-        if ( null == submission.modelId )
+        try
         {
-            try
-            {
-                List<Acknowledgement> acks =
-                        contributionManager.acknowledge( submission.salonId, -1, 0 );
-                broadcaster.broadcast( acks );
-            }
-            catch ( SQLException | IOException ex )
-            {
-                System.err.println(
-                        "MasterControlProgram.processSubmission: acknowledge failed: "
-                                + ex.getMessage() );
-            }
+            List<Acknowledgement> acks =
+                    contributionManager.acknowledge( submission.salonId, -1, 0 );
+            queuer.broadcast( acks );
         }
-        else try
+        catch ( SQLException | IOException ex )
+        {
+            System.err.println(
+                    "MasterControlProgram.processSubmission: acknowledge failed: "
+                            + ex.getMessage() );
+        }
+        if ( null != submission.modelId ) try
         {
             prompt( submission );
         }
         catch (ClientInstantiationException ignoreForNow )
         {
-            // TODO: solve this problem
+            // TODO: solve this problem at the very least we must record a scar
         }
     }
     
@@ -233,9 +232,9 @@ public class MasterControlProgram
         Path salonDir = programDataDirectory.resolve( salonDirectory ).resolve( sp.salonId );
         try ( FileStore fileReader = FileStore.build( salonDir, sp.vcsUsername, sp.vcsPassword ) )
         {
-            String content = fileReader.read( className + ".md" );
+            String content = fileReader.read( ".salon/" + className + ".md" );
             if ( null == content )
-                content = fileReader.read( "default.md" );
+                content = fileReader.read( ".salon/default.md" );
             return content;
         }
     }
@@ -292,22 +291,28 @@ public class MasterControlProgram
             throws SQLException, IOException, ClientInstantiationException
     {
         InvocationContext invocation = participantManager.getInvocationForModel(
-                /* submission.participantId*/ 0, submission.modelId );
+                submission.participantId, submission.modelId );
+        int modelParticipantId = null == participantManager.findModel( submission.modelId )
+                             ? 0
+                             : participantManager.findModel( submission.modelId ).participantId;
+        AIResponse response;
         if (null == invocation)
         {
             // record scar
-            ContributionRecord scar = contributionManager.forScar( submission.salonId, 0,
-                    "null invocation", "No invocation record for this participant and model ",
-                    submission.modelId, UUID.randomUUID().toString() );
+            ContributionRecord scar = contributionManager.forScar( submission.salonId,
+                    0,
+                    UUID.randomUUID().toString(), "null invocation",
+                    "No invocation record for this participant and model ",
+                    modelParticipantId ); // model participant is
             contributionManager.add( scar );
             List<Acknowledgement> acks =
                     contributionManager.acknowledge( submission.salonId, -1, 0 );
-            broadcaster.broadcast( acks );
+            queuer.broadcast( acks );
             return;
         }
-        AIClient llm = AIClient.forModel(
-                submission.modelId, invocation.clientClass, invocation.endpoint,
-                programDataDirectory, httpClient );
+        AIClient llm = AIClient.forModel( submission.modelId,
+                "com.passkeysoft.digitalsalon.api." +invocation.clientClass,
+                invocation.endpoint, programDataDirectory, httpClient );
         AIRequest request = contributionManager.buildRequest(
                 submission.salonId,
                 ContributionManager.ContextWindowPolicy.FULL_HISTORY, 0 );
@@ -323,28 +328,39 @@ public class MasterControlProgram
                 sp != null ? sp.vcsPassword : null ) )
         {
             llm.hydrateFileReferences( request, fileReader, invocation.apiKey );
+            
+            // Build GenerationConfig: three instruction layers in order.
+            // Builder.instruction() silently skips null and blank values.
+            GenerationConfig.Builder builder = GenerationConfig.builder();
+            builder.instruction( getSystemInstruction( llm.getClass().getSimpleName() ) );
+            
+            builder.instruction( getSalonInstruction( sp, llm.getClass().getSimpleName() ) );
+            builder.instruction( participantManager.buildRosterInstruction( submission.salonId ) );
+            builder.instruction( submission.customInstruction );
+            builder.useWebSearch( submission.useWebSearch );
+            toolDefinitionManager.getEnabledTools().forEach( builder::tool );
+            
+            response = llm.send( request, builder.build(), submission.modelId, invocation.apiKey );
+            if (response.isFailure() && "FILE_NOT_FOUND".equals( response.failureReason ))
+            {
+                llm.hydrateFileReferences( request, fileReader, invocation.apiKey );
+                response = llm.send( request, builder.build(), submission.modelId, invocation.apiKey );
+            }
         }
-        // Build GenerationConfig: three instruction layers in order.
-        // Builder.instruction() silently skips null and blank values.
-        GenerationConfig.Builder builder = GenerationConfig.builder();
-        builder.instruction( getSystemInstruction( llm.getClass().getSimpleName() ));
-        
-        builder.instruction( getSalonInstruction( sp, llm.getClass().getSimpleName() ) );
-        builder.instruction( submission.customInstruction );
-        toolDefinitionManager.getEnabledTools().forEach( builder::tool );
-        
-        AIResponse response = llm.send( request, builder.build(), submission.modelId, invocation.apiKey );
         /*
         TODO: If tool call, deal with it here.
          */
         /*
         TODO: if response is null or caught an exception, create a scar.
          */
-        ContributionRecord aiContribution = contributionManager.forAiResponse( submission.salonId, response );
+        ContributionRecord aiContribution = contributionManager.forAiResponse(
+                submission.salonId,
+                participantManager.findModel( response.modelId ).participantId,
+                response );
         contributionManager.add( aiContribution );
         List<Acknowledgement> acks =
                 contributionManager.acknowledge( submission.salonId, -1, 0 );
-        broadcaster.broadcast( acks );
+        queuer.broadcast( acks );
     }
     
     /**

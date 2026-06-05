@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.passkeysoft.digitalsalon.dto.Acknowledgement;
 import com.passkeysoft.digitalsalon.dto.ContributionEvent;
+import com.passkeysoft.digitalsalon.dto.Submission;
+
 import com.passkeysoft.digitalsalon.persistence.ContributionManager;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
 import com.passkeysoft.digitalsalon.svn.FileStore;
@@ -43,7 +45,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * handles no other endpoints. Endpoints are added incrementally as the
  * corresponding backend components are implemented.</p>
  */
-public class Tron implements Broadcaster
+public class Tron implements TronFacade
 {
     private static final Logger log = Logger.getLogger( Tron.class.getName() );
     
@@ -83,6 +85,7 @@ public class Tron implements Broadcaster
     /** Serializes SSE wire-format objects to JSON. Thread-safe; constructed once. */
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final String wwwRoot;
+    private QueueDeQueue queuer;
     
     // -------------------------------------------------------------------------
     // Constructor
@@ -138,6 +141,12 @@ public class Tron implements Broadcaster
             throw new RuntimeException( exception );
         }
     }
+    
+    public void setQueue( QueueDeQueue qdq )
+    {
+        queuer = qdq;
+    }
+    
     
     // -------------------------------------------------------------------------
     // Lifecycle
@@ -211,6 +220,17 @@ public class Tron implements Broadcaster
     // Presentation helpers
     // -------------------------------------------------------------------------
     
+    private static final com.vladsch.flexmark.util.data.MutableDataSet mdOptions =
+            new com.vladsch.flexmark.util.data.MutableDataSet()
+                    .set( com.vladsch.flexmark.parser.Parser.EXTENSIONS,
+                            java.util.List.of(
+                                    com.vladsch.flexmark.ext.tables.TablesExtension.create()
+                            ) );
+    private static final com.vladsch.flexmark.parser.Parser mdParser =
+            com.vladsch.flexmark.parser.Parser.builder( mdOptions ).build();
+    private static final com.vladsch.flexmark.html.HtmlRenderer mdRenderer =
+            com.vladsch.flexmark.html.HtmlRenderer.builder( mdOptions ).build();
+    
     /**
      * Converts a Markdown string to an HTML string for inclusion in SSE
      * events and history responses.
@@ -226,8 +246,8 @@ public class Tron implements Broadcaster
      */
     String md2html( String markdown )
     {
-        // TODO: replace with flexmark-java or equivalent Markdown-to-HTML conversion.
-        return markdown;
+        if ( null == markdown ) return null;
+        return mdRenderer.render( mdParser.parse( markdown ) );
     }
     
     @Override
@@ -757,8 +777,11 @@ public class Tron implements Broadcaster
                               ? "<button onclick=\"window.location.href='/salons'\">Leave</button>"
                               : "<button onclick=\"window.location.href='/salons'\">Close</button>";
         String contributeButton = isMember
-                                  ? "<button id='contribute-btn'>+ Contribute</button>"
-                                  : "<button id='contribute-btn' disabled>+ Contribute</button>";
+                                  ? "<button onclick='openContributeDialog(true)'>+ Contribute</button>"
+                                  : "<button disabled>+ Contribute</button>";
+        String fullContribButton = isMember
+                                   ? "<button type='button' onclick='openContributeDialog(false)'>+ Contribute</button>"
+                                   : "";
         
         String page = Files.readString(
                 Path.of( wwwRoot ).resolve( ".templates" ).resolve( "contribution.html" ) );
@@ -768,8 +791,9 @@ public class Tron implements Broadcaster
                 .replace( "%OWNER%", adminDisplayName )
                 .replace( "%ADMIN_BTN%", adminButton )
                 .replace( "%MEMBER_BTN%", memberButton )
-                .replace( "%CONTRIBUTE_BTN%", contributeButton );
-        
+                .replace( "%CONTRIBUTE_BTN%", contributeButton )
+                .replace( "%FULL_CONTRIB_BTN%", fullContribButton );
+        ctx.header( "Cache-Control", "no-store" );
         ctx.html( page );
     }
     
@@ -777,6 +801,18 @@ public class Tron implements Broadcaster
     // SSE and history handlers
     // -------------------------------------------------------------------------
 
+    private String getModelName( int modelParticipantId )
+    {
+        try
+        {
+            ParticipantManager.ModelRecord model = participantManager.findModel( modelParticipantId );
+            if (null != model)
+                return model.modelId;
+        }
+        catch (SQLException ignore)
+        { }
+        return null;
+    }
     /**
      * Serializes a list of {@link Acknowledgement} objects to
      * {@link ContributionEvent} wire format and pushes them to a single
@@ -818,13 +854,13 @@ public class Tron implements Broadcaster
                     displayName = ack.displayName;
                 }
             }
-            
+            String files = ack.originalFileName;
             events.add( new ContributionEvent(
                     ack.contributionRecordId,
                     displayName,
                     ack.timestamp,
                     md2html( ack.fullContent ),
-                    null != ack.modelId && !ack.isAiGenerated ? ack.modelId : null ));
+                    getModelName( ack.modelParticipantId ), files ));
         }
         
         try
@@ -990,18 +1026,38 @@ public class Tron implements Broadcaster
     private void handlePostContribute( Context ctx ) throws SQLException
     {
         String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
-
+        
         Integer participantId = ctx.sessionAttribute( "participantId" );
         if (null == participantId && null != ctx.cookie( "participantId" ))
             participantId = Integer.parseInt(
                     Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
-
+        
+        if (null == participantId)
+        {
+            ctx.json( "{\"redirect\": \"/?login=required&next=/salon/"
+                    + salonId.replace( " ", "%20" ) + "\"}" );
+            return;
+        }
+        
         String       utterance = ctx.formParam( "utterance" );
         String       modelId   = ctx.formParam( "model_id" );
         List<String> fileNames = ctx.formParams( "file_names" );
-
-        // TODO: construct Submission and call mcp.submit( submission ).
-        // For MVP stub: return queue depth of 0.
-        ctx.json( "{\"queue_depth\": 0}" );
+        boolean useWebSearch = "true".equals( ctx.formParam( "use_web_search" ) );
+        
+        // Empty string from the "None" option should be treated as null.
+        if (null != modelId && modelId.isBlank())
+            modelId = null;
+        
+        Submission submission = new Submission(
+                salonId,
+                participantId,
+                utterance,
+                modelId,
+                fileNames.isEmpty() ? null : fileNames,
+                useWebSearch,
+                null );   // customInstruction — TODO: wire up instruction dialog
+        
+        int queueDepth = queuer.submit( submission );
+        ctx.json( "{\"queue_depth\": " + queueDepth + "}" );
     }
 }

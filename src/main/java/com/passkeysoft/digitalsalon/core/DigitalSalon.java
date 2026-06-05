@@ -46,7 +46,8 @@ public class DigitalSalon
 
     /** SMTP configuration filename. Absence is non-fatal for MVP. */
     private static final String SMTP_PROPERTIES_FILE = "smtp.properties";
-
+    private static QueueDeQueue queueThread;
+    
     /**
      * Application entry point.
      *
@@ -89,9 +90,9 @@ public class DigitalSalon
         
         MasterControlProgram mcp = new MasterControlProgram(
                 Path.of( programDataDir ),
-                "salons",
-                tron );
+                "salons" );
         
+        queueThread = new QueueDeQueue( tron, mcp );
         tron.start();
 
         log.info( "Digital Salon is running on port " + port + "." );

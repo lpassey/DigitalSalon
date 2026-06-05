@@ -36,7 +36,7 @@ import java.util.List;
 public class QueueDeQueue implements Broadcaster
 {
     /** The HTTP layer broadcaster — the actual SSE push implementation. */
-    private final Tron tron;
+    private final TronFacade tron;
 
     /** The service layer — owns contribution persistence and LLM dispatch. */
     private final MasterControlProgram mcp;
@@ -51,7 +51,7 @@ public class QueueDeQueue implements Broadcaster
      * @param tron the Tron instance that implements the SSE broadcast
      * @param mcp  the MasterControlProgram that processes submissions
      */
-    public QueueDeQueue( Tron tron, MasterControlProgram mcp )
+    public QueueDeQueue( TronFacade tron, MasterControlProgram mcp )
     {
         this.tron = tron;
         this.mcp  = mcp;
