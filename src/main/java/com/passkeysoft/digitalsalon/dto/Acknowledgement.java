@@ -83,7 +83,7 @@ public class Acknowledgement
             throws IOException
     {
         StringBuilder content = new StringBuilder();
-        this.originalFileName = contribution.originalFilename;
+        this.originalFileName = contribution.localFilePath;
         content.append( contribution.getUtterance() );
         this.fullContent = content.toString();
         this.contributionRecordId = contribution.recordId;

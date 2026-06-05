@@ -26,8 +26,7 @@ import java.time.Instant;
 public class FileReferencePart extends Part
 {
     /**
-     * Stable local identifier for this file in the FileRepository.
-     * Resolved to a provider-specific file ID by the AIClient subclass.
+     * Provider-specific file ID by the AIClient subclass.
      * Never changes even if the provider file ID expires.
      */
     public String remoteKey;
@@ -43,9 +42,7 @@ public class FileReferencePart extends Part
      *  URI by MCP before send() — after hydration the original name is
      *  no longer recoverable from fileKey. Used by collapseAndBridge()
      *  to populate {@code <file-name>} elements in the XML narrative. */
-    public String fileName;
-    
-    public String localFilePath;
+     public String localFilePath;
     
     /**
      * Constructs a FileReferencePart with the given attribution, timestamp,
@@ -54,20 +51,17 @@ public class FileReferencePart extends Part
      * @param participantId the participant who uploaded or referenced this file
      * @param timestamp     when this file reference was contributed
      * @param contributionId the database record ID of this contribution
-     * @param fileKey       stable local key for the file in FileRepository
      * @param mimeType      the MIME type of the referenced file
      */
     public FileReferencePart( int participantId,
                               Instant timestamp,
                               int     contributionId,
                               String filepath,
-                              String mimeType,
-                              String fileName )
+                              String mimeType )
     {
         super( participantId, timestamp, contributionId );
         this.localFilePath  = filepath;
         this.mimeType = mimeType;
-        this.fileName = fileName;
     }
 
     @Override
