@@ -161,7 +161,7 @@ public abstract class AIClient
      * <p>This is the sole constructor. All subclass constructors must call
      * {@code super( httpClient, programDataDirectory )}. The no-arg and
      * mock-injection constructors previously used in tests are replaced by
-     * this constructor — tests pass a {@link MockHttpClient} and
+     * this constructor — tests pass a {@code MockHttpClient} and
      * {@code Path.of( System.getProperty( "java.io.tmpdir" ) )} as
      * arguments.</p>
      *
@@ -573,7 +573,7 @@ public abstract class AIClient
         for ( FileReferencePart fileRef : fileRefs )
         {
             xml.append( "        <file-name>" )
-                    .append(  fileRef.fileName )
+                    .append(  fileRef.localFilePath )
                     .append( "</file-name>\n" );
         }
 
@@ -607,15 +607,15 @@ public abstract class AIClient
         else if ( part instanceof FileReferencePart fp )
         {
             xml.append( "        <filename>" )
-                    .append( fp.fileName )
+                    .append( fp.localFilePath )
                     .append( "</filename>\n" );
-            xml.append( "        <mime-type>" ).append( fp.mimeType ).append( "</mime-type>\n" );
-            xml.append( "        <file-ref>" ).append( fp.localFilePath ).append( "</file-ref>\n" );
+            xml.append( " <mime-type>" ).append( fp.mimeType ).append( "</mime-type>\n" );
+//            xml.append( " <file-ref>" ).append( fp.localFilePath ).append( "</file-ref>\n" );
         }
         else if ( part instanceof InlineDataPart dp )
         {
-            xml.append( "        <mime-type>" ).append( dp.mimeType ).append( "</mime-type>\n" );
-            xml.append( "        <data encoding=\"base64\"><![CDATA[" )
+            xml.append( " <mime-type>" ).append( dp.mimeType ).append( "</mime-type>\n" );
+            xml.append( " <data encoding=\"base64\"><![CDATA[" )
                     .append( java.util.Base64.getEncoder().encodeToString( dp.data ) )
                     .append( "]]></data>\n" );
         }
@@ -695,7 +695,7 @@ public abstract class AIClient
      * with provider-specific file IDs before {@link #send} is called.
      *
      * <p>This method enforces the MCP hydration invariant: by the time
-     * {@link #send} is called, every {@link FileReferencePart#fileKey} in
+     * {@link #send} is called, every {@link FileReferencePart#remoteKey} in
      * the {@link AIRequest} must contain a valid provider-specific file ID.
      * {@link #buildRequestBody} implementations rely on this unconditionally
      * — they treat {@code fileKey} as an already-hydrated provider URI and

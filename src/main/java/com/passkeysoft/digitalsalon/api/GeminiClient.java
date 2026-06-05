@@ -780,7 +780,7 @@ public class GeminiClient extends AIClient
                             // model knows a file was referenced but is unavailable.
                             GeminiPart note = new GeminiPart(
                                     "[A file was referenced here but could not be retrieved: "
-                                            + fileRef.fileName + "]" );
+                                            + fileRef.localFilePath + "]" );
                             geminiPartsCache.add( note );
                             continue;
                         }
@@ -891,7 +891,7 @@ public class GeminiClient extends AIClient
         
         // Regex to find Gemini file identifiers:
         // Matches "https://.../files/abc-123" OR "files/abc-123"
-        Pattern filePattern = Pattern.compile( "(https?://[\\w./-]+/files/[\\w-]+|files/[\\w-]+)" );
+        Pattern // filePattern = Pattern.compile( "(https?://[\\w./-]+/files/[\\w-]+|files/[\\w-]+)" );
                 filePattern = Pattern.compile("(?:files/|File\\s+)([\\w-]+)", Pattern.CASE_INSENSITIVE);
         // 1. Standardize checks for known "Missing" signatures
         boolean isFileError = false;
