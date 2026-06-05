@@ -69,7 +69,9 @@ public class Acknowledgement
     public final int modelParticipantId;
     
     public final boolean isAiGenerated;
- 
+    
+    public final String originalFileName;
+    
     /**
      * Constructs an Acknowledgement from the given contribution.
      *
@@ -81,8 +83,7 @@ public class Acknowledgement
             throws IOException
     {
         StringBuilder content = new StringBuilder();
-        if (null != contribution.originalFilename)
-            content.append( "(referencing " ).append( contribution.originalFilename ).append( ")<br/>\n" );
+        this.originalFileName = contribution.originalFilename;
         content.append( contribution.getUtterance() );
         this.fullContent = content.toString();
         this.contributionRecordId = contribution.recordId;
