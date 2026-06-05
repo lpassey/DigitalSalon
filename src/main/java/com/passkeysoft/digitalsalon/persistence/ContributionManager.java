@@ -187,7 +187,6 @@ public class ContributionManager
         if ( filePath != null )
         {
             record.localFilePath    = filePath.toString();
-            record.originalFilename = filePath.getFileName().toString();
         }
 
         return record;
@@ -346,7 +345,6 @@ public class ContributionManager
         if ( filePath != null )
         {
             record.localFilePath    = filePath.toString();
-            record.originalFilename = filePath.getFileName().toString();
         }
 
         return record;
@@ -879,8 +877,7 @@ public class ContributionManager
                         timestamp,
                         contributionId,
                         contribution.localFilePath,
-                        deriveMimeType( contribution.originalFilename ),
-                        contribution.originalFilename ) );
+                        deriveMimeType( contribution.localFilePath )));
             }
 
             if ( contribution.hasUtterance() )

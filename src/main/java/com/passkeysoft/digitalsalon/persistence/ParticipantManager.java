@@ -1097,13 +1097,9 @@ public class ParticipantManager
             int participantId, String modelId ) throws SQLException
     {
         // Look up the model registry entry.
-        ModelRecord modelDao = new ModelRecord( programDataDirectory );
-        List<ModelRecord> modelRows = modelDao.findWhere(
-                "SELECT * FROM models WHERE model_id = ?", modelId );
-        if ( modelRows.isEmpty() )
+        ModelRecord modelDao = findModel( modelId );
+        if ( null == modelDao )
             return null;
-
-        ModelRecord modelRow = modelRows.getFirst();
 
         // Look up the participant's API key for this model. Order by
         // is_default DESC so the default key sorts first.
@@ -1121,8 +1117,7 @@ public class ParticipantManager
         // TODO: decrypt keys.get(0).encryptedApiKey before returning.
         // Currently stored as plaintext pending encryption design.
         String apiKey = keys.getFirst().encryptedApiKey;
-
-        return new InvocationContext( modelRow.clientClass, modelRow.endpoint, apiKey );
+        return new InvocationContext( modelDao.clientClass, modelDao.endpoint, apiKey );
     }
 
     /**

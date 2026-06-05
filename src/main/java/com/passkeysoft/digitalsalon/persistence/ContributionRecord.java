@@ -118,18 +118,13 @@ public class ContributionRecord extends Record<ContributionRecord>
     public String getBlobFileName() { return blobFileName; }
 
     /**
-     * Full filesystem path to the uploaded file for this contribution.
+     * filesystem path to the uploaded file for this contribution,
+     * within the {@link com.passkeysoft.digitalsalon.svn.FileStore}
      * Non-null only when this contribution includes a file upload.
      */
     public String localFilePath;
 
-    /**
-     * The original human-readable filename of the uploaded file. Unique
-     * within a Salon — duplicate filenames are rejected at the MCP layer.
-     */
-    public String originalFilename;
-
-    /**
+     /**
      * Links a tool call contribution to its matching tool result, and
      * vice versa. Non-null for tool calls and tool results only.
      */
@@ -375,13 +370,11 @@ public class ContributionRecord extends Record<ContributionRecord>
      */
     public String getUtterance() throws IOException
     {
-        if ( utterance != null )
-            return utterance;
         if ( blobFileName != null )
             return Files.readString(
                     salonPath.resolve( blobFileName ),
                     StandardCharsets.UTF_8 );
-        return null;
+        return utterance;
     }
 
     /**
@@ -506,7 +499,6 @@ public class ContributionRecord extends Record<ContributionRecord>
                     utterance                TEXT,
                     blob_file_name           TEXT,
                     local_file_path          TEXT,
-                    original_filename        TEXT,
                     tool_name                TEXT,
                     tool_call_id             TEXT,
                     tool_parameters          TEXT,
@@ -534,7 +526,7 @@ public class ContributionRecord extends Record<ContributionRecord>
         return """
                 INSERT INTO contributions
                     (participant_id, utterance, blob_file_name,
-                     local_file_path, original_filename,
+                     local_file_path,
                      tool_name, tool_call_id, tool_parameters,
                      timestamp, superseded_by_id,
                      model_id, temperature, top_p,
@@ -543,7 +535,7 @@ public class ContributionRecord extends Record<ContributionRecord>
                      thought_signature, response_id,
                      failure_reason, grounding_blob_file_name)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                        ?, ?, ?, ?, ?, ?)
+                        ?, ?, ?, ?, ?)
                 """;
     }
 
@@ -551,49 +543,48 @@ public class ContributionRecord extends Record<ContributionRecord>
     protected void hydrateInsertStatement( PreparedStatement statement )
             throws SQLException
     {
-        statement.setInt( 1,  participantId );
+        statement.setInt(   1,  participantId );
         statement.setString( 2,  utterance );
         statement.setString( 3,  blobFileName );
         statement.setString( 4,  localFilePath );
-        statement.setString( 5,  originalFilename );
-        statement.setString( 6,  toolCallName );
-        statement.setString( 7,  toolCallId );
-        statement.setString( 8,  toolParameters );
-        statement.setLong(   9,  timestamp );
-        statement.setInt(    10, supersededById );
-        statement.setInt( 11, modelId );
+        statement.setString( 5,  toolCallName );
+        statement.setString( 6,  toolCallId );
+        statement.setString( 7,  toolParameters );
+        statement.setLong(   8,  timestamp );
+        statement.setInt(    9, supersededById );
+        statement.setInt(   10, modelId );
 
         if ( temperature != null )
-            statement.setDouble( 12, temperature );
+            statement.setDouble( 11, temperature );
+        else
+            statement.setNull( 11, java.sql.Types.REAL );
+
+        if ( topP != null )
+            statement.setDouble( 12, topP );
         else
             statement.setNull( 12, java.sql.Types.REAL );
 
-        if ( topP != null )
-            statement.setDouble( 13, topP );
-        else
-            statement.setNull( 13, java.sql.Types.REAL );
-
         if ( inputTokens != null )
-            statement.setInt( 14, inputTokens );
+            statement.setInt( 13, inputTokens );
+        else
+            statement.setNull( 13, java.sql.Types.INTEGER );
+
+        if ( outputTokens != null )
+            statement.setInt( 14, outputTokens );
         else
             statement.setNull( 14, java.sql.Types.INTEGER );
 
-        if ( outputTokens != null )
-            statement.setInt( 15, outputTokens );
+        if ( cachedTokens != null )
+            statement.setInt( 15, cachedTokens );
         else
             statement.setNull( 15, java.sql.Types.INTEGER );
 
-        if ( cachedTokens != null )
-            statement.setInt( 16, cachedTokens );
-        else
-            statement.setNull( 16, java.sql.Types.INTEGER );
-
-        statement.setString( 17, systemInstruction );
-        statement.setString( 18, customInstruction );
-        statement.setString( 19, thoughtSignature );
-        statement.setString( 20, responseId );
-        statement.setString( 21, failureReason );
-        statement.setString( 22, groundingBlobFileName );
+        statement.setString( 16, systemInstruction );
+        statement.setString( 17, customInstruction );
+        statement.setString( 18, thoughtSignature );
+        statement.setString( 19, responseId );
+        statement.setString( 20, failureReason );
+        statement.setString( 21, groundingBlobFileName );
     }
 
 
@@ -670,7 +661,6 @@ public class ContributionRecord extends Record<ContributionRecord>
         record.utterance            = resultSet.getString( "utterance" );
         record.blobFileName         = resultSet.getString( "blob_file_name" );
         record.localFilePath        = resultSet.getString( "local_file_path" );
-        record.originalFilename     = resultSet.getString( "original_filename" );
         record.toolCallName         = resultSet.getString( "tool_name" );
         record.toolCallId           = resultSet.getString( "tool_call_id" );
         record.toolParameters       = resultSet.getString( "tool_parameters" );
