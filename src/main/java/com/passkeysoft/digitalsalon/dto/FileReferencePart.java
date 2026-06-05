@@ -30,7 +30,7 @@ public class FileReferencePart extends Part
      * Resolved to a provider-specific file ID by the AIClient subclass.
      * Never changes even if the provider file ID expires.
      */
-    public String fileKey;
+    public String remoteKey;
 
     /**
      * The MIME type of the referenced file, e.g. {@code "application/pdf"},
@@ -45,6 +45,8 @@ public class FileReferencePart extends Part
      *  to populate {@code <file-name>} elements in the XML narrative. */
     public String fileName;
     
+    public String localFilePath;
+    
     /**
      * Constructs a FileReferencePart with the given attribution, timestamp,
      * record ID, file key, and MIME type.
@@ -58,12 +60,12 @@ public class FileReferencePart extends Part
     public FileReferencePart( int participantId,
                               Instant timestamp,
                               int     contributionId,
-                              String fileKey,
+                              String filepath,
                               String mimeType,
                               String fileName )
     {
         super( participantId, timestamp, contributionId );
-        this.fileKey  = fileKey;
+        this.localFilePath  = filepath;
         this.mimeType = mimeType;
         this.fileName = fileName;
     }
@@ -74,7 +76,7 @@ public class FileReferencePart extends Part
         return "FileReferencePart["
                 + participantId + " @ "
                 + timestamp + "]: key="
-                + fileKey + ", type="
+                + localFilePath + ", type="
                 + mimeType;
     }
 }

@@ -39,6 +39,11 @@ public class ContributionEvent
     public final String model_id;
     
     /**
+     * The names, comma separated, of all the files referenced by this contribution
+     */
+    public final String fileNames;
+    
+    /**
      * Constructs a ContributionEvent from the given parameters.
      *
      * @param contributionRecordId the database record_id
@@ -51,12 +56,14 @@ public class ContributionEvent
             String displayName,
             long   timestamp,
             String fullContent,
-            String modelId )
+            String modelId,
+            String fileNames )
     {
         this.contribution_record_id = contributionRecordId;
         this.display_name           = displayName;
         this.timestamp              = timestamp;
         this.full_content           = fullContent;
         this.model_id               = modelId;
+        this.fileNames              = fileNames;
     }
 }
