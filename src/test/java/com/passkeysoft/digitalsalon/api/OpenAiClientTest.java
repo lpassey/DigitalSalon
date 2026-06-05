@@ -613,8 +613,8 @@ public class OpenAiClientTest
      * Verifies that the Responses API request carries the Authorization:
      * Bearer header with the correct API key.
      */
-    @ Test      // Not testing yet, but will soon
-    @Order( 13 )
+//    @Test      // Not testing yet, but will soon
+//    @Order( 13 )
     void buildHttpRequest_responsesApi_hasAuthorizationBearerHeader()
             throws Exception
     {

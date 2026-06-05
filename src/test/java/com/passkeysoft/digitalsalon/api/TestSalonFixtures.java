@@ -91,7 +91,7 @@ public class TestSalonFixtures
 
     /** The simulated uploaded paper. */
     public static final Path UPLOADED_FILE_PATH =
-            SALONS_ROOT.resolve( SALON_ID ).resolve( "paper.pdf" );
+            Path.of( "paper.pdf" );
 
 
     // =========================================================================

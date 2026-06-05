@@ -16,6 +16,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -36,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * to the Salon directory for inspection and API submission.</p>
  *
  * <h2>Hydration</h2>
- * <p>Gemini requires {@link FileReferencePart#fileKey} to be a provider
+ * <p>Gemini requires {@link FileReferencePart#remoteKey} to be a provider
  * file URI before {@code buildRequestBody()} is called. Unit tests use
  * a deterministic stub URI via {@link #hydrateWithStubUri}. Empirical
  * API tests use the real Gemini Files API URI from a prior upload.</p>
@@ -135,12 +136,12 @@ public class GeminiClientTest
             {
                 if ( part instanceof FileReferencePart fileRef )
                 {
-                    String filename = java.nio.file.Path.of( fileRef.fileKey )
+                    String filename = Path.of( fileRef.localFilePath )
                             .getFileName().toString();
                     int    dot  = filename.lastIndexOf( '.' );
                     String base = dot > 0 ? filename.substring( 0, dot )
                                           : filename;
-                    fileRef.fileKey = GeminiClient.GEMINI_FILE_BASE_URL
+                    fileRef.remoteKey = GeminiClient.GEMINI_FILE_BASE_URL
                             + "stub-"
                             + base.toLowerCase().replaceAll( "[^a-z0-9]", "-" );
                 }

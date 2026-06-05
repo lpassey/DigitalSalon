@@ -92,7 +92,19 @@ public class AIClientTest
         {
             return "";
         }
-
+        
+        @Override
+        protected void evictCachedFileByPath( String localFilePath )
+        {
+        
+        }
+        
+        @Override
+        protected void evictCachedFileByKey( String providerFileKey )
+        {
+        
+        }
+        
         @Override
         protected void cacheFileKey( String localFilePath, String fileKey )
         {
@@ -224,7 +236,8 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange( List.of(
-                        new FileReferencePart( ALICE_PID, timestamp, 1, "/salon/paper.pdf", "application/pdf" , "paper.pdf" ),
+                        new FileReferencePart( ALICE_PID, timestamp, 1, "yaddatest.pdf",
+                                "application/pdf" ),
                         new TextPart( ALICE_PID, timestamp, 1, "Please review section 4." ))));
 
         String xml = client.collapse( exchanges );
@@ -241,7 +254,7 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange( List.of(
-                        new FileReferencePart( ALICE_PID, timestamp, 1, "/salon/paper.pdf", "application/pdf" , "paper.pdf" ),
+                        new FileReferencePart( ALICE_PID, timestamp, 1, "/salon/paper.pdf", "application/pdf" ),
                         new TextPart( ALICE_PID, timestamp, 1, "Please review section 4." ))));
 
         String xml = client.collapse( exchanges );
@@ -264,8 +277,8 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange( List.of(
-                        new FileReferencePart( ALICE_PID, timestamp, 1, "/salon/paper.pdf","application/pdf", "paper.pdf" ),
-                        new FileReferencePart( ALICE_PID, timestamp, 1, "/salon/appendix.pdf", "application/pdf", "appendix.pdf" ),
+                        new FileReferencePart( ALICE_PID, timestamp, 1, "/salon/paper.pdf","application/pdf" ),
+                        new FileReferencePart( ALICE_PID, timestamp, 1, "/salon/appendix.pdf", "application/pdf" ),
                         new TextPart( ALICE_PID, timestamp, 1, "Compare these two documents." ))));
 
         String xml = client.collapse( exchanges );
@@ -292,7 +305,7 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange(
-                        new FileReferencePart( ALICE_PID, timestamp, 1, "/salon/paper.pdf", "application/pdf" , "paper.pdf" )));
+                        new FileReferencePart( ALICE_PID, timestamp, 1, "/salon/paper.pdf", "application/pdf" )));
 
         String xml = client.collapse( exchanges );
 
@@ -422,7 +435,7 @@ public class AIClientTest
         List<Exchange> exchanges = List.of(
                 new Exchange( new TextPart( ALICE_PID, timestamp,1, "Please review." )),
                 new Exchange( List.of(
-                        new FileReferencePart( ALICE_PID, timestamp, 2, "/salon/paper.pdf", "application/pdf" , "paper.pdf" ),
+                        new FileReferencePart( ALICE_PID, timestamp, 2, "/salon/paper.pdf", "application/pdf" ),
                         new TextPart( ALICE_PID, timestamp, 2, "Here is the paper." ))),
                 new Exchange( new ToolCallPart( MODEL_PID, timestamp, 3, "ReadFile", "tc-002",
                         "{\"path\":\"paper.pdf\"}" )),
@@ -462,7 +475,19 @@ public class AIClientTest
         {
             return "";
         }
-
+        
+        @Override
+        protected void evictCachedFileByPath( String localFilePath )
+        {
+        
+        }
+        
+        @Override
+        protected void evictCachedFileByKey( String providerFileKey )
+        {
+        
+        }
+        
         @Override
         protected void cacheFileKey( String localFilePath, String fileKey )
         {
@@ -502,7 +527,19 @@ public class AIClientTest
         {
             return "";
         }
-
+        
+        @Override
+        protected void evictCachedFileByPath( String localFilePath )
+        {
+        
+        }
+        
+        @Override
+        protected void evictCachedFileByKey( String providerFileKey )
+        {
+        
+        }
+        
         @Override
         protected void cacheFileKey( String localFilePath, String fileKey )
         {
@@ -662,9 +699,8 @@ public class AIClientTest
         // FileReferencePart branch.
         List<Exchange> exchanges = List.of(
                 new Exchange( new FileReferencePart( ALICE_PID, timestamp, 2,
-                        "file_011CNhaTestFixture",
-                        "application/pdf",
-                        "paper.pdf" )));
+                        "paper.pdf",
+                        "application/pdf" )));
 
         String xml = client.collapse( exchanges );
 
@@ -734,7 +770,19 @@ public class AIClientTest
         {
             return cache.get( localFilePath );
         }
-
+        
+        @Override
+        protected void evictCachedFileByPath( String localFilePath )
+        {
+        
+        }
+        
+        @Override
+        protected void evictCachedFileByKey( String providerFileKey )
+        {
+        
+        }
+        
         @Override
         protected void cacheFileKey( String localFilePath, String fileKey )
         {
@@ -774,14 +822,14 @@ public class AIClientTest
         HydratableAIClient hydratableClient = new HydratableAIClient();
 
         FileReferencePart fileRef = new FileReferencePart(
-                ALICE_PID, timestamp, 1, null, "application/pdf", "paper.pdf" );
+                ALICE_PID, timestamp, 1, null, "application/pdf" );
         Exchange exchange = new Exchange( fileRef );
         AIRequest request = new AIRequest( List.of( exchange ),
                 List.of(), null );
 
         hydratableClient.hydrateFileReferences( request, reader,"fake-key" );
 
-        assertNull( fileRef.fileKey,
+        assertNull( fileRef.remoteKey,
                 "null fileKey must remain null after hydration" );
         assertNull( hydratableClient.uploadedPath,
                 "uploadFile must not be called for null fileKey" );
@@ -801,14 +849,14 @@ public class AIClientTest
         hydratableClient.cache.put( localPath, cachedId );
 
         FileReferencePart fileRef = new FileReferencePart(
-                ALICE_PID, timestamp, 1, localPath, "application/pdf", "paper.pdf" );
+                ALICE_PID, timestamp, 1, localPath, "application/pdf" );
         Exchange exchange = new Exchange( fileRef );
         AIRequest request = new AIRequest( List.of( exchange ),
                 List.of(), null );
 
         hydratableClient.hydrateFileReferences( request,  reader,"fake-key" );
 
-        assertEquals( cachedId, fileRef.fileKey,
+        assertEquals( cachedId, fileRef.remoteKey,
                 "fileKey must be hydrated with the cached provider ID" );
         assertNull( hydratableClient.uploadedPath,
                 "uploadFile must not be called on a cache hit" );
@@ -826,7 +874,7 @@ public class AIClientTest
         String localPath = "paper.pdf";
 
         FileReferencePart fileRef = new FileReferencePart(
-                ALICE_PID, timestamp, 1, localPath, "application/pdf", "paper.pdf" );
+                ALICE_PID, timestamp, 1, localPath, "application/pdf" );
         Exchange exchange = new Exchange( fileRef );
         AIRequest request = new AIRequest( List.of( exchange ),
                List.of(), null );
@@ -834,7 +882,7 @@ public class AIClientTest
         FileStore reader = FileStore.build( datapath.resolve( "salons/test-salon-shared" ), null, null );
         hydratableClient.hydrateFileReferences( request,  reader,"fake-key" );
 
-        assertEquals( "file_uploaded-stub-id", fileRef.fileKey,
+        assertEquals( "file_uploaded-stub-id", fileRef.remoteKey,
                 "fileKey must be hydrated with the uploaded provider ID" );
         assertEquals( localPath, hydratableClient.uploadedPath,
                 "uploadFile must be called with the local file path" );
@@ -858,14 +906,14 @@ public class AIClientTest
         String localPath = "paper.pdf";
 
         FileReferencePart fileRef = new FileReferencePart(
-                ALICE_PID, timestamp, 1, localPath, "application/pdf", "paper.pdf" );
+                ALICE_PID, timestamp, 1, localPath, "application/pdf" );
         Exchange exchange = new Exchange( fileRef );
         AIRequest request = new AIRequest( List.of( exchange ),
                 List.of(), null );
 
         hydratableClient.hydrateFileReferences( request,  reader,"fake-key" );
 
-        assertNull( fileRef.fileKey,
+        assertNull( fileRef.remoteKey,
                 "fileKey must be set to when upload fails" );
         assertNull( hydratableClient.cachedKey,
                 "cacheFileKey must not be called when upload fails" );

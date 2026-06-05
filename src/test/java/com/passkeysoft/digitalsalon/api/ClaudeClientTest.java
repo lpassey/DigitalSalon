@@ -40,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * is responsible for translating it into its own wire format.</p>
  *
  * <h2>File hydration</h2>
- * <p>Anthropic requires {@link FileReferencePart#fileKey} to be hydrated
+ * <p>Anthropic requires {@link FileReferencePart#remoteKey} to be hydrated
  * with an Anthropic Files API file ID (prefix {@code "file_"}) before
  * {@link ClaudeClient#buildRequestBody} is called. This mirrors the MCP
  * hydration step that occurs in production. Unit tests use a deterministic
@@ -300,12 +300,12 @@ public class ClaudeClientTest
             {
                 if ( part instanceof FileReferencePart fileRef )
                 {
-                    String filename = Path.of( fileRef.fileKey )
+                    String filename = Path.of( fileRef.localFilePath )
                             .getFileName().toString();
                     int    dot  = filename.lastIndexOf( '.' );
                     String base = dot > 0 ? filename.substring( 0, dot )
                                           : filename;
-                    fileRef.fileKey = ANTHROPIC_FILE_ID_PREFIX
+                    fileRef.remoteKey = ANTHROPIC_FILE_ID_PREFIX
                             + "stub-"
                             + base.toLowerCase().replaceAll( "[^a-z0-9]", "-" );
                 }

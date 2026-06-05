@@ -328,8 +328,7 @@ public class GeminiFileCacheTest
                 ALICE_PID,
                 java.time.Instant.now(), 1,
                 "gemini-client\\paper.pdf",
-                "application/pdf",
-                "paper.pdf" );
+                "application/pdf" );
 
         AIRequest request = new AIRequest(
                 List.of( new Exchange( fileRef ) ),
@@ -338,7 +337,7 @@ public class GeminiFileCacheTest
         client.hydrateFileReferences( request,  reader,"fake-api-key" );
 
         // fileKey must be hydrated with the provider URI.
-        assertEquals( uploadedUri, fileRef.fileKey,
+        assertEquals( uploadedUri, fileRef.remoteKey,
                 "hydrateFileReferences must hydrate fileKey with the uploaded URI" );
 
         // Mapping must be persisted to the properties file.
@@ -385,8 +384,7 @@ public class GeminiFileCacheTest
                 ALICE_PID,
                 java.time.Instant.now(), 1,
                 localPath,
-                "application/pdf",
-                "paper.pdf" );
+                "application/pdf" );
 
         AIRequest request = new AIRequest(
                 List.of( new Exchange( fileRef ) ),
@@ -397,7 +395,7 @@ public class GeminiFileCacheTest
                 () -> client.hydrateFileReferences( request, reader,"fake-api-key" ),
                 "hydrateFileReferences must not call uploadFile() on a cache hit" );
 
-        assertEquals( cachedUri, fileRef.fileKey,
+        assertEquals( cachedUri, fileRef.remoteKey,
                 "fileKey must be hydrated from the cache without an HTTP call" );
     }
 }
