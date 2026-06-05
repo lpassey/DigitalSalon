@@ -821,7 +821,7 @@ public class OpenAiClient extends AIClient
         // text, preventing phantom tool activity from being attributed to
         // the target model.
         java.util.Set<String> ownedToolCallIds =
-                computeOwnedToolCallIds( aiRequest, modelId );
+                computeOwnedToolCallIds( aiRequest, modelParticipantId );
 
         List<ChatMessage> rawMessages = new ArrayList<>();
 
@@ -1234,7 +1234,19 @@ public class OpenAiClient extends AIClient
     {
         return "";
     }
-
+    
+    @Override
+    protected void evictCachedFileByPath( String localFilePath )
+    {
+    
+    }
+    
+    @Override
+    protected void evictCachedFileByKey( String providerFileKey )
+    {
+    
+    }
+    
     @Override
     protected void cacheFileKey( String localFilePath, String fileKey )
     {
@@ -1291,7 +1303,7 @@ public class OpenAiClient extends AIClient
      * @return an unmodifiable set of owned tool call IDs; never null
      */
     private java.util.Set<String> computeOwnedToolCallIds( AIRequest aiRequest,
-            String targetModelId )
+            int targetModelId )
     {
         java.util.Set<String> owned = new java.util.HashSet<>();
         for (Exchange exchange : aiRequest.exchanges)
@@ -1300,7 +1312,7 @@ public class OpenAiClient extends AIClient
             {
                 if (part instanceof ToolCallPart tcp
                         && tcp.toolCallId != null
-                        && targetModelId.equals( tcp.participantId ))
+                        && targetModelId == tcp.participantId )
                 {
                     owned.add( tcp.toolCallId );
                 }
@@ -1337,7 +1349,7 @@ public class OpenAiClient extends AIClient
                 // File as image_url content block in a user message.
                 // fileKey is the provider file ID (hydrated by MCP).
                 List<ChatContentBlock> blocks = new ArrayList<>();
-                blocks.add( ChatContentBlock.imageUrl( fileRef.fileKey ) );
+                blocks.add( ChatContentBlock.imageUrl( fileRef.remoteKey ) );
                 ChatMessage msg = new ChatMessage();
                 msg.role = "user";
                 msg.content = blocks;

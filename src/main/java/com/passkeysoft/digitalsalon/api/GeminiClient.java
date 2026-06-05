@@ -7,9 +7,15 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.passkeysoft.digitalsalon.dto.*;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
+import java.nio.file.Files;
 import java.util.*;
 import java.util.stream.Collectors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -451,14 +457,13 @@ public class GeminiClient extends AIClient
     {
         Properties props = new Properties();
         Path cachePath = cacheFilePath();
-        if ( java.nio.file.Files.exists( cachePath ) )
+        if (Files.exists( cachePath ) )
         {
-            try ( java.io.InputStream in =
-                          java.nio.file.Files.newInputStream( cachePath ) )
+            try ( InputStream in = Files.newInputStream( cachePath ) )
             {
                 props.load( in );
             }
-            catch ( java.io.IOException e )
+            catch ( IOException e )
             {
                 System.err.println( "WARNING: GeminiClient: failed to load "
                         + cachePath + ": " + e.getMessage() );
@@ -480,7 +485,7 @@ public class GeminiClient extends AIClient
                         "Gemini file cache — local path -> file URI" );
             }
         }
-        catch ( java.io.IOException e )
+        catch ( IOException e )
         {
             System.err.println( "ERROR: GeminiClient: failed to persist "
                     + cachePath + ": " + e.getMessage() );
@@ -499,7 +504,49 @@ public class GeminiClient extends AIClient
         fileCache.setProperty( localFilePath.replace( '\\', '/' ), fileKey );
         persistCache();
     }
-
+    
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Removes the entry whose key equals the normalized local file path
+     * and immediately persists the updated cache to
+     * {@code gemini_files.properties}.</p>
+     */
+    @Override
+    protected void evictCachedFileByPath( String localFilePath )
+    {
+        String normalized = localFilePath.replace( '\\', '/' );
+        if ( fileCache.remove( normalized ) != null )
+            persistCache();
+    }
+    
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Scans all entries in the Gemini file cache for values matching
+     * {@code providerFileKey} and removes them. Persists the updated cache
+     * immediately if any entries were removed.</p>
+     *
+     * <p>Gemini file URIs are unique per upload so at most one entry will
+     * match, but the implementation removes all matches for correctness.</p>
+     */
+    @Override
+    protected void evictCachedFileByKey( String providerFileKey )
+    {
+        boolean changed = false;
+        for ( String key : fileCache.stringPropertyNames() )
+        {
+            if ( fileCache.getProperty( key ).contains( providerFileKey ) )
+            {
+                fileCache.remove( key );
+                changed = true;
+            }
+        }
+        if ( changed )
+            persistCache();
+    }
+    
+    
     /**
      * Uploads a file to the Gemini Files API using the resumable upload
      * protocol and returns the full file URI.
@@ -726,7 +773,7 @@ public class GeminiClient extends AIClient
                     {
                         // Deduplicate by fileUri — Gemini reads the file for
                         // every file_data part present, wasting tokens on duplicates.
-                        String uri = fileRef.fileKey;
+                        String uri = fileRef.remoteKey;
                         if ( null == uri )
                         {
                             // File could not be read or uploaded — inject a note so the
@@ -738,7 +785,7 @@ public class GeminiClient extends AIClient
                             continue;
                         }
                         boolean alreadyPresent = fileRefCache.stream()
-                                .anyMatch( gp -> uri.equals( gp.fileKey ) );
+                                .anyMatch( gp -> uri.equals( gp.remoteKey ) );
                         if ( !alreadyPresent )
                         {
                             fileRefCache.add( fileRef );
@@ -828,7 +875,58 @@ public class GeminiClient extends AIClient
 
         return toJson( request );
     }
+    
 
+    /**
+     * Triage method to identify which specific file triggered an API failure.
+     * Returns the file identifier (URI or resource name) if missing/expired,
+     * otherwise returns null.
+     */
+    private String getMissingFileReference( HttpResponse<String> response )
+    {
+        if (response == null) return null;
+        
+        int statusCode = response.statusCode();
+        String body = response.body() != null ? response.body() : "";
+        
+        // Regex to find Gemini file identifiers:
+        // Matches "https://.../files/abc-123" OR "files/abc-123"
+        Pattern filePattern = Pattern.compile( "(https?://[\\w./-]+/files/[\\w-]+|files/[\\w-]+)" );
+                filePattern = Pattern.compile("(?:files/|File\\s+)([\\w-]+)", Pattern.CASE_INSENSITIVE);
+        // 1. Standardize checks for known "Missing" signatures
+        boolean isFileError = false;
+        String lowerBody = body.toLowerCase();
+        
+        if (statusCode == 404)
+        {
+            isFileError = true;
+        }
+        else if (statusCode == 403 && lowerBody.contains( "it may not exist" ))
+        {
+            isFileError = true;
+        }
+        else if (statusCode == 400 && (lowerBody.contains( "invalid file_uri" ) ||
+                lowerBody.contains( "file state is deleted" )))
+        {
+            isFileError = true;
+        }
+        
+        // 2. If an error is confirmed, extract the specific reference from the body
+        if (isFileError)
+        {
+            Matcher matcher = filePattern.matcher( body );
+            if (matcher.find())
+            {
+                return matcher.group( 1 ); // Returns the first matched file reference
+            }
+            
+            // Fallback: If status is 404 but no specific string found,
+            // the error might be model-related, not file-related.
+        }
+        
+        return null;
+    }
+    
     /**
      * Parses a Gemini generateContent JSON response into a canonical
      * {@link AIResponse}.
@@ -845,6 +943,15 @@ public class GeminiClient extends AIClient
         if (httpResponse.statusCode() != 200)
         {
             // TODO: Deal with all gemini's vagaries here.
+            String missing = getMissingFileReference( httpResponse );
+            if (null != missing)
+            {
+                // If the missing file is in the cache, remove it.
+                evictCachedFileByKey( missing );
+                
+                return AIResponse.forFailure( modelParticipantId, modelId,
+                        "FILE_NOT_FOUND", missing, null );
+            }
             return AIResponse.forFailure( modelParticipantId, modelId,
                     "TBD", // failureReason,
                     httpResponse.body(),    // failureExplanation,

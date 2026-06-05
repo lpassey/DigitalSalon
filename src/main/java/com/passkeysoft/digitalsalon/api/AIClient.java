@@ -260,6 +260,9 @@ public abstract class AIClient
     public abstract List<ProviderFile> getFileList( String apiKey ) throws ProviderFileException;
 
 
+    
+    
+    
     // -------------------------------------------------------------------------
     // Concrete send() — never throws
     // -------------------------------------------------------------------------
@@ -284,6 +287,7 @@ public abstract class AIClient
         int modelParticipantId = 0;
         try
         {
+            // WARNING: returns null if model name is not found.
             modelParticipantId = new ParticipantManager( programDataDirectory ).findModel( modelName ).participantId;
             String requestBody = buildRequestBody( aiRequest, generationConfig,
                     modelName, modelParticipantId, apiKey );
@@ -306,7 +310,7 @@ public abstract class AIClient
 //            else
 //            {
 //                return AIResponse.forFailure(
-//                        modelId,
+//                        modelParticipantId, modelName,
 //                        "HTTP_ERROR_" + httpResponse.statusCode(),
 //                        httpResponse.body(), "response1" );
 //            }
@@ -328,7 +332,7 @@ public abstract class AIClient
                     exception.getMessage(), "response3" );
         }
     }
-
+    
     // -------------------------------------------------------------------------
     // Singleton-per-provider client map
     //
@@ -606,7 +610,7 @@ public abstract class AIClient
                     .append( fp.fileName )
                     .append( "</filename>\n" );
             xml.append( "        <mime-type>" ).append( fp.mimeType ).append( "</mime-type>\n" );
-            xml.append( "        <file-ref>" ).append( fp.fileKey ).append( "</file-ref>\n" );
+            xml.append( "        <file-ref>" ).append( fp.localFilePath ).append( "</file-ref>\n" );
         }
         else if ( part instanceof InlineDataPart dp )
         {
@@ -739,46 +743,43 @@ public abstract class AIClient
         {
             for ( Part part : exchange.parts )
             {
-                if ( !(part instanceof FileReferencePart fileRef)
-                        || null == fileRef.fileKey )
+                if (   !(part instanceof FileReferencePart fileRef)
+                    || null == fileRef.localFilePath )
                     continue;
 
                 // Cache hit — use the stored provider ID directly.
-                String cached = getCachedFileKey( fileRef.fileKey );
+                String cached = getCachedFileKey( fileRef.localFilePath );
                 if ( null != cached )
                 {
-                    fileRef.fileKey = cached;
+                    fileRef.remoteKey = cached;
                     continue;
                 }
 
                 // Read the file bytes via the FileReader, was constructed by FileReader.build()
                 // according to the Salon's storageUri.
-                byte[] fileBytes = fileReader.readBytes( fileRef.fileKey );
+                byte[] fileBytes = fileReader.readBytes( fileRef.localFilePath );
                 if ( null == fileBytes )
                 {
                     System.err.println( "hydrateFileReferences: readBytes returned"
-                            + " null for: " + fileRef.fileKey );
-                    fileRef.fileKey = null;
+                            + " null for: " + fileRef.localFilePath );
+                    fileRef.remoteKey = null;
                     continue;
                 }
-
-                // Extract filename for MIME type detection and provider display name.
-//                String fileName = Path.of( fileRef.fileKey ).toString();
 
                 // Upload to the provider.
                 try
                 {
-                    String providerFileRef = uploadFile( fileBytes, fileRef.fileKey, apiKey );
+                    String providerFileRef = uploadFile( fileBytes, fileRef.localFilePath, apiKey );
                     if ( null != providerFileRef )
                     {
-                        cacheFileKey( fileRef.fileKey, providerFileRef );
-                        fileRef.fileKey = providerFileRef;
+                        cacheFileKey( fileRef.localFilePath, providerFileRef );
+                        fileRef.remoteKey = providerFileRef;
                     }
                 }
                 catch ( ProviderFileException providerFileException )
                 {
                     System.err.println( "hydrateFileReferences: upload failed for "
-                            + fileRef.fileKey + ": "
+                            + fileRef.localFilePath + ": "
                             + providerFileException.getMessage() );
                     // fileKey left unchanged — buildRequestBody() handles
                     // un-hydrated references.
@@ -806,7 +807,51 @@ public abstract class AIClient
      *         previously been uploaded to this provider
      */
     protected abstract String getCachedFileKey( String localFilePath );
-
+    
+    /**
+     * Removes a cache entry by its local file path key.
+     *
+     * <p>Called by MCP when a provider reports that a previously uploaded
+     * file is no longer available — expired, deleted, or otherwise stale.
+     * Removing the entry by path forces {@link #hydrateFileReferences} to
+     * re-upload the file on the next invocation rather than attempting to
+     * use the stale provider ID.</p>
+     *
+     * <p>Implementations must persist the removal immediately — the same
+     * durability requirement as {@link #cacheFileKey}.</p>
+     *
+     * <p>Subclasses with no file storage API implement this as a no-op.</p>
+     *
+     * @param localFilePath the local filesystem path used as the cache key;
+     *                      never null; no-op if the key is not present
+     */
+    protected abstract void evictCachedFileByPath( String localFilePath );
+    
+    /**
+     * Removes a cache entry by its provider file key (URI or ID).
+     *
+     * <p>Called by MCP when reconciling the local cache against the live
+     * provider file list — any entry whose provider file key no longer
+     * appears in the provider's list is stale and must be evicted. This
+     * allows MCP to purge expired Gemini files (48-hour TTL) or deleted
+     * Anthropic files discovered during a {@link #getFileList} reconciliation
+     * pass, without needing to know the original local file path.</p>
+     *
+     * <p>The implementation must scan the cache for entries whose value
+     * matches {@code providerFileKey} and remove them. If multiple entries
+     * map to the same provider key (unusual but possible if the same file
+     * was uploaded twice), all matching entries are removed.</p>
+     *
+     * <p>Implementations must persist the removal immediately.</p>
+     *
+     * <p>Subclasses with no file storage API implement this as a no-op.</p>
+     *
+     * @param providerFileKey the provider file URI or ID value to search for;
+     *                        never null; no-op if no entry has this value
+     */
+    
+    
+    protected abstract void evictCachedFileByKey( String providerFileKey );
     /**
      * Stores a provider file ID in this client's persistent file cache.
      *
@@ -830,6 +875,8 @@ public abstract class AIClient
      *                      never null
      */
     protected abstract void cacheFileKey( String localFilePath, String fileKey );
+    
+    
     /* *
      * Extracts the filename component from a file key or URI.
      */

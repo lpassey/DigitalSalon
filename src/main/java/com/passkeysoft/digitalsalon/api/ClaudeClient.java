@@ -9,6 +9,7 @@ import com.passkeysoft.digitalsalon.dto.*;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
@@ -700,7 +701,7 @@ public class ClaudeClient extends AIClient
                         // as Claude reads the file for every document block
                         // present, wasting tokens on duplicates.
                         boolean alreadyPresent = fileRefCache.stream()
-                                .anyMatch( fr -> fileRef.fileKey.equals( fr.fileKey ) );
+                                .anyMatch( fr -> fileRef.remoteKey.equals( fr.remoteKey ) );
                         if ( !alreadyPresent )
                         {
                             fileRefCache.add( fileRef );
@@ -1175,6 +1176,18 @@ public class ClaudeClient extends AIClient
     }
     
     @Override
+    protected void evictCachedFileByPath( String localFilePath )
+    {
+    
+    }
+    
+    @Override
+    protected void evictCachedFileByKey( String providerFileKey )
+    {
+    
+    }
+    
+    @Override
     protected void cacheFileKey( String localFilePath, String fileKey )
     {
     
@@ -1298,18 +1311,18 @@ public class ClaudeClient extends AIClient
      */
     private ClaudeBlock buildDocumentBlock( FileReferencePart fileRef )
     {
-        if (   fileRef.fileKey != null
-            && fileRef.fileKey.startsWith( "file_" ) )
+        if (   fileRef.remoteKey != null
+            && fileRef.remoteKey.startsWith( "file_" ) )
         {
             // File was uploaded via the Files API &mdash; reference by ID.
-            return ClaudeBlock.documentFileId( fileRef.fileKey );
+            return ClaudeBlock.documentFileId( fileRef.remoteKey );
         }
         try
         {
             // fileKey is a local filesystem path &mdash; read and encode.
-            byte[] bytes = java.nio.file.Files.readAllBytes(
-                    Path.of( fileRef.fileKey ) );
-            String base64 = java.util.Base64.getEncoder()
+            byte[] bytes = Files.readAllBytes(
+                    Path.of( fileRef.localFilePath ) );
+            String base64 = Base64.getEncoder()
                     .encodeToString( bytes );
             return ClaudeBlock.documentBase64( fileRef.mimeType, base64 );
         }
@@ -1317,7 +1330,7 @@ public class ClaudeClient extends AIClient
         {
             // File not readable &mdash; emit a text note rather than failing the request.
             return text(
-                    "[File not available: " + fileRef.fileKey + "]" );
+                    "[File not available: " + fileRef.localFilePath + "]" );
         }
     }
 
