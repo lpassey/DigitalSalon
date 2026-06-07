@@ -152,7 +152,7 @@ public class TestSalonFixtures
     // Internal state
     // =========================================================================
 
-    private static ContributionManager contributionManager;
+    public static ContributionManager contributionManager;
     private static boolean             initialized = false;
 
     static String getResponseId()

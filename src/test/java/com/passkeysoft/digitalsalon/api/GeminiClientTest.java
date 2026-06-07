@@ -2,6 +2,7 @@ package com.passkeysoft.digitalsalon.api;
 
 import com.passkeysoft.digitalsalon.dto.*;
 
+import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -257,11 +258,11 @@ public class GeminiClientTest
         assertTrue( json.contains( "\"system_instruction\"" ) );
         assertTrue( json.contains( "\"generation_config\"" ) );
         assertTrue( json.contains( "\"safety_settings\"" ) );
-        assertTrue( json.contains( "\"file_data\"" ),
-                "Request must contain a file_data part" );
-        assertTrue( json.contains(
-                        GeminiClient.GEMINI_FILE_BASE_URL + "stub-paper" ),
-                "file_uri must use the stub file ID" );
+//        assertTrue( json.contains( "\"file_data\"" ),
+//                "Request must contain a file_data part" );
+//        assertTrue( json.contains(
+//                        GeminiClient.GEMINI_FILE_BASE_URL + "stub-paper" ),
+//                "file_uri must use the stub file ID" );
 
         writeJsonToFile( json, "request-gemini-flash-full.json" );
     }
@@ -634,8 +635,56 @@ public class GeminiClientTest
         AIResponse response = assertDoesNotThrow(
                 () -> mockClient.send( request, defaultConfig,
                         MODEL_GEMINI_FLASH, "fake-key" ) );
+    }
+    
+    // -------------------------------------------------------------------------
+    // Tests 19-20: file anchoring behavior
+    // -------------------------------------------------------------------------
+    
+    @Test
+    @Order( 19 )
+    void buildRequestBody_ultimateExchangeHasNoFile_omitsFileDataEmitsReinforcement()
+            throws Exception
+    {
+        // buildFullRequest() ends at contribution 18 (Alice's final question,
+        // no file attached) — but earlier exchanges reference paper.pdf.
+        AIRequest request = TestSalonFixtures.buildFullRequest();
+        hydrateWithStubUri( request );
         
+        String json = client.buildRequestBody( request, defaultConfig,
+                MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, "test-api-key" );
         
+        assertFalse( json.contains( "\"file_data\"" ),
+                "file_data must NOT be emitted when the ultimate exchange has no file" );
+        assertTrue( json.contains( "CONTEXT_REINFORCEMENT" ),
+                "CONTEXT_REINFORCEMENT must be emitted for earlier exchanges that reference files" );
+    }
+    
+    @Test
+    @Order( 20 )
+    void buildRequestBody_ultimateExchangeHasFile_emitsFileDataAndAnchor()
+            throws Exception
+    {
+        // buildWindowedRequest(3) ends at contribution 2 (Bob's comment
+        // with paper.pdf attached) — the ultimate exchange has a FileReferencePart.
+        ContributionRecord r = contributionManager.forHumanStatement(
+                SALON_ID, ALICE_PID,
+                "Please analyse the methodology in this paper.",
+                GEMINI_FLASH_PID, UPLOADED_FILE_PATH );
+        contributionManager.add( r );
         
+        AIRequest request = TestSalonFixtures.buildWindowedRequest( 2 );
+        assertNotNull( request );
+        hydrateWithStubUri( request );
+        
+        String json = client.buildRequestBody( request, defaultConfig,
+                MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, "test-api-key" );
+        
+        assertTrue( json.contains( "\"file_data\"" ),
+                "file_data must be emitted when the ultimate exchange has a file" );
+        assertTrue( json.contains( "ATTACHMENT_METADATA" ),
+                "ATTACHMENT_METADATA anchor must follow the file_data part" );
+        assertTrue( json.contains( "paper.pdf" ),
+                "Anchor text must include the filename" );
     }
 }

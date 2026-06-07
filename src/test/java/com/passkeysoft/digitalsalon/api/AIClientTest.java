@@ -13,6 +13,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -65,8 +66,7 @@ public class AIClientTest
     {
         TestableAIClient()
         {
-            super( null, datapath,
-                ClaudeClient.ANTHROPIC_MESSAGES_ENDPOINT );
+            super( null, datapath,"https://api.anthropic.com/v1/messages" );
         }
 
         @Override
@@ -86,7 +86,13 @@ public class AIClientTest
         {
             throw new UnsupportedOperationException( "stub" );
         }
-
+        
+        @Override
+        protected Set<String> getCachedPaths()
+        {
+            return Set.of();
+        }
+        
         @Override
         protected String getCachedFileKey( String localFilePath )
         {
@@ -469,7 +475,13 @@ public class AIClientTest
         @Override protected String getEndpointUrl( String m, String k ) { return ""; }
         @Override public String uploadFile( byte[] b, String p, String k ) { return null; }
         @Override public List<ProviderFile> getFileList( String k ) { return List.of(); }
-
+        
+        @Override
+        protected Set<String> getCachedPaths()
+        {
+            return Set.of();
+        }
+        
         @Override
         protected String getCachedFileKey( String localFilePath )
         {
@@ -521,7 +533,13 @@ public class AIClientTest
         { return receivedEndpoint != null ? receivedEndpoint : ""; }
         @Override public String uploadFile( byte[] b, String p, String k ) { return null; }
         @Override public List<ProviderFile> getFileList( String k ) { return List.of(); }
-
+        
+        @Override
+        protected Set<String> getCachedPaths()
+        {
+            return Set.of();
+        }
+        
         @Override
         protected String getCachedFileKey( String localFilePath )
         {
@@ -800,6 +818,13 @@ public class AIClientTest
 
         @Override protected String getEndpointUrl( String m, String k ) { return ""; }
         @Override public List<ProviderFile> getFileList( String k ) { return List.of(); }
+        
+        @Override
+        protected Set<String> getCachedPaths()
+        {
+            return Set.of();
+        }
+        
         @Override protected String buildRequestBody( AIRequest r, GenerationConfig c,
                 String m, int p, String k ) { return ""; }
         @Override protected AIResponse parseResponse( HttpResponse<String> b, int participantModelId, String m ) { return null; }

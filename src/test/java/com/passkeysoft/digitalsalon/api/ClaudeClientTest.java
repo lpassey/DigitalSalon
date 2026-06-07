@@ -236,7 +236,7 @@ public class ClaudeClientTest
         
         CapturingClaudeClient()
         {
-            super( null, TEST_DATA_DIR, ClaudeClient.ANTHROPIC_MESSAGES_ENDPOINT );
+            super( null, TEST_DATA_DIR, "https://api.anthropic.com/v1/messages" );
         }
         
         @Override
@@ -348,7 +348,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, "https://api.anthropic.com/v1/messages" );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
@@ -374,7 +374,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, "https://api.anthropic.com/v1/messages" );
 
         GenerationConfig config = GenerationConfig.builder()
                 .maxOutputTokens( 4096 )
@@ -397,7 +397,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, "https://api.anthropic.com/v1/messages" );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
@@ -418,7 +418,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, "https://api.anthropic.com/v1/messages" );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
@@ -443,7 +443,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, "https://api.anthropic.com/v1/messages" );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
@@ -466,7 +466,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, "https://api.anthropic.com/v1/messages" );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
@@ -486,7 +486,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, THINKING_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, "https://api.anthropic.com/v1/messages" );
 
         GenerationConfig config = GenerationConfig.builder()
                 .maxOutputTokens( 4096 )
@@ -518,7 +518,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, "https://api.anthropic.com/v1/messages" );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
@@ -549,7 +549,7 @@ public class ClaudeClientTest
     {
         MockHttpClient mock   = MockHttpClient.returning( 200, TEXT_RESPONSE_JSON );
         ClaudeClient   client = new ClaudeClient( mock,
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, "https://api.anthropic.com/v1/messages" );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
@@ -578,7 +578,7 @@ public class ClaudeClientTest
     {
         MockHttpClient mock   = MockHttpClient.returning( 200, TEXT_RESPONSE_JSON );
         ClaudeClient   client = new ClaudeClient( mock,
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, "https://api.anthropic.com/v1/messages" );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
@@ -727,7 +727,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, "https://api.anthropic.com/v1/messages" );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
@@ -746,7 +746,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 401, AUTH_ERROR_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, "https://api.anthropic.com/v1/messages" );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
