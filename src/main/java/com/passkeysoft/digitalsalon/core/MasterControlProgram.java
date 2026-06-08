@@ -54,7 +54,7 @@ public class MasterControlProgram
      * Salon ID.
      */
     private final ContributionManager contributionManager;
-    
+
     /**
      * Manages tool definitions available for LLM invocations. Reads from
      * {@code tool.db} in the program data directory. The MCP queries this
@@ -62,19 +62,19 @@ public class MasterControlProgram
      * tools list for each {@link #prompt} call.
      */
     private final ToolDefinitionManager toolDefinitionManager;
-    
+
     /**
      * Delivers Acknowledgements to logged-in human participants. Provided
      * by the caller at construction time. Never null.
      */
     private QueueDeQueue queuer;
-    
+
     private final HttpClient httpClient;
-    
+
     private final Path programDataDirectory;
-    
+
     private final String salonDirectory;
-    
+
     // -------------------------------------------------------------------------
     // Constructor
     // -------------------------------------------------------------------------
@@ -142,7 +142,7 @@ public class MasterControlProgram
             Path filePath = ( submission.fileNames != null )
                     ? Path.of( submission.fileNames.getFirst() )
                     : null;
-            
+
             ModelRecord model = participantManager.findModel( submission.modelId );
             ContributionRecord record = contributionManager.forHumanStatement(
                     submission.salonId,
@@ -164,7 +164,7 @@ public class MasterControlProgram
             return -1;
         }
     }
-    
+
     /**
      * Processes a single submission: persists the contribution, then either
      * broadcasts an Acknowledgement (if no model was requested) or dispatches
@@ -178,7 +178,7 @@ public class MasterControlProgram
         int recordId = contribute( submission );
         if ( recordId < 0 )
             return;   //TODO: contribute() already logged the failure, but did it record the scar?
-        
+
         try
         {
             List<Acknowledgement> acks =
@@ -200,7 +200,7 @@ public class MasterControlProgram
             // TODO: solve this problem at the very least we must record a scar
         }
     }
-    
+
     // -------------------------------------------------------------------------
     // Instruction file resolution
     // -------------------------------------------------------------------------
@@ -235,11 +235,13 @@ public class MasterControlProgram
             String content = fileReader.read( ".salon/" + className + ".md" );
             if ( null == content )
                 content = fileReader.read( ".salon/default.md" );
+            else if (content.indexOf( '\r' ) >= 0)
+                content = content.replace( "\r\n\r\n", "\n" );
             return content;
         }
     }
-    
-    
+
+
     /**
      * Returns the provider-level system instruction for the given AIClient
      * subclass, resolved from the repository using a two-level fallback:
@@ -272,7 +274,7 @@ public class MasterControlProgram
             return content;
         }
     }
-    
+
     // -------------------------------------------------------------------------
     // prompt() — dispatch LLM call
     // -------------------------------------------------------------------------
@@ -311,15 +313,15 @@ public class MasterControlProgram
             return;
         }
         AIClient llm = AIClient.forModel( submission.modelId,
-                "com.passkeysoft.digitalsalon.api." +invocation.clientClass,
-                invocation.endpoint, programDataDirectory, httpClient );
+                "com.passkeysoft.digitalsalon.api." + invocation.clientClass,
+                invocation.endpoint, invocation.filesEndpoint, programDataDirectory, httpClient );
         AIRequest request = contributionManager.buildRequest(
                 submission.salonId,
                 ContributionManager.ContextWindowPolicy.FULL_HISTORY, 0 );
-        
+
         SalonParticipantRecord sp = participantManager
                 .getSalonParticipant( submission.salonId, submission.participantId );
-        
+
         Path salonDir = programDataDirectory.resolve( salonDirectory )
                 .resolve( submission.salonId );
         try ( FileStore fileReader = FileStore.build(
@@ -328,18 +330,17 @@ public class MasterControlProgram
                 sp != null ? sp.vcsPassword : null ) )
         {
             llm.hydrateFileReferences( request, fileReader, invocation.apiKey );
-            
+
             // Build GenerationConfig: three instruction layers in order.
             // Builder.instruction() silently skips null and blank values.
             GenerationConfig.Builder builder = GenerationConfig.builder();
             builder.instruction( getSystemInstruction( llm.getClass().getSimpleName() ) );
-            
-            builder.instruction( getSalonInstruction( sp, llm.getClass().getSimpleName() ) );
             builder.instruction( participantManager.buildRosterInstruction( submission.salonId ) );
+            builder.instruction( getSalonInstruction( sp, llm.getClass().getSimpleName() ) );
             builder.instruction( submission.customInstruction );
             builder.useWebSearch( submission.useWebSearch );
             toolDefinitionManager.getEnabledTools().forEach( builder::tool );
-            
+
             response = llm.send( request, builder.build(), submission.modelId, invocation.apiKey );
             if (response.isFailure() && "FILE_NOT_FOUND".equals( response.failureReason ))
             {
@@ -362,7 +363,7 @@ public class MasterControlProgram
                 contributionManager.acknowledge( submission.salonId, -1, 0 );
         queuer.broadcast( acks );
     }
-    
+
     /**
      * Enqueues a submission for processing by the MCP service thread.
      *
