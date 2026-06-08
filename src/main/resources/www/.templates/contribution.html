@@ -292,7 +292,8 @@
             if ( modal )
                 dlg.showModal();
             else
-                dlg.show();      document.getElementById( 'model-select' ).addEventListener( 'change', function() {
+                dlg.show();
+            document.getElementById( 'model-select' ).addEventListener( 'change', function() {
             const webSearch = document.querySelector( 'input[name="use_web_search"]' );
             webSearch.disabled = !this.value;
             if ( !this.value ) webSearch.checked = false;
@@ -319,6 +320,8 @@
               document.getElementById( 'contribute-dialog' ).close();
           }
       } );
+      document.getElementById( 'contribute-dialog' ).close();
+      setPageInteractive( true );
     }
 
     (function()
@@ -362,7 +365,7 @@
     {
         document.getElementById( 'full-contrib-author' ).textContent = author;
         document.getElementById( 'full-contrib-body' ).innerHTML = content;
-        document.getElementById( 'full-contribution-dialog' ).showModal();
+        document.getElementById( 'full-contribution-dialog' ).show();
     }
 </script>
 </body>
