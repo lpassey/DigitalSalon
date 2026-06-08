@@ -712,6 +712,7 @@ public class ContributionManager
             // Most recent 'count' contributions, returned in chronological order.
             sql = "SELECT * FROM ("
                     + " SELECT * FROM contributions"
+                    + " WHERE superseded_by_id = -1"
                     + " ORDER BY record_id DESC"
                     + " LIMIT ?"
                     + ") ORDER BY record_id";
@@ -723,7 +724,7 @@ public class ContributionManager
             // 'count' contributions starting from startRecordId, chronological.
             sql = "SELECT * FROM (" +
                     "    SELECT * FROM contributions" +
-                    "    WHERE record_id < ?" +
+                    "    WHERE record_id < ? AND superseded_by_id = -1" +
                     "    ORDER BY record_id DESC" +
                     "    LIMIT ?" +
                     ") ORDER BY record_id";
