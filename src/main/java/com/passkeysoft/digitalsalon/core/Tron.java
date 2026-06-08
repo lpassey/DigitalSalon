@@ -569,7 +569,7 @@ public class Tron implements TronFacade
         for (Path salonDir : ordered)
         {
             String salonId = salonDir.getFileName().toString();
-            try (FileStore reader = FileStore.build( salonDir, null, null ))
+            if (!salonId.startsWith( "." )) try (FileStore reader = FileStore.build( salonDir, null, null ))
             {
                 String shortDesc = reader.read( ".salon/short-description.html" );
                 String longDesc = reader.read( ".salon/description.html" );
@@ -780,9 +780,8 @@ public class Tron implements TronFacade
                                   ? "<button onclick='openContributeDialog(true)'>+ Contribute</button>"
                                   : "<button disabled>+ Contribute</button>";
         String fullContribButton = isMember
-                                   ? "<button type='button' onclick='openContributeDialog(false)'>+ Contribute</button>"
+                                   ? "<button type='button' onclick='openContributeDialog(false, document.getElementById(\"full-contribution-dialog\").dataset.modelId || null)'>+ Respond</button>"
                                    : "";
-        
         String page = Files.readString(
                 Path.of( wwwRoot ).resolve( ".templates" ).resolve( "contribution.html" ) );
         page = page.replace( "%SALON%", salonId )
