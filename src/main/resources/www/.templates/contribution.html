@@ -192,7 +192,7 @@
             toggle.style.fontSize = '0.8em';
             toggle.addEventListener( 'click', function( e ) {
                 e.preventDefault();
-                openFullContribution( ack.display_name, ack.full_content );
+                openFullContribution( ack.display_name, ack.full_content, ack.model_id );
             } );
             card.appendChild( toggle );
           }
@@ -247,7 +247,7 @@
 
     // Wire up the Contribute button to open the dialog and
     // lazy-load the model and file lists.
-    function openContributeDialog( modal )
+    function openContributeDialog( modal, preselectedModelId = null )
     {
         fetch( '/salon/%SALON_ENC%/models' )
             .then( r => r.json() )
@@ -262,6 +262,14 @@
                     option.textContent = modelId;
                     select.appendChild( option );
                 } );
+                if ( preselectedModelId )
+                {
+                    const select = document.getElementById( 'model-select' );
+                    select.value = preselectedModelId;
+                    // Enable web search checkbox if a model is selected
+                    const webSearch = document.querySelector( 'input[name="use_web_search"]' );
+                    webSearch.disabled = false;
+                }
             } );
         fetch( '/salon/%SALON_ENC%/files' )
           .then( r => r.json() )
@@ -289,6 +297,7 @@
           } );
 
             const dlg = document.getElementById( 'contribute-dialog' );
+            document.getElementById( 'contrib-utterance' ).value = '';
             if ( modal )
                 dlg.showModal();
             else
@@ -321,6 +330,7 @@
           }
       } );
       document.getElementById( 'contribute-dialog' ).close();
+      document.getElementById( 'full-contribution-dialog' ).close();
       setPageInteractive( true );
     }
 
@@ -361,11 +371,13 @@
         label.textContent = checked.length > 0 ? '(' + checked.join( ', ' ) + ')' : '(optional)';
     }
 
-    function openFullContribution( author, content )
+    function openFullContribution( author, content, modelId = null )
     {
         document.getElementById( 'full-contrib-author' ).textContent = author;
         document.getElementById( 'full-contrib-body' ).innerHTML = content;
+        document.getElementById( 'full-contribution-dialog' ).dataset.modelId = modelId || '';
         document.getElementById( 'full-contribution-dialog' ).show();
+
     }
 </script>
 </body>
