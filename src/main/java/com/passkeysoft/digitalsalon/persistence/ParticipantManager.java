@@ -1145,10 +1145,6 @@ public class ParticipantManager
      * <p>Returns null if the Salon has no registered participants, which
      * causes {@code Builder.instruction()} to silently skip this layer.</p>
      *
-     * <p>AI participants ({@code participant_type = "AI"}) are included in
-     * the roster so that LLM participants are aware of which models are
-     * present in the conversation.</p>
-     *
      * @param salonId the Salon whose participant roster to build
      * @return a formatted roster instruction string, or null if the
      *         Salon has no registered participants

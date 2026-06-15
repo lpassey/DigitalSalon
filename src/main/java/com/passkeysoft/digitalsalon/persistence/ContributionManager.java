@@ -10,6 +10,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
+
+import static com.passkeysoft.digitalsalon.persistence.ContributionRecord.SYSTEM_PARTICIPANT_ID;
 
 /**
  * Manages contribution persistence and AIRequest compilation for all Salons.
@@ -302,7 +305,7 @@ public class ContributionManager
         record.toolCallName   = toolCallName;
         record.toolCallId     = toolCallId;
         record.toolParameters = toolParameters;
-        record.modelId        = participantId;
+        record.modelId        = SYSTEM_PARTICIPANT_ID;
         record.responseId     = responseId;
         return record;
     }
@@ -361,24 +364,21 @@ public class ContributionManager
      *                           SAFETY_BLOCK, MODEL_REFUSAL, INVALID_REQUEST,
      *                           TOOL_FAILURE, STALE_FILE_ID, PARSE_ERROR
      * @param failureExplanation the provider's explanation, or null
-     * @param modelId            the model that was invoked
      * @return a new ContributionRecord for a scar
      * @throws IOException if the utterance blob file cannot be written
      */
     public ContributionRecord forScar(
             String salonId,
             int participantId,
-            String responseId,
             String failureReason,
-            String failureExplanation,
-            int   modelId ) throws SQLException, IOException
+            String failureExplanation ) throws SQLException, IOException
     {
         ContributionRecord record = new ContributionRecord( salonsRootDirectory.resolve( salonId ) );
         record.participantId = participantId;
         record.failureReason = failureReason;
-        record.modelId       = modelId;
+        record.modelId       = 0;
         record.setUtterance( failureExplanation );
-        record.responseId = responseId;
+        record.responseId = UUID.randomUUID().toString() ;
         return record;
     }
 
@@ -493,7 +493,6 @@ public class ContributionManager
      *
      * <p>Part types by contribution kind:</p>
      * <ul>
-     *   <li>Scar → {@link ScarPart}</li>
      *   <li>Tool call → {@link ToolCallPart}</li>
      *   <li>Tool result → {@link ToolResultPart}</li>
      *   <li>AI response → optional {@link InstructionPart}(SYSTEM) +
@@ -773,7 +772,6 @@ public class ContributionManager
      *
      * <p>Compilation rules by contribution kind:</p>
      * <ul>
-     *   <li><strong>Scar:</strong> one {@link ScarPart}.</li>
      *   <li><strong>Tool call:</strong> one {@link ToolCallPart}.</li>
      *   <li><strong>Tool result:</strong> one {@link ToolResultPart}.</li>
      *   <li><strong>AI response:</strong> optional
@@ -801,16 +799,7 @@ public class ContributionManager
         int        contributionId  = contribution.recordId;
         List<Part> parts           = new ArrayList<>();
 
-        if ( contribution.isScar() )
-        {
-            parts.add( new ScarPart(
-                    contribution.participantId,
-                    timestamp,
-                    contributionId,
-                    contribution.failureReason,
-                    contribution.getScarDescription() ) );
-        }
-        else if ( contribution.isToolCall() )
+        if ( contribution.isToolCall() )
         {
             parts.add( new ToolCallPart(
                     contribution.participantId,
@@ -854,8 +843,14 @@ public class ContributionManager
                         InstructionPart.Scope.CUSTOM ) );
             }
 
-            String utteranceText = contribution.getUtterance();
-            if ( null != utteranceText )
+            StringBuilder utterance = new StringBuilder();
+            if (null != contribution.failureReason
+                    && !contribution.failureReason.isBlank())
+                utterance.append( "[" ).append( contribution.failureReason ).append( "] " );
+            if (contribution.getUtterance() != null )
+                utterance.append(contribution.getUtterance() );
+            String utteranceText = utterance.toString();
+            if ( !utteranceText.isBlank() )
             {
                 parts.add( new AiResponsePart(
                         contribution.participantId,
@@ -864,7 +859,8 @@ public class ContributionManager
                         utteranceText,
                         contribution.modelId,
                         contribution.thoughtSignature,
-                        contribution.responseId ) );
+                        contribution.responseId,
+                        contribution.failureReason) );
             }
         }
         else

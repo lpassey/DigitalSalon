@@ -301,7 +301,7 @@ public class ContributionRecord extends Record<ContributionRecord>
      */
     public boolean isToolCall()
     {
-        return toolCallName != null && modelId > 0 && responseId != null;
+        return toolCallName != null && modelId == 0 && responseId != null;
     }
 
     /**
@@ -311,13 +311,7 @@ public class ContributionRecord extends Record<ContributionRecord>
      */
     public boolean isToolResult()
     {
-        return toolCallName != null && 0 == modelId && null != toolParameters;
-    }
-
-    /** Returns true if this contribution is a scar. */
-    public boolean isScar()
-    {
-        return failureReason != null;
+        return toolCallName != null && 0 == participantId && null == responseId;
     }
 
     /**
@@ -326,7 +320,7 @@ public class ContributionRecord extends Record<ContributionRecord>
      */
     public boolean isAiGenerated()
     {
-        return 0 < modelId  && responseId != null;
+        return responseId != null;
     }
 
     /**
