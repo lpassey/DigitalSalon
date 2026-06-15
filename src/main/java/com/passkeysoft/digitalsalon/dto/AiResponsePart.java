@@ -1,5 +1,7 @@
 package com.passkeysoft.digitalsalon.dto;
 
+import com.passkeysoft.digitalsalon.persistence.*;
+
 import java.time.Instant;
 import java.util.UUID;
 
@@ -28,7 +30,7 @@ import java.util.UUID;
  * interprets the semantic content of these fields.</p>
  *
  * <p>This Part is emitted by
- * {@link com.passkeysoft.digitalsalon.core.ContributionManager#buildRequest}
+ * {@link ContributionManager#buildRequest}
  * for every AI-generated contribution ({@code modelId} non-null and
  * not a tool call). Human contributions, tool calls, tool results, and
  * scars never produce an AiResponsePart.</p>
@@ -64,6 +66,8 @@ public class AiResponsePart extends TextPart
      * Initialized to a random UUID if not provided, so it is never null.
      */
     public final String responseId;
+    
+    public final String failureReason;
 
     /**
      * Constructs an AiResponsePart with all provenance fields.
@@ -82,14 +86,16 @@ public class AiResponsePart extends TextPart
                            String  text,
                            int  modelId,
                            String  thoughtSignature,
-                           String  responseId )
+                           String  responseId,
+                           String failureReason)
     {
         super( participantId, timestamp, contributionId, text );
-        this.modelId            = modelId;
-        this.thoughtSignature   = thoughtSignature;
-        this.responseId       = null != responseId
+        this.modelId           = modelId;
+        this.thoughtSignature  = thoughtSignature;
+        this.responseId        = null != responseId
                 ? responseId
                 : UUID.randomUUID().toString();
+        this.failureReason = failureReason;
     }
 
 
