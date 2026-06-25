@@ -6,11 +6,9 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.passkeysoft.digitalsalon.dto.*;
+import com.passkeysoft.digitalsalon.svn.FileStore;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
-import java.nio.file.Files;
 import java.util.*;
 import java.util.stream.Collectors;
 import java.util.regex.Matcher;
@@ -89,25 +87,14 @@ import java.time.Duration;
  */
 public class GeminiClient extends AIClient
 {
-    private enum ROLE { user, model }
+    enum ROLE { user, model }
 
     // -------------------------------------------------------------------------
     // Constants
     // -------------------------------------------------------------------------
 
-    private static final String GEMINI_BASE_URL =
-            "https://generativelanguage.googleapis.com/v1beta/models/";
-
     private static final String GEMINI_GENERATE_SUFFIX = ":generateContent";
-
-    /** Full Gemini Files API base URL. uploadFile() returns URIs using this. */
-    static final String GEMINI_FILE_BASE_URL =
-            "https://generativelanguage.googleapis.com/v1beta/files/";
-
-    /** Gemini Files API resumable upload endpoint. */
-    private static final String GEMINI_UPLOAD_URL =
-            "https://generativelanguage.googleapis.com/upload/v1beta/files";
-
+    
     private static final int DEFAULT_MAX_OUTPUT_TOKENS = 8192;
 
     private static int nvl( Integer value )
@@ -175,10 +162,10 @@ public class GeminiClient extends AIClient
     static class GeminiContent
     {
         GeminiContent() {}
-        public String           role;
+        public ROLE             role;
         public List<GeminiPart> parts;
 
-        GeminiContent( String role, List<GeminiPart> parts )
+        GeminiContent( ROLE role, List<GeminiPart> parts )
         {
             this.role  = role;
             this.parts = parts;
@@ -193,6 +180,9 @@ public class GeminiClient extends AIClient
 
         @JsonProperty( "file_data" )
         public GeminiFileData fileData;
+        
+        @JsonProperty( "inline_data" )
+        public GeminiInlineData inlineData;
 
         @JsonProperty( "function_call" )
         public GeminiFunctionCall functionCall;
@@ -229,7 +219,23 @@ public class GeminiClient extends AIClient
             this.fileUri  = fileUri;
         }
     }
-
+    
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class GeminiInlineData
+    {
+        GeminiInlineData() {}   // bad practice, included only for Jackson
+        
+        @JsonProperty( "mime_type" ) public String mimeType;
+        @JsonProperty( "data" )      public String data;     // base64-encoded bytes
+        
+        GeminiInlineData( String mimeType, String data )
+        {
+            this.mimeType = mimeType;
+            this.data     = data;
+        }
+    }
+    
     @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiFunctionCall
@@ -268,7 +274,7 @@ public class GeminiClient extends AIClient
     {
         @JsonProperty( "function_declarations" )
         public List<GeminiFunctionDeclaration> functionDeclarations;
-        
+
         /**
          * Google Search grounding tool. When non-null, serializes as
          * {@code "google_search": {}} in the tools array. Mutually exclusive
@@ -366,6 +372,7 @@ public class GeminiClient extends AIClient
     static class GeminiGenerateContentResponse
     {
         GeminiGenerateContentResponse() {}
+        
         @JsonAlias( "usage_metadata" )
         public GeminiUsageMetadata   usageMetadata;
 
@@ -373,7 +380,10 @@ public class GeminiClient extends AIClient
 
         @JsonAlias( "prompt_feedback" )
         public GeminiPromptFeedback  promptFeedback;
-
+        
+        @JsonAlias( "model_version" )
+        public String modelVersion; // This will return "gemini-2.5-flash-002" etc.
+        
         @JsonAlias( "response_id")
         public String responseId;
     }
@@ -418,24 +428,16 @@ public class GeminiClient extends AIClient
         public String blockReason;
     }
 
-    private static final String CACHE_FILENAME = "gemini_files.properties";
-
-    private final Properties fileCache;
-
     // -------------------------------------------------------------------------
     // Constructors
     // -------------------------------------------------------------------------
 
     /** Production constructor. */
-    public GeminiClient(  HttpClient httpClient, Path programDataDirectory, String endpoint )
+    public GeminiClient(  HttpClient httpClient, Path programDataDirectory, String endpoint, String filesEndpoint )
     {
-        super( httpClient, programDataDirectory, endpoint );
-        this.fileCache = loadCache();
+        super( httpClient, programDataDirectory, endpoint, filesEndpoint );
     }
 
-    // -------------------------------------------------------------------------
-    // AIClient abstract method implementations
-    // -------------------------------------------------------------------------
 
     /**
      * Returns the Gemini generateContent endpoint URL. Gemini uses an API
@@ -448,105 +450,7 @@ public class GeminiClient extends AIClient
                 + "?key=" + apiKey;
     }
 
-    private Path cacheFilePath()
-    {
-        return programDataDirectory.resolve( CACHE_FILENAME );
-    }
 
-    private Properties loadCache()
-    {
-        Properties props = new Properties();
-        Path cachePath = cacheFilePath();
-        if (Files.exists( cachePath ) )
-        {
-            try ( InputStream in = Files.newInputStream( cachePath ) )
-            {
-                props.load( in );
-            }
-            catch ( IOException e )
-            {
-                System.err.println( "WARNING: GeminiClient: failed to load "
-                        + cachePath + ": " + e.getMessage() );
-            }
-        }
-        return props;
-    }
-
-    private void persistCache()
-    {
-        Path cachePath = cacheFilePath();
-        try
-        {
-            java.nio.file.Files.createDirectories( cachePath.getParent() );
-            try ( java.io.OutputStream out =
-                          java.nio.file.Files.newOutputStream( cachePath ) )
-            {
-                fileCache.store( out,
-                        "Gemini file cache — local path -> file URI" );
-            }
-        }
-        catch ( IOException e )
-        {
-            System.err.println( "ERROR: GeminiClient: failed to persist "
-                    + cachePath + ": " + e.getMessage() );
-        }
-    }
-
-    @Override
-    protected String getCachedFileKey( String localFilePath )
-    {
-        return fileCache.getProperty( localFilePath.replace( '\\', '/' ) );
-    }
-
-    @Override
-    protected void cacheFileKey( String localFilePath, String fileKey )
-    {
-        fileCache.setProperty( localFilePath.replace( '\\', '/' ), fileKey );
-        persistCache();
-    }
-    
-    /**
-     * {@inheritDoc}
-     *
-     * <p>Removes the entry whose key equals the normalized local file path
-     * and immediately persists the updated cache to
-     * {@code gemini_files.properties}.</p>
-     */
-    @Override
-    protected void evictCachedFileByPath( String localFilePath )
-    {
-        String normalized = localFilePath.replace( '\\', '/' );
-        if ( fileCache.remove( normalized ) != null )
-            persistCache();
-    }
-    
-    /**
-     * {@inheritDoc}
-     *
-     * <p>Scans all entries in the Gemini file cache for values matching
-     * {@code providerFileKey} and removes them. Persists the updated cache
-     * immediately if any entries were removed.</p>
-     *
-     * <p>Gemini file URIs are unique per upload so at most one entry will
-     * match, but the implementation removes all matches for correctness.</p>
-     */
-    @Override
-    protected void evictCachedFileByKey( String providerFileKey )
-    {
-        boolean changed = false;
-        for ( String key : fileCache.stringPropertyNames() )
-        {
-            if ( fileCache.getProperty( key ).contains( providerFileKey ) )
-            {
-                fileCache.remove( key );
-                changed = true;
-            }
-        }
-        if ( changed )
-            persistCache();
-    }
-    
-    
     /**
      * Uploads a file to the Gemini Files API using the resumable upload
      * protocol and returns the full file URI.
@@ -585,7 +489,7 @@ public class GeminiClient extends AIClient
             throws ProviderFileException
     {
         String mimeType = MimeTypeDetector.getMimeType( fileContent, fileName );
- 
+
         // ---------------------------------------------------------------
         // Step 1: Start the resumable upload session.
         // POST file metadata to the upload endpoint. The response header
@@ -597,7 +501,7 @@ public class GeminiClient extends AIClient
                         "mime_type", mimeType ) ) );
 
         HttpRequest startRequest = HttpRequest.newBuilder()
-                .uri( URI.create( GEMINI_UPLOAD_URL + "?key=" + apiKey ) )
+                .uri( URI.create( filesEndpoint + "?key=" + apiKey ) )
                 .header( "Content-Type", "application/json" )
                 .header( "X-Goog-Upload-Protocol", "resumable" )
                 .header( "X-Goog-Upload-Command", "start" )
@@ -718,7 +622,7 @@ public class GeminiClient extends AIClient
      * @param aiRequest        the canonical, fully hydrated request
      * @param generationConfig the generation parameters for this turn
      * @param modelId          the Gemini model to invoke
-     * @param apiKey           unused (key is in the URL)
+     * @param credentials      API key is in the URL. only used for FileStore access
      * @return the JSON request body string
      */
     @Override
@@ -726,7 +630,7 @@ public class GeminiClient extends AIClient
                                        GenerationConfig generationConfig,
                                        String           modelId,
                                        int              modelParticipantId,
-                                       String           apiKey )
+                                       UserCredentials  credentials )
     {
         boolean gemini3 = isGemini3( modelId );
 
@@ -737,29 +641,61 @@ public class GeminiClient extends AIClient
         List<GeminiContent> contents        = new ArrayList<>();
         List<Exchange>      exchangeCache   = new ArrayList<>();
         List<GeminiPart>    geminiPartsCache = new ArrayList<>();
-        List<FileReferencePart> fileRefCache = new ArrayList<>();
+//        List<FileReferencePart> fileRefCache = new ArrayList<>();
 
         // Tracks tool call IDs issued by the target model in this request.
         // Used to determine whether a ToolResultPart should be emitted
         // natively or go into the XML narrative.
         Set<String> nativeToolCallIds = new HashSet<>();
-
-        for ( Exchange exchange : aiRequest.exchanges )
+        
+        // Turn 0: pre-scan the last exchange for a FileReferencePart and inject
+        // file content as the very first message, before all conversation history.
+        // This maximises attention-span visibility (selective amnesia pattern).
+        Exchange ultimateExchange = aiRequest.exchanges.getLast();
+        for (Part part : ultimateExchange.parts )
+        {
+            if (part instanceof FileReferencePart fileRef )
+            {
+                byte[] fileBytes = readFileBytes( fileRef.localFilePath,
+                        credentials.vcsUsername, credentials.vcsPassword );
+                // don't do anything until we get the file contents
+                if (null != fileBytes)
+                {
+                    String labelText = "What follows is the contents of "
+                            + fileRef.localFilePath;
+                    List<GeminiPart> turn0Parts = new ArrayList<>();
+                    turn0Parts.add( new GeminiPart( labelText ) );
+                    
+                    String mimeType = MimeTypeDetector.getMimeType(
+                            fileBytes,
+                            Path.of( fileRef.localFilePath ).getFileName().toString() );
+                    GeminiPart dataPart = new GeminiPart();
+                    dataPart.inlineData = new GeminiInlineData( mimeType,
+                            Base64.getEncoder().encodeToString( fileBytes ) );
+                    turn0Parts.add( dataPart );
+                    contents.add( new GeminiContent( ROLE.user, turn0Parts ) );
+                    contents.add( new GeminiContent( ROLE.model,
+                            new ArrayList<>( List.of( new GeminiPart( fileRef.localFilePath + " Read" ) ) ) ) );
+                }
+                break; // one file per turn 0
+            }
+        }
+        for (Exchange exchange : aiRequest.exchanges )
         {
             ROLE role  = projectRole( exchange, modelParticipantId );
-            if ( role == ROLE.model )
+            if (role == ROLE.model )
             {
                 // Flush the accumulated user-role cache before this model turn.
                 flushCache( exchangeCache, geminiPartsCache, contents );
-                for ( Part part : exchange.parts )
+                for (Part part : exchange.parts )
                 {
-                    if ( part instanceof ToolCallPart tc && tc.toolCallId != null )
+                    if (part instanceof ToolCallPart tc && tc.toolCallId != null )
                         nativeToolCallIds.add( tc.toolCallId );
                 }
                 // Translate this model-role exchange directly to GeminiContent.
                 List<GeminiPart> parts = buildGeminiParts( exchange, ROLE.model, gemini3 );
-                if ( !parts.isEmpty() )
-                    contents.add( new GeminiContent( "model", new ArrayList<>( parts ) ) );
+                if (!parts.isEmpty() )
+                    contents.add( new GeminiContent( ROLE.model, new ArrayList<>( parts ) ) );
             }
             else
             {
@@ -767,34 +703,44 @@ public class GeminiClient extends AIClient
 
                 // Also accumulate any file references and tool results as
                 // native GeminiParts so Gemini can read the actual content.
-                for ( Part part : exchange.parts )
+                for (Part part : exchange.parts)
                 {
-                    if ( part instanceof FileReferencePart fileRef )
+                    /*
+                    if (part instanceof FileReferencePart fileRef )
                     {
-                        // Deduplicate by fileUri — Gemini reads the file for
-                        // every file_data part present, wasting tokens on duplicates.
-                        String uri = fileRef.remoteKey;
-                        if ( null == uri )
+                        if (exchange == aiRequest.exchanges.getLast())
                         {
-                            // File could not be read or uploaded — inject a note so the
-                            // model knows a file was referenced but is unavailable.
-                            GeminiPart note = new GeminiPart(
-                                    "[A file was referenced here but could not be retrieved: "
-                                            + fileRef.localFilePath + "]" );
-                            geminiPartsCache.add( note );
-                            continue;
+                            if (fileRef.remoteKey != null)
+                            {
+                                GeminiPart gp = new GeminiPart();
+                                gp.fileData = new GeminiFileData( fileRef.mimeType, fileRef.remoteKey );
+                                geminiPartsCache.add( gp );
+                                geminiPartsCache.add( new GeminiPart(
+                                        "ATTACHMENT_METADATA: The preceding file is identified as '"
+                                                + fileRef.localFilePath + "'" ) );
+                            }
+                            else
+                            {
+                                int index = exchange.parts.indexOf(part);
+                                TextPart tp = new TextPart( part.participantId, part.timestamp, part.contributionId,
+                                        "The following text references: ["
+                                                + fileRef.localFilePath + "]" );
+//                                exchange.parts.add( index + 1, tp );
+                                geminiPartsCache.add( new GeminiPart(
+                                        "The following text references: ["
+                                                + fileRef.localFilePath + "]" ) );
+                            }
                         }
-                        boolean alreadyPresent = fileRefCache.stream()
-                                .anyMatch( gp -> uri.equals( gp.remoteKey ) );
-                        if ( !alreadyPresent )
+                        else
                         {
-                            fileRefCache.add( fileRef );
-                            GeminiPart gp = new GeminiPart();
-                            gp.fileData = new GeminiFileData( fileRef.mimeType, uri );
-                            geminiPartsCache.add( gp );
+                            geminiPartsCache.add( new GeminiPart(
+                                    "CONTEXT_REINFORCEMENT: This prompt references the file '"
+                                            + fileRef.localFilePath + "'" ) );
                         }
                     }
-                    else if ( part instanceof ToolResultPart toolResult
+                    else
+                    */
+                    if (part instanceof ToolResultPart toolResult
                             && nativeToolCallIds.contains( toolResult.toolCallId ))
                     {
                         // Tool results from other models must appear as native
@@ -802,7 +748,7 @@ public class GeminiClient extends AIClient
                         // validation is satisfied.
                         GeminiFunctionResponse fr = new GeminiFunctionResponse();
                         fr.name = toolResult.toolName;
-                        if ( gemini3 )
+                        if (gemini3 )
                             fr.callId = toolResult.toolCallId;
                         fr.response = extractResponse( toolResult.resultJson );
                         GeminiPart gp = new GeminiPart();
@@ -816,35 +762,34 @@ public class GeminiClient extends AIClient
                     exchangeCache.add( exchange );
             }
         }
-
         // Final flush — any remaining cached exchanges after the loop ends.
         flushCache( exchangeCache, geminiPartsCache, contents );
 
         // Step 2: Ensure the first turn is a user turn.
-        if ( contents.isEmpty() )
+        if (contents.isEmpty() )
         {
-            contents.add( new GeminiContent( "user",
+            contents.add( new GeminiContent( ROLE.user,
                     List.of( new GeminiPart( "[System: empty conversation]" ) ) ) );
         }
-        else if ( "model".equals( contents.getFirst().role ) )
+        else if (ROLE.model.equals( contents.getFirst().role ) )
         {
-            contents.addFirst( new GeminiContent( "user",
+            contents.addFirst( new GeminiContent( ROLE.user,
                     List.of( new GeminiPart(
                             "[System: conversation history begins "
                             + "with model turn]" ) ) ) );
         }
 
         // Step 3: Inject thought_signature for Gemini 3 models.
-        if ( gemini3 )
+        if (gemini3 )
         {
             String sig = extractThoughtSignature( aiRequest, modelParticipantId );
-            if ( sig != null )
+            if (sig != null )
                 injectThoughtSignature( contents, sig );
         }
 
         // Step 4: Build system instruction.
         GeminiContent systemInstruction = null;
-        if (   generationConfig.systemInstructions != null
+        if (  generationConfig.systemInstructions != null
             && !generationConfig.systemInstructions.isEmpty())
         {
             List<GeminiPart> instructionList = new ArrayList<>();
@@ -875,7 +820,7 @@ public class GeminiClient extends AIClient
 
         return toJson( request );
     }
-    
+
 
     /**
      * Triage method to identify which specific file triggered an API failure.
@@ -885,10 +830,10 @@ public class GeminiClient extends AIClient
     private String getMissingFileReference( HttpResponse<String> response )
     {
         if (response == null) return null;
-        
+
         int statusCode = response.statusCode();
         String body = response.body() != null ? response.body() : "";
-        
+
         // Regex to find Gemini file identifiers:
         // Matches "https://.../files/abc-123" OR "files/abc-123"
         Pattern // filePattern = Pattern.compile( "(https?://[\\w./-]+/files/[\\w-]+|files/[\\w-]+)" );
@@ -896,7 +841,7 @@ public class GeminiClient extends AIClient
         // 1. Standardize checks for known "Missing" signatures
         boolean isFileError = false;
         String lowerBody = body.toLowerCase();
-        
+
         if (statusCode == 404)
         {
             isFileError = true;
@@ -910,7 +855,7 @@ public class GeminiClient extends AIClient
         {
             isFileError = true;
         }
-        
+
         // 2. If an error is confirmed, extract the specific reference from the body
         if (isFileError)
         {
@@ -919,14 +864,14 @@ public class GeminiClient extends AIClient
             {
                 return matcher.group( 1 ); // Returns the first matched file reference
             }
-            
+
             // Fallback: If status is 404 but no specific string found,
             // the error might be model-related, not file-related.
         }
-        
+
         return null;
     }
-    
+
     /**
      * Parses a Gemini generateContent JSON response into a canonical
      * {@link AIResponse}.
@@ -946,9 +891,6 @@ public class GeminiClient extends AIClient
             String missing = getMissingFileReference( httpResponse );
             if (null != missing)
             {
-                // If the missing file is in the cache, remove it.
-                evictCachedFileByKey( missing );
-                
                 return AIResponse.forFailure( modelParticipantId, modelId,
                         "FILE_NOT_FOUND", missing, null );
             }
@@ -962,7 +904,7 @@ public class GeminiClient extends AIClient
             GeminiGenerateContentResponse response =
                     fromJson( rawResponseBody, GeminiGenerateContentResponse.class );
 
-            if ( response == null )
+            if (response == null )
             {
                 // Jackson returned null — unknown deserialization failure.
                 // Write the raw body to the output directory for inspection
@@ -978,14 +920,14 @@ public class GeminiClient extends AIClient
                                 + "Raw body (truncated): " + truncated, responseId() );
             }
 
-            if (   response.promptFeedback != null
+            if (  response.promptFeedback != null
                 && response.promptFeedback.blockReason != null )
             {
                 return AIResponse.forFailure( modelParticipantId, modelId, "SAFETY_BLOCK",
                         "Blocked: " + response.promptFeedback.blockReason, responseId() );
             }
 
-            if ( response.candidates == null || response.candidates.isEmpty() )
+            if (response.candidates == null || response.candidates.isEmpty() )
             {
                 return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
                         "Response contained no candidates: " + rawResponseBody, responseId() );
@@ -993,7 +935,7 @@ public class GeminiClient extends AIClient
 
             GeminiCandidate candidate = response.candidates.getFirst();
 
-            if ( candidate.finishReason != null )
+            if (candidate.finishReason != null )
             {
                 // TODO: These are actual messages, not scars. they should be treated as such
                 switch ( candidate.finishReason )
@@ -1010,7 +952,7 @@ public class GeminiClient extends AIClient
                 }
             }
 
-            if ( candidate.content == null || candidate.content.parts == null )
+            if (candidate.content == null || candidate.content.parts == null )
             {
                 return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
                         "Candidate has no content parts.", responseId() );
@@ -1045,20 +987,20 @@ code JSON
   }
 }
              */
-            for ( GeminiPart part : candidate.content.parts )
+            for (GeminiPart part : candidate.content.parts )
             {
-                if ( part.text != null && !part.isThought() )
+                if (part.text != null && !part.isThought() )
                 {
                     if (!textBuilder.isEmpty())
                         textBuilder.append( "\n" );
                     textBuilder.append( part.text );
                 }
-                if ( part.thought_signature != null )
+                if (part.thought_signature != null )
                     thoughtSignature = part.thought_signature;
 
                 // Only capture the first tool call per response — per design §4,
                 // one tool call per MCP loop iteration.
-                if ( part.functionCall != null && null == toolName )
+                if (part.functionCall != null && null == toolName )
                 {
                     toolName = part.functionCall.name;
                     toolId   = part.functionCall.id != null
@@ -1069,7 +1011,7 @@ code JSON
             }
 
             // Capture raw grounding metadata as JSON string for blob storage.
-            if ( candidate.groundingMetadata != null )
+            if (candidate.groundingMetadata != null )
             {
                 try
                 {
@@ -1082,7 +1024,7 @@ code JSON
             int inputTokens  = 0;
             int outputTokens = 0;
             int cachedTokens = 0;
-            if ( response.usageMetadata != null )
+            if (response.usageMetadata != null )
             {
                 inputTokens  = nvl( response.usageMetadata.promptTokenCount );
                 outputTokens = nvl( response.usageMetadata.candidatesTokenCount );
@@ -1092,21 +1034,21 @@ code JSON
             String responseText = (!textBuilder.isEmpty())
                     ? textBuilder.toString() : null;
 
-            if ( null != toolName && !toolName.isEmpty() )
+            if (null != toolName && !toolName.isEmpty() )
             {
                 return AIResponse.forToolCalls( modelParticipantId, modelId, toolId,
                         toolName, toolArgs, responseText,
                         thoughtSignature, response.responseId,
                         inputTokens, outputTokens, cachedTokens );
              }
-            
+
             AIResponse aiResponse =  AIResponse.forText( modelParticipantId, modelId, responseText,
                     thoughtSignature, response.responseId,
                     inputTokens, outputTokens, cachedTokens );
             if (null != groundingJson)
                 aiResponse.groundingMetadata = groundingJson;
             return aiResponse;
-            
+
         }
         catch ( Exception exception )
         {
@@ -1159,13 +1101,13 @@ code JSON
      */
     private ROLE projectRole( Exchange exchange, int targetModelId )
     {
-        for ( Part part : exchange.parts )
+        for (Part part : exchange.parts )
         {
-            if ( part instanceof AiResponsePart aiPart
+            if (part instanceof AiResponsePart aiPart
                     && targetModelId == aiPart.modelId )
                 return ROLE.model;
 
-            if (   part instanceof ToolCallPart tcp
+            if (  part instanceof ToolCallPart tcp
                 && targetModelId == tcp.participantId )
                 // For ToolCallParts the participantId is the modelId
                 return ROLE.model;
@@ -1201,7 +1143,7 @@ code JSON
                              List<GeminiPart> geminiPartsCache,
                              List<GeminiContent> contents )
     {
-        if ( exchangeCache.isEmpty() && geminiPartsCache.isEmpty() )
+        if (exchangeCache.isEmpty() && geminiPartsCache.isEmpty() )
             return;
 
         // File references and tool results first — Gemini must see the
@@ -1209,13 +1151,13 @@ code JSON
         List<GeminiPart> userParts = new ArrayList<>( geminiPartsCache );
 
         // XML narrative of the collapsed exchange history.
-        if ( !exchangeCache.isEmpty() )
+        if (!exchangeCache.isEmpty() )
         {
             String xml = collapseAndBridge( exchangeCache );
             userParts.add( new GeminiPart( xml ) );
         }
 
-        contents.add( new GeminiContent( "user", userParts ) );
+        contents.add( new GeminiContent( ROLE.user, userParts ) );
 
         exchangeCache.clear();
         geminiPartsCache.clear();
@@ -1250,9 +1192,9 @@ code JSON
     {
         List<GeminiPart> geminiParts = new ArrayList<>();
 
-        for ( Part part : exchange.parts )
+        for (Part part : exchange.parts )
         {
-            if ( part instanceof ToolCallPart toolCall )
+            if (part instanceof ToolCallPart toolCall )
             {
                 GeminiFunctionCall fc = new GeminiFunctionCall();
                 fc.name = toolCall.toolName;
@@ -1267,11 +1209,11 @@ code JSON
                 gp.functionCall = fc;
                 geminiParts.add( gp );
             }
-            else if ( part instanceof AiResponsePart )
+            else if (part instanceof AiResponsePart )
             {
                 geminiParts.add( new GeminiPart( formatAsMessage( part ) ) );
             }
-            else if ( part instanceof TextPart )
+            else if (part instanceof TextPart )
             {
                 geminiParts.add( new GeminiPart( formatAsMessage( part ) ) );
             }
@@ -1294,11 +1236,11 @@ code JSON
                                             int    targetModelId )
     {
         String last = null;
-        for ( Exchange exchange : aiRequest.exchanges )
+        for (Exchange exchange : aiRequest.exchanges )
         {
-            for ( Part part : exchange.parts )
+            for (Part part : exchange.parts )
             {
-                if ( part instanceof AiResponsePart aiPart
+                if (part instanceof AiResponsePart aiPart
                         && targetModelId == aiPart.modelId
                         && aiPart.thoughtSignature != null )
                 {
@@ -1317,14 +1259,14 @@ code JSON
     private void injectThoughtSignature( List<GeminiContent> contents,
                                          String              thoughtSignature )
     {
-        for ( int i = contents.size() - 1; i >= 0; i-- )
+        for (int i = contents.size() - 1; i >= 0; i-- )
         {
             GeminiContent content = contents.get( i );
-            if ( !"model".equals( content.role ) ) continue;
+            if (!ROLE.model.equals( content.role ) ) continue;
 
-            for ( GeminiPart part : content.parts )
+            for (GeminiPart part : content.parts )
             {
-                if ( part.text != null )
+                if (part.text != null )
                 {
                     part.thought_signature = thoughtSignature;
                     return;
@@ -1362,11 +1304,11 @@ code JSON
             GenerationConfig config )
     {
         SequencedSet<String> historicNames = new LinkedHashSet<>();
-        for ( Exchange exchange : aiRequest.exchanges )
+        for (Exchange exchange : aiRequest.exchanges )
         {
-            for ( Part part : exchange.parts )
+            for (Part part : exchange.parts )
             {
-                if ( part instanceof ToolCallPart tcp
+                if (part instanceof ToolCallPart tcp
                         && tcp.toolName != null
                         && !tcp.toolName.isBlank()
                         && !"unknown".equals( tcp.toolName ) )
@@ -1378,18 +1320,18 @@ code JSON
 
         Map<String, GeminiFunctionDeclaration> declarations = new LinkedHashMap<>();
 
-        if ( config.tools != null )
+        if (config.tools != null )
         {
-            for ( ToolDefinition td : config.tools )
+            for (ToolDefinition td : config.tools )
             {
-                if ( td.name == null || td.name.isBlank() )
+                if (td.name == null || td.name.isBlank() )
                     continue;
 
                 GeminiFunctionDeclaration decl = new GeminiFunctionDeclaration();
                 decl.name        = td.name;
                 decl.description = td.description;
 
-                if ( td.arguments != null )
+                if (td.arguments != null )
                 {
                     // Translate InputSchema to the Gemini wire-format parameters map:
                     // { "type": "object",
@@ -1399,16 +1341,16 @@ code JSON
                     Map<String, Object> parameters = new LinkedHashMap<>();
                     parameters.put( "type", "object" );
 
-                    if (   td.arguments.parameters != null
+                    if (  td.arguments.parameters != null
                             && !td.arguments.parameters.isEmpty() )
                     {
                         Map<String, Object> properties = new LinkedHashMap<>();
-                        for ( Map.Entry<String, ToolDefinition.InputSchema.ParameterDescriptor>
+                        for (Map.Entry<String, ToolDefinition.InputSchema.ParameterDescriptor>
                                 entry : td.arguments.parameters.entrySet() )
                         {
                             Map<String, String> propDef = new LinkedHashMap<>();
                             propDef.put( "type", entry.getValue().type );
-                            if (   entry.getValue().description != null
+                            if (  entry.getValue().description != null
                                     && !entry.getValue().description.isBlank() )
                                 propDef.put( "description", entry.getValue().description );
                             properties.put( entry.getKey(), propDef );
@@ -1416,7 +1358,7 @@ code JSON
                         parameters.put( "properties", properties );
                     }
 
-                    if (   td.arguments.required != null
+                    if (  td.arguments.required != null
                             && !td.arguments.required.isEmpty() )
                         parameters.put( "required", td.arguments.required );
 
@@ -1428,24 +1370,24 @@ code JSON
 
         // Historic tool inference — for tools appearing in conversation history
         // but not in config.tools. Infer minimal schema from actual args used.
-        for ( String name : historicNames )
+        for (String name : historicNames )
         {
-            if ( !declarations.containsKey( name ) )
+            if (!declarations.containsKey( name ) )
             {
                 GeminiFunctionDeclaration decl = new GeminiFunctionDeclaration();
                 decl.name        = name;
                 decl.description = "Tool used in conversation history.";
 
                 LinkedHashMap<String, Object> properties = new LinkedHashMap<>();
-                for ( Exchange ex : aiRequest.exchanges )
+                for (Exchange ex : aiRequest.exchanges )
                 {
-                    for ( Part p : ex.parts )
+                    for (Part p : ex.parts )
                     {
-                        if ( p instanceof ToolCallPart tcp
+                        if (p instanceof ToolCallPart tcp
                                 && name.equals( tcp.toolName ) )
                         {
                             Map<String, Object> args = extractArgs( tcp.argumentsJson );
-                            for ( String key : args.keySet() )
+                            for (String key : args.keySet() )
                                 properties.put( key, Map.of( "type", "string" ) );
                         }
                     }
@@ -1454,34 +1396,34 @@ code JSON
                 LinkedHashMap<String, Object> parameters = new LinkedHashMap<>();
                 parameters.put( "type", "object" );
                 parameters.put( "properties", properties );
-                if ( !properties.isEmpty() )
+                if (!properties.isEmpty() )
                     parameters.put( "required", new ArrayList<>( properties.keySet() ) );
 
                 decl.parameters = parameters;
                 declarations.put( name, decl );
             }
         }
-        
+
         List<GeminiFunctionDeclarations> result = new ArrayList<>();
-        
-        if ( !declarations.isEmpty() )
+
+        if (!declarations.isEmpty() )
         {
             GeminiFunctionDeclarations functionDeclarations = new GeminiFunctionDeclarations();
             functionDeclarations.functionDeclarations = new ArrayList<>( declarations.values() );
             result.add( functionDeclarations );
         }
-        
+
         // Append the Google Search grounding tool as a standalone entry when
         // useWebSearch is true. This is NOT a function_declaration — it is a
         // distinct object in the tools array. It must never appear in
         // allowed_function_names; buildToolConfig() handles that exclusion.
-        if ( config.useWebSearch )
+        if (config.useWebSearch )
         {
             GeminiFunctionDeclarations googleSearchEntry = new GeminiFunctionDeclarations();
             googleSearchEntry.googleSearch = new LinkedHashMap<>();
             result.add( googleSearchEntry );
         }
-        
+
         return result;
     }
 
@@ -1507,7 +1449,7 @@ code JSON
         String       mode                 = "NONE";
         List<String> allowedFunctionNames = null;
 
-        if ( config != null && config.toolChoice != null )
+        if (config != null && config.toolChoice != null )
         {
             mode = switch ( config.toolChoice )
             {
@@ -1517,12 +1459,12 @@ code JSON
                 case SPECIFIC -> "ANY";
             };
 
-            if ( config.toolChoice == GenerationConfig.ToolChoice.SPECIFIC
+            if (config.toolChoice == GenerationConfig.ToolChoice.SPECIFIC
                     && config.toolChoiceName != null )
             {
                 allowedFunctionNames = List.of( config.toolChoiceName );
             }
-            else if ( "AUTO".equals( mode )
+            else if ("AUTO".equals( mode )
                     && config.tools != null
                     && !config.tools.isEmpty() )
             {
@@ -1534,7 +1476,7 @@ code JSON
                         .map( td -> td.name )
                         .filter( name -> name != null && !name.isBlank() )
                         .collect( Collectors.toList() );
-                if ( !activeNames.isEmpty() )
+                if (!activeNames.isEmpty() )
                     allowedFunctionNames = activeNames;
             }
         }
@@ -1569,7 +1511,7 @@ code JSON
     {
         GeminiGenerationConfig gc = new GeminiGenerationConfig();
 
-        if ( config == null )
+        if (config == null )
         {
             gc.maxOutputTokens = DEFAULT_MAX_OUTPUT_TOKENS;
             return gc;
@@ -1585,11 +1527,11 @@ code JSON
         gc.stopSequences = config.stopSequences;
         gc.seed          = config.seed;
 
-        if ( config.reasoningEffort != null )
+        if (config.reasoningEffort != null )
         {
             GeminiThinkingConfig tc = new GeminiThinkingConfig();
 
-            if ( gemini3 )
+            if (gemini3 )
             {
                 tc.thinkingLevel = switch ( config.reasoningEffort )
                 {
@@ -1662,7 +1604,7 @@ code JSON
 
         do
         {
-            String url = GEMINI_FILE_BASE_URL + "?key=" + apiKey
+            String url = filesEndpoint + "?key=" + apiKey
                     + ( pageToken != null ? "&pageToken=" + pageToken : "" );
 
             HttpRequest request = HttpRequest.newBuilder()
@@ -1685,7 +1627,7 @@ code JSON
             }
 
             String body = response.body();
-            if ( response.statusCode() != 200 )
+            if (response.statusCode() != 200 )
             {
                 throw new ProviderFileException(
                         "getFileList: HTTP " + response.statusCode()
@@ -1704,9 +1646,9 @@ code JSON
                         (java.util.List<java.util.Map<String, Object>>)
                         pageMap.get( "files" );
 
-                if ( files != null )
+                if (files != null )
                 {
-                    for ( java.util.Map<String, Object> file : files )
+                    for (java.util.Map<String, Object> file : files )
                     {
                         String uri         = getField( file, "uri",            "uri" );
                         String displayName = getField( file, "displayName",    "display_name" );
@@ -1714,7 +1656,7 @@ code JSON
                         String mimeType    = getField( file, "mimeType",       "mime_type" );
                         String expiry      = getField( file, "expirationTime", "expiration_time" );
 
-                        if ( uri != null && displayName != null )
+                        if (uri != null && displayName != null )
                         {
                             allFiles.add( new ProviderFile(
                                     uri, displayName, name, mimeType, expiry ) );
@@ -1736,11 +1678,17 @@ code JSON
 
         return Collections.unmodifiableList( allFiles );
     }
-
+    
+    @Override
+    public void deleteFile( String fileReference, String apiKey )
+    {
+    
+    }
+    
     // -------------------------------------------------------------------------
     // Private helpers
     // -------------------------------------------------------------------------
-    
+
     /**
      * Converts raw Gemini grounding metadata JSON into a compact Markdown
      * summary suitable for inclusion in cross-model context.
@@ -1774,62 +1722,62 @@ code JSON
      */
     static String convertGroundingMetadataToMarkdown( String groundingJson )
     {
-        if ( groundingJson == null || groundingJson.isBlank() )
+        if (groundingJson == null || groundingJson.isBlank() )
             return null;
-        
+
         // A dedicated client that follows all redirects, used only for
         // resolving grounding chunk URLs to their final destinations.
         HttpClient redirectFollowingClient = HttpClient.newBuilder()
                 .followRedirects( HttpClient.Redirect.ALWAYS )
                 .connectTimeout( Duration.ofSeconds( 10 ) )
                 .build();
-        
+
         try
         {
             @SuppressWarnings( "unchecked" )
             Map<String, Object> root = MAPPER.readValue( groundingJson, Map.class );
-            
+
             StringBuilder md = new StringBuilder();
             md.append( "## Grounding Context (Google Search)\n\n" );
-            
+
             // Section 1: queries Gemini ran.
             @SuppressWarnings( "unchecked" )
             List<String> queries = (List<String>) root.get( "webSearchQueries" );
-            if ( queries != null && !queries.isEmpty() )
+            if (queries != null && !queries.isEmpty() )
             {
                 md.append( "**Queries:** " );
                 md.append( String.join( "; ", queries ) );
                 md.append( "\n\n" );
             }
-            
+
             // Section 2: sources consulted — title and redirect URL.
             // Index position matters: groundingSupports references these by index.
             @SuppressWarnings( "unchecked" )
             List<Map<String, Object>> chunks =
                     (List<Map<String, Object>>) root.get( "groundingChunks" );
             List<String> sourceTitles = new ArrayList<>(); // parallel list for supports section
-            if ( chunks != null && !chunks.isEmpty() )
+            if (chunks != null && !chunks.isEmpty() )
             {
                 md.append( "**Sources:**\n" );
-                for ( int i = 0; i < chunks.size(); i++ )
+                for (int i = 0; i < chunks.size(); i++ )
                 {
                     @SuppressWarnings( "unchecked" )
                     Map<String, Object> web =
                             (Map<String, Object>) chunks.get( i ).get( "web" );
-                    if ( web == null )
+                    if (web == null )
                     {
                         sourceTitles.add( "Source " + ( i + 1 ) );
                         continue;
                     }
                     String title = (String) web.get( "title" );
                     String uri   = (String) web.get( "uri" );
-                    if ( title == null ) title = "Source " + ( i + 1 );
+                    if (title == null ) title = "Source " + ( i + 1 );
                     sourceTitles.add( title );
-                    
+
                     // Resolve the opaque redirect URL to the final destination.
                     // Fall back to no URL rather than emitting a meaningless redirect.
                     String finalUri = resolveRedirect( uri, redirectFollowingClient );
-                    if ( finalUri != null )
+                    if (finalUri != null )
                         md.append( "- [" ).append( title ).append( "](" )
                                 .append( finalUri ).append( ")\n" );
                     else
@@ -1838,35 +1786,35 @@ code JSON
                 }
                 md.append( "\n" );
             }
-            
+
             // Section 3: which sources support which spans of Gemini's response.
             @SuppressWarnings( "unchecked" )
             List<Map<String, Object>> supports =
                     (List<Map<String, Object>>) root.get( "groundingSupports" );
-            if ( supports != null && !supports.isEmpty() )
+            if (supports != null && !supports.isEmpty() )
             {
                 md.append( "**Supported claims:**\n" );
-                for ( Map<String, Object> support : supports )
+                for (Map<String, Object> support : supports )
                 {
                     @SuppressWarnings( "unchecked" )
                     Map<String, Object> segment =
                             (Map<String, Object>) support.get( "segment" );
                     String text = segment != null ? (String) segment.get( "text" ) : null;
-                    if ( text == null || text.isBlank() )
+                    if (text == null || text.isBlank() )
                         continue;
-                    
+
                     @SuppressWarnings( "unchecked" )
                     List<Integer> indices =
                             (List<Integer>) support.get( "groundingChunkIndices" );
-                    
+
                     md.append( "- \"" ).append( text ).append( "\"" );
-                    if ( indices != null && !indices.isEmpty() && !sourceTitles.isEmpty() )
+                    if (indices != null && !indices.isEmpty() && !sourceTitles.isEmpty() )
                     {
                         md.append( " — " );
-                        for ( int i = 0; i < indices.size(); i++ )
+                        for (int i = 0; i < indices.size(); i++ )
                         {
                             int idx = indices.get( i );
-                            if ( i > 0 ) md.append( ", " );
+                            if (i > 0 ) md.append( ", " );
                             md.append( idx < sourceTitles.size()
                                        ? sourceTitles.get( idx )
                                        : "Source " + ( idx + 1 ) );
@@ -1876,7 +1824,7 @@ code JSON
                 }
                 md.append( "\n" );
             }
-            
+
             String result = md.toString().trim();
             return result.isEmpty() ? null : result;
         }
@@ -1887,7 +1835,7 @@ code JSON
             return null;
         }
     }
-    
+
     /**
      * Resolves a redirect URL to its final destination by issuing an HTTP HEAD
      * request and following all redirects.
@@ -1905,7 +1853,7 @@ code JSON
     private static String resolveRedirect( String     redirectUri,
             HttpClient redirectFollowingClient )
     {
-        if ( redirectUri == null || redirectUri.isBlank() )
+        if (redirectUri == null || redirectUri.isBlank() )
             return null;
         try
         {
@@ -1914,10 +1862,10 @@ code JSON
                     .method( "HEAD", HttpRequest.BodyPublishers.noBody() )
                     .timeout( Duration.ofSeconds( 10 ) )
                     .build();
-            
+
             HttpResponse<Void> response = redirectFollowingClient.send(
                     request, HttpResponse.BodyHandlers.discarding() );
-            
+
             // After following all redirects, the request URI on the final
             // response is the resolved destination URL.
             return response.uri().toString();
@@ -1927,7 +1875,7 @@ code JSON
             return null;
         }
     }
-    
+
     /**
      * Retrieves a string value from a map by trying camelCase key first,
      * then snake_case fallback. Google API responses have been observed
@@ -1943,7 +1891,7 @@ code JSON
             String snakeKey )
     {
         Object value = map.get( camelKey );
-        if ( value == null )
+        if (value == null )
             value = map.get( snakeKey );
         return value instanceof String ? (String) value : null;
     }
@@ -1959,7 +1907,7 @@ code JSON
     @SuppressWarnings( "unchecked" )
     private Map<String, Object> extractArgs( String json )
     {
-        if ( json == null || json.isBlank() )
+        if (json == null || json.isBlank() )
             return Map.of();
         try
         {
@@ -1981,7 +1929,7 @@ code JSON
      */
     private Map<String, Object> extractResponse( String content )
     {
-        if ( content == null || content.isBlank() )
+        if (content == null || content.isBlank() )
             return Map.of();
         try
         {
