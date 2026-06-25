@@ -65,6 +65,21 @@ import java.util.List;
  */
 public class ParticipantManager
 {
+    public String getParticipantName( int participantId )
+    {
+        if (0 == participantId)
+            return "mcp";
+        try
+        {
+            ParticipantRecord participant = findParticipant( participantId );
+            if (null != participant)
+                return participant.participantName;
+        }
+        catch (SQLException ignore)
+        { }
+        return "unknown";
+    }
+    
     // =========================================================================
     // Inner record classes — package-private.
     // Fields are public because there is no invariant that requires
@@ -1163,7 +1178,7 @@ public class ParticipantManager
 
         ParticipantRecord pDao = new ParticipantRecord( programDataDirectory );
         StringBuilder sb = new StringBuilder(
-                "Participants in this Salon:\n- mcp (Master Control Program, System)\n" );
+                "Participants in this Salon:\n- 0-mcp (Master Control Program, System)\n" );
 
         for ( SalonParticipantRecord member : members )
         {
@@ -1174,7 +1189,10 @@ public class ParticipantManager
                 continue;   // orphaned salon_participants row — skip silently
 
             ParticipantRecord p = pRows.getFirst();
-            sb.append( "- " ).append( p.participantName);
+            sb.append( "- " )
+                    .append( p.participantId )
+                    .append( "-" )
+                    .append( p.participantName);
             sb.append( " (" ).append( p.displayName );
 
             if ( p.credentials != null && !p.credentials.isBlank() )

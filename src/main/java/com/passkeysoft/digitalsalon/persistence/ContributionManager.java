@@ -54,6 +54,8 @@ import static com.passkeysoft.digitalsalon.persistence.ContributionRecord.SYSTEM
  */
 public class ContributionManager
 {
+    private final ParticipantManager participantManager;
+    
     // -------------------------------------------------------------------------
     // Constants
     // -------------------------------------------------------------------------
@@ -143,7 +145,7 @@ public class ContributionManager
      * @param salonsRootDirectory absolute path to the directory that
      *                            contains all Salon subdirectories
      */
-    public ContributionManager( Path salonsRootDirectory )
+    public ContributionManager( ParticipantManager participantManager, Path salonsRootDirectory )
     {
         try
         {
@@ -152,6 +154,7 @@ public class ContributionManager
         catch (IOException ignore)
         { }
         this.salonsRootDirectory = salonsRootDirectory;
+        this.participantManager = participantManager;
     }
 
     // -------------------------------------------------------------------------
@@ -751,7 +754,7 @@ public class ContributionManager
     {
         List<Part> parts = new ArrayList<>();
         parts.add( new TextPart(
-                0,
+                0, "mcp",
                 Instant.now(),
                 0,
                 LOST_DATA_SCAR_TEXT ) );
@@ -793,7 +796,7 @@ public class ContributionManager
      * @throws IOException if a blob utterance cannot be read
      */
     private Exchange compileContribution( ContributionRecord contribution )
-            throws IOException
+            throws IOException, SQLException
     {
         Instant    timestamp       = Instant.ofEpochMilli( contribution.timestamp );
         int        contributionId  = contribution.recordId;
@@ -803,6 +806,7 @@ public class ContributionManager
         {
             parts.add( new ToolCallPart(
                     contribution.participantId,
+                    participantManager.getParticipantName( contribution.participantId ),
                     timestamp,
                     contributionId,
                     contribution.toolCallId,
@@ -813,6 +817,7 @@ public class ContributionManager
         {
             parts.add( new ToolResultPart(
                     contribution.participantId,
+                    participantManager.getParticipantName( contribution.participantId ),
                     timestamp,
                     contributionId,
                     contribution.toolCallName,
@@ -854,6 +859,7 @@ public class ContributionManager
             {
                 parts.add( new AiResponsePart(
                         contribution.participantId,
+                        participantManager.getParticipantName( contribution.participantId ),
                         timestamp,
                         contributionId,
                         utteranceText,
@@ -871,6 +877,7 @@ public class ContributionManager
             {
                 parts.add( new FileReferencePart(
                         contribution.participantId,
+                        participantManager.getParticipantName( contribution.participantId ),
                         timestamp,
                         contributionId,
                         contribution.localFilePath,
@@ -881,6 +888,7 @@ public class ContributionManager
             {
                 parts.add( new TextPart(
                         contribution.participantId,
+                        participantManager.getParticipantName( contribution.participantId ),
                         timestamp,
                         contributionId,
                         contribution.getUtterance() ) );
