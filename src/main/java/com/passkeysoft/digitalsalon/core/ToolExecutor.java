@@ -364,7 +364,7 @@ public class ToolExecutor
     private ToolResultPart successResult( AIResponse response, String resultJson )
     {
         return new ToolResultPart(
-                SYSTEM_PARTICIPANT_ID,
+                SYSTEM_PARTICIPANT_ID, "mcp",
                 Instant.now(),
                 -1,
                 response.toolName,
@@ -385,6 +385,7 @@ public class ToolExecutor
     {
         return new ToolResultPart(
                 SYSTEM_PARTICIPANT_ID,
+                "mcp",
                 Instant.now(),
                 -1,
                 response.toolName,

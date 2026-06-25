@@ -17,8 +17,9 @@ import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
-import java.util.UUID;
+import java.util.Map;
 
 /**
  * The Master Control Program — the service layer of the Digital Salon.
@@ -71,6 +72,8 @@ public class MasterControlProgram
 
     private final HttpClient httpClient;
 
+    private final Map<String, AIClient> clientCache = new HashMap<>();
+
     private final Path programDataDirectory;
 
     private final String salonDirectory;
@@ -102,7 +105,7 @@ public class MasterControlProgram
         this.salonDirectory = salonDirectory;
         Path pd = programDataDirectory.toAbsolutePath();
         this.participantManager  = new ParticipantManager( programDataDirectory );
-        this.contributionManager = new ContributionManager( programDataDirectory.resolve( salonDirectory ));
+        this.contributionManager = new ContributionManager( participantManager, programDataDirectory.resolve( salonDirectory ));
         this.toolDefinitionManager = new ToolDefinitionManager( programDataDirectory );
         this.httpClient = HttpClient.newBuilder()
                 .version( HttpClient.Version.HTTP_2 )
@@ -302,19 +305,23 @@ public class MasterControlProgram
         {
             // record scar
             ContributionRecord scar = contributionManager.forScar( submission.salonId,
-                    0,
-                    UUID.randomUUID().toString(), "null invocation",
-                    "No invocation record for this participant and model ",
-                    modelParticipantId ); // model participant is
+                    modelParticipantId, "null invocation",
+                    "No invocation record for this participant and model "
+                     ); // model participant is
             contributionManager.add( scar );
             List<Acknowledgement> acks =
                     contributionManager.acknowledge( submission.salonId, -1, 0 );
             queuer.broadcast( acks );
             return;
         }
-        AIClient llm = AIClient.forModel( submission.modelId,
-                "com.passkeysoft.digitalsalon.api." + invocation.clientClass,
-                invocation.endpoint, invocation.filesEndpoint, programDataDirectory, httpClient );
+        AIClient llm = clientCache.get( submission.modelId );
+        if ( null == llm )
+        {
+            llm = AIClient.forModel( submission.modelId,
+                    "com.passkeysoft.digitalsalon.api." + invocation.clientClass,
+                    invocation.endpoint, invocation.filesEndpoint, programDataDirectory, httpClient );
+            clientCache.put( submission.modelId, llm );
+        }
         AIRequest request = contributionManager.buildRequest(
                 submission.salonId,
                 ContributionManager.ContextWindowPolicy.FULL_HISTORY, 0 );
@@ -329,8 +336,6 @@ public class MasterControlProgram
                 sp != null ? sp.vcsUsername : null,
                 sp != null ? sp.vcsPassword : null ) )
         {
-            llm.hydrateFileReferences( request, fileReader, invocation.apiKey );
-
             // Build GenerationConfig: three instruction layers in order.
             // Builder.instruction() silently skips null and blank values.
             GenerationConfig.Builder builder = GenerationConfig.builder();
@@ -341,12 +346,8 @@ public class MasterControlProgram
             builder.useWebSearch( submission.useWebSearch );
             toolDefinitionManager.getEnabledTools().forEach( builder::tool );
 
-            response = llm.send( request, builder.build(), submission.modelId, invocation.apiKey );
-            if (response.isFailure() && "FILE_NOT_FOUND".equals( response.failureReason ))
-            {
-                llm.hydrateFileReferences( request, fileReader, invocation.apiKey );
-                response = llm.send( request, builder.build(), submission.modelId, invocation.apiKey );
-            }
+            response = llm.send( request, builder.build(), submission.modelId,
+                    new UserCredentials( invocation.apiKey, null, null ));
         }
         /*
         TODO: If tool call, deal with it here.

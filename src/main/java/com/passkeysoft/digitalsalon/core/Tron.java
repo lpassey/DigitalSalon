@@ -132,7 +132,7 @@ public class Tron implements TronFacade
         try
         {
             this.participantManager = new ParticipantManager( programDataDirectory );
-            this.contributionManager = new ContributionManager( programDataDirectory.resolve( "salons" ) );
+            this.contributionManager = new ContributionManager( participantManager, programDataDirectory.resolve( "salons" ) );
             this.programDataDirectory = programDataDirectory;
             registerRoutes();
         }
