@@ -4,17 +4,23 @@ import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.passkeysoft.digitalsalon.core.DigitalSalon;
 import com.passkeysoft.digitalsalon.dto.*;
 
+import java.io.IOException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 
-import static com.passkeysoft.digitalsalon.persistence.ContributionManager.DEFAULT_SYSTEM_INSTRUCTION;
+import static com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL;
+import static com.passkeysoft.digitalsalon.api.MimeTypeDetector.*;
 
 /**
  * Concrete AIClient base for the OpenAI Chat Completions wire format.
@@ -126,8 +132,6 @@ public class ChatCompletionsClient extends AIClient
      */
     static class ChatCompletionsRequest
     {
-        ChatCompletionsRequest() {}
-
         public String            model;
 
         /** Required on every Chat Completions request. */
@@ -135,21 +139,39 @@ public class ChatCompletionsClient extends AIClient
         public Integer           max_tokens;
 
         public List<ChatMessage> messages;
+
+        @JsonInclude( NON_NULL )
         public Double            temperature;
 
-        @JsonInclude( JsonInclude.Include.NON_NULL )
+        @JsonInclude( NON_NULL )
         @JsonProperty( "top_p" )
         public Double            top_p;
 
-        @JsonInclude( JsonInclude.Include.NON_NULL )
+        @JsonInclude( NON_NULL )
         public List<String>      stop;
 
-        @JsonInclude( JsonInclude.Include.NON_NULL )
+        @JsonInclude( NON_NULL )
         public List<ChatTool>    tools;
 
-        @JsonInclude( JsonInclude.Include.NON_NULL )
+        @JsonInclude( NON_NULL )
         @JsonProperty( "tool_choice" )
         public Object            tool_choice;
+        @JsonInclude( JsonInclude.Include.NON_NULL )
+        public Integer           seed;
+
+        @JsonInclude( JsonInclude.Include.NON_NULL )
+        @JsonProperty( "presence_penalty" )
+        public Double            presence_penalty;
+
+        @JsonInclude( JsonInclude.Include.NON_NULL )
+        @JsonProperty( "frequency_penalty" )
+        public Double            frequency_penalty;
+
+        @JsonInclude( JsonInclude.Include.NON_NULL )
+        @JsonProperty( "reasoning_effort" )
+        public String            reasoning_effort;
+
+        ChatCompletionsRequest() {}
     }
 
     /**
@@ -176,21 +198,27 @@ public class ChatCompletionsClient extends AIClient
      */
     static class ChatMessage
     {
-        ChatMessage() {}
-
         public String role;
 
         /** Always serialized, including as JSON null. Required by OpenAI schema. */
         @JsonInclude(JsonInclude.Include.ALWAYS)
         public Object content;
 
-        @JsonInclude( JsonInclude.Include.NON_NULL )
+        @JsonInclude( NON_NULL )
         @JsonProperty( "tool_calls" )
         public List<ChatToolCall> tool_calls;
 
-        @JsonInclude( JsonInclude.Include.NON_NULL )
+        @JsonInclude( NON_NULL )
         @JsonProperty( "tool_call_id" )
         public String tool_call_id;
+
+        ChatMessage() {}
+        ChatMessage( String role, String content )
+        {
+            this.role = role;
+            this.content = content;
+        }
+
     }
 
     /**
@@ -225,9 +253,9 @@ public class ChatCompletionsClient extends AIClient
      */
     static class ChatFunctionCall
     {
-        ChatFunctionCall() {}
-
         public String name;
+
+        ChatFunctionCall() {}
 
         /**
          * Function arguments as a JSON-encoded string. OpenAI represents
@@ -315,10 +343,10 @@ public class ChatCompletionsClient extends AIClient
     @JsonIgnoreProperties( ignoreUnknown = true )
     static class ChatChoice
     {
-        ChatChoice() {}
-
         public int         index;
         public ChatMessage message;
+
+        ChatChoice() {}
 
         /**
          * Reason the model stopped generating. Typical values:
@@ -399,14 +427,14 @@ public class ChatCompletionsClient extends AIClient
     // Instance state
     // =========================================================================
 
-    /**
+    /* *
      * The endpoint URL for this client instance. Set at construction time
      * from the model registry. Defaults to
      * {@link #DEFAULT_CHAT_COMPLETIONS_ENDPOINT} if not overridden.
      */
 
     // =========================================================================
-    // Constructors
+    // Constructor
     // =========================================================================
 
     /**
@@ -422,6 +450,43 @@ public class ChatCompletionsClient extends AIClient
     // =========================================================================
     // AIClient abstract method implementations
     // =========================================================================
+
+    private String convertPdfToHtml( byte[] fileContent )
+    {
+        Properties props = new Properties();
+        Path tempFile = null;
+        String content = "";
+        try
+        {
+            props.load( DigitalSalon.class.getClassLoader().getResourceAsStream( "tron.properties" ));
+            tempFile = Files.createTempFile( "kreuzberg-", ".pdf" );
+            Files.write( tempFile, fileContent );
+            Process process = new ProcessBuilder(
+                    props.getProperty( "tools.kreuzberg" ), "extract",
+                    tempFile.toString(),
+                    "--layout",
+                    "--include-structure", "true",
+                    "--content-format", "html" )
+                    .start();
+            content = new String(
+                    process.getInputStream().readAllBytes(),
+                    StandardCharsets.UTF_8 );
+            process.waitFor();
+        }
+        catch (IOException | InterruptedException ignore)
+        {
+        }
+        finally
+        {
+            try
+            {
+                if (null != tempFile)
+                    Files.deleteIfExists( tempFile );
+            }
+            catch (IOException ignore ) {}
+        }
+        return content;
+    }
 
     /**
      * Returns the Chat Completions endpoint URL for this client instance.
@@ -467,15 +532,15 @@ public class ChatCompletionsClient extends AIClient
      * @param aiRequest        the canonical, fully hydrated request
      * @param generationConfig the generation parameters for this invocation
      * @param modelId          the model to invoke
-     * @param apiKey           unused here — key travels in the header
+     * @param credentials           unused here — key travels in the header
      * @return the JSON request body string
      */
     @Override
     protected String buildRequestBody( AIRequest        aiRequest,
-                                       GenerationConfig generationConfig,
-                                       String           modelId,
-                                       int              modelParticipantId,
-                                       String           apiKey )
+            GenerationConfig generationConfig,
+            String           modelId,
+            int              modelParticipantId,
+            UserCredentials  credentials )
     {
         List<ChatMessage> messages          = new ArrayList<>();
         List<Exchange>    exchangeCache     = new ArrayList<>();
@@ -483,19 +548,102 @@ public class ChatCompletionsClient extends AIClient
         // Tracks tool call IDs issued by the target model. Used to determine
         // whether a ToolResultPart should be emitted natively or go into
         // the transcript.
-        Set<String>       nativeToolCallIds = new HashSet<>();
+        Set<String> nativeToolCallIds = new HashSet<>();
 
-        // System instruction is the first message, before all turns.
-//        if (   aiRequest.systemInstruction != null
-//            && !aiRequest.systemInstruction.isBlank() )
+        // System instruction
+        if (   null != generationConfig
+            && null != generationConfig.systemInstructions
+            && !generationConfig.systemInstructions.isEmpty())
         {
             ChatMessage systemMessage = new ChatMessage();
-            systemMessage.role    = "system";
-            systemMessage.content = DEFAULT_SYSTEM_INSTRUCTION;
+            systemMessage.role = "system";
+            generationConfig.systemInstructions.add(
+                "When a contribution contains a referenced-files: field, those "
+              + "files are relevant to that contribution. Refer only to files "
+              + "that are present in the current context." );
+            systemMessage.content = String.join( "\n\n", generationConfig.systemInstructions );
             messages.add( systemMessage );
         }
 
-        for ( Exchange exchange : aiRequest.exchanges )
+        // --- Step 1: File injection pre-scan ---
+        // Examine the last exchange. If it contains a FileReferencePart,
+        // inject the file content as the very first message.
+        Exchange lastExchange = aiRequest.exchanges.getLast();
+        for (Part part : lastExchange.parts)
+        {
+            if (part instanceof FileReferencePart fileRef)
+            {
+                // Read the file bytes from the Salon's FileStore.
+                byte[] fileContent = readFileBytes(
+                        fileRef.localFilePath,
+                        credentials.vcsUsername,
+                        credentials.vcsPassword);
+                if (fileContent != null)
+                {
+//                    // Format the file content using the default format from the design doc.
+                    String mimetype = getMimeTypeByMagicNumber( fileContent );
+                    if (null == mimetype)
+                        mimetype = getMimeTypeByExtension( fileRef.localFilePath );
+
+                    String content = null;
+                    if ( mimetype.contains( "pdf" ) )
+                    {
+                        // 1. Derive the .html sibling path
+                        Path pdfPath = Path.of( fileRef.localFilePath );
+                        String baseName = pdfPath.getFileName().toString().replaceAll( "\\.[^.]+$",
+                                "" );
+                        String htmlFilePath = pdfPath.resolveSibling(
+                                baseName + ".html" ).toString();
+
+                        // 2. Try to load a cached .html version from FileStore
+                        byte[] htmlBytes = readFileBytes( htmlFilePath,
+                                credentials.vcsUsername, credentials.vcsPassword );
+
+                        if (htmlBytes != null)
+                        {
+                            content = new String( htmlBytes, StandardCharsets.UTF_8 );
+                        }
+                        else
+                        {
+                            content = convertPdfToHtml( fileContent );
+                            if (content != null)
+                            {
+                                // 3. Cache the .html version back to FileStore (best-effort)
+                                writeFileString( htmlFilePath, content,
+                                        credentials.vcsUsername, credentials.vcsPassword );
+                            }
+                        }
+                    }
+                    if ( null == content && !mimetype.contains( "text" ))
+                    {
+                        content = new String( fileContent, StandardCharsets.UTF_8 );
+                    }
+                    if (null != content)
+                    {
+                        String formattedContent = "[FILE_BEGIN]\n" +
+                                "name: " + fileRef.localFilePath + "\n" +
+                                "mime-type: " + mimetype + "\n"
+//                            "        encoding: UTF-8\n"
+                                + "<<<FILE_CONTENT\n" +
+                                content +
+                                "\nFILE_CONTENT>>>\n" +
+                                "[FILE_END]\n";
+                        ChatMessage fileMessage = new ChatMessage();
+                        fileMessage.role = "user";
+                        fileMessage.content = formattedContent;
+                        messages.add( fileMessage );
+
+                        // Synthetic assistant acknowledgment -->
+                        ChatMessage assistantAck = new ChatMessage();
+                        assistantAck.role = "assistant";
+                        assistantAck.content = "File received. I'll process it.";
+                        messages.add( assistantAck );
+                    }
+                }
+            }
+        }
+
+        for ( Exchange exchange : aiRequest.exchanges.subList( 0, aiRequest.exchanges.size() - 1 ) )
         {
             String role = projectRole( exchange, modelParticipantId );
 
@@ -513,7 +661,7 @@ public class ChatCompletionsClient extends AIClient
                 }
 
                 // Translate this assistant exchange directly to native messages.
-                messages.addAll( buildAssistantMessages( exchange, modelId ) );
+                messages.addAll( buildAssistantMessages( exchange, modelParticipantId ) );
             }
             else
             {
@@ -521,8 +669,8 @@ public class ChatCompletionsClient extends AIClient
 
                 for ( Part part : exchange.parts )
                 {
-                    if ( part instanceof ToolResultPart tr
-                            && nativeToolCallIds.contains( tr.toolCallId ) )
+                    if (   part instanceof ToolResultPart tr
+                        && nativeToolCallIds.contains( tr.toolCallId ) )
                     {
                         // Result for an owned call — emit as native tool message.
                         // Tool results are never collapsed into the transcript.
@@ -541,8 +689,16 @@ public class ChatCompletionsClient extends AIClient
         }
 
         // Final flush — remaining cached exchanges after the loop ends.
-        flushCache( exchangeCache, nativeToolResults, messages );
-
+        if (0 != flushCache( exchangeCache, nativeToolResults, messages ))
+        {
+            messages.add( new ChatMessage("assistant",
+                    "[0|TEXT|" + modelParticipantId
+                            + "|"
+                            + TRANSCRIPT_TIME_FORMATTER.format( Instant.now() )
+                            + " UTC" + "]\nHistory acknowledged. Awaiting next contribution."));
+            exchangeCache.add( lastExchange );
+            flushCache( exchangeCache, nativeToolResults, messages );
+        }
         // Ensure the first non-system message is user role.
         ensureFirstNonSystemIsUser( messages );
 
@@ -554,16 +710,29 @@ public class ChatCompletionsClient extends AIClient
         if ( generationConfig != null )
         {
             request.temperature = generationConfig.temperature;
-            request.top_p       = generationConfig.topP;
-            request.stop        = generationConfig.stopSequences;
+            request.top_p = generationConfig.topP;
+            request.stop = generationConfig.stopSequences;
 
-            if ( generationConfig.toolChoice != null )
+            request.seed = generationConfig.seed;
+            request.presence_penalty = generationConfig.presencePenalty;
+            request.frequency_penalty = generationConfig.frequencyPenalty;
+
+            if (generationConfig.toolChoice != null)
                 request.tool_choice = buildToolChoice( generationConfig );
+
+            if (generationConfig.reasoningEffort != null)
+                request.reasoning_effort = switch (generationConfig.reasoningEffort)
+                {
+                    case MINIMAL -> "low";
+                    case LOW -> "low";
+                    case MEDIUM -> "medium";
+                    case HIGH -> "high";
+                    case MAX -> "high";
+                };
+
+            if (generationConfig.tools != null && !generationConfig.tools.isEmpty())
+                request.tools = buildChatTools( generationConfig.tools );
         }
-
-        if ( generationConfig.tools != null && !generationConfig.tools.isEmpty() )
-            request.tools = buildChatTools( generationConfig.tools );
-
         return toJson( request );
     }
 
@@ -593,88 +762,216 @@ public class ChatCompletionsClient extends AIClient
     protected AIResponse parseResponse( HttpResponse<String> httpResponse,
             int modelParticipantId, String modelId )
     {
-        String rawResponseBody = httpResponse.body();
+        int statusCode = httpResponse.statusCode();
+        String rawBody = httpResponse.body();
+
+        // --- Step 1: Handle all provider errors (non-200 status codes) ---
+        if ( statusCode != 200 )
+        {
+            // Try to extract a structured provider error (OpenAI/DeepSeek format)
+            OpenAiErrorResponse errorCheck = fromJson( rawBody, OpenAiErrorResponse.class );
+            if ( errorCheck != null && errorCheck.error != null && errorCheck.error.message != null )
+            {
+                String reason = mapProviderError( errorCheck.error.code, errorCheck.error.type, statusCode );
+                String message = buildProviderErrorMessage(
+                        statusCode, reason, errorCheck.error.message, errorCheck.error.code );
+                return AIResponse.forFailure( modelParticipantId, modelId,
+                        reason, message, responseId() );
+            }
+
+            // No structured error body — still a provider error, not a scar.
+            // The MCP will decide whether to treat this as a scar based on the reason.
+            String reason = "PROVIDER_ERROR_" + statusCode;
+            String message = "The provider returned HTTP " + statusCode
+                    + " with no structured error body: " + truncate( rawBody, 300 );
+            return AIResponse.forFailure( modelParticipantId, modelId,
+                    reason, message, responseId() );
+        }
+
+        // --- Step 2: Deserialize the successful response ---
+        ChatCompletionsResponse response;
         try
         {
-            // Check for error response first. OpenAI returns errors with
-            // an "error" top-level field regardless of HTTP status.
-            OpenAiErrorResponse errorCheck =
-                    fromJson( rawResponseBody, OpenAiErrorResponse.class );
-            if (   errorCheck != null
-                && errorCheck.error != null
-                && errorCheck.error.message != null )
+            response = fromJson( rawBody, ChatCompletionsResponse.class );
+        }
+        catch ( Exception e )
+        {
+            String message = "The provider returned a 200 status but the response could not be parsed as valid JSON. "
+                    + "Raw response (truncated): " + truncate( rawBody, 500 );
+            return AIResponse.forFailure( modelParticipantId, modelId,
+                    "PARSE_ERROR", message, responseId() );
+        }
+
+        if ( response == null )
+        {
+            String message = "The provider returned a 200 status but the response body was null or empty. "
+                    + "Raw response: " + ( rawBody != null ? truncate( rawBody, 200 ) : "(empty)" );
+            return AIResponse.forFailure( modelParticipantId, modelId,
+                    "PARSE_ERROR", message, responseId() );
+        }
+
+        if ( response.choices == null || response.choices.isEmpty() )
+        {
+            String message = "The provider returned a 200 status but the response contained no choices. "
+                    + "This typically means the model produced no output. Raw response: "
+                    + truncate( rawBody, 300 );
+            return AIResponse.forFailure( modelParticipantId, modelId,
+                    "INVALID_RESPONSE", message, responseId() );
+        }
+
+        ChatChoice choice = response.choices.getFirst();
+
+        // --- Step 3: Handle provider-specific "finish_reason" values ---
+        if ( "content_filter".equals( choice.finishReason ) )
+        {
+            String message = "The model's response was blocked by the provider's content safety filter. "
+                    + "No output was generated. If you believe this was in error, consider rephrasing your request.";
+            return AIResponse.forFailure( modelParticipantId, modelId,
+                    "SAFETY_BLOCK", message, responseId() );
+        }
+
+        if ( "length".equals( choice.finishReason ) )
+        {
+            String message = "The model stopped generating because it reached the maximum token limit. "
+                    + "Consider increasing max_tokens in the generation configuration or shortening the input context.";
+            return AIResponse.forFailure( modelParticipantId, modelId,
+                    "TRUNCATED", message, responseId() );
+        }
+
+        // --- Step 4: Extract the message object ---
+        ChatMessage message = choice.message;
+        if ( message == null )
+        {
+            String errorMsg = "The provider returned a 200 status but the 'message' field was null. "
+                    + "This may indicate a provider API change or a malformed response. "
+                    + "Raw response preview: " + truncate( rawBody, 300 );
+            return AIResponse.forFailure( modelParticipantId, modelId,
+                    "INVALID_RESPONSE", errorMsg, responseId() );
+        }
+
+        // --- Step 5: Extract text and token usage ---
+        String responseText = null;
+        if ( message.content instanceof String text && !text.isBlank() )
+            responseText = text;
+
+        int inputTokens  = 0;
+        int outputTokens = 0;
+        if ( response.usage != null )
+        {
+            inputTokens  = nvl( response.usage.prompt_tokens );
+            outputTokens = nvl( response.usage.completion_tokens );
+        }
+
+        // --- Step 6: Tool call or plain text response ---
+        if ( message.tool_calls != null && !message.tool_calls.isEmpty() )
+        {
+            ChatToolCall toolCall = message.tool_calls.getFirst();
+            if ( toolCall == null || toolCall.function == null )
             {
+                String errorMsg = "The provider returned a tool_calls array but the first entry was malformed. "
+                        + "Raw response preview: " + truncate( rawBody, 300 );
                 return AIResponse.forFailure( modelParticipantId, modelId,
-                        mapErrorCode( errorCheck.error.code,
-                                      errorCheck.error.type ),
-                        errorCheck.error.message, responseId() );
+                        "INVALID_RESPONSE", errorMsg, responseId() );
             }
-
-            ChatCompletionsResponse response =
-                    fromJson( rawResponseBody, ChatCompletionsResponse.class );
-
-            if ( response == null )
-            {
-                return AIResponse.forFailure( modelParticipantId, modelId, "PARSE_ERROR",
-                        "Failed to deserialize Chat Completions response", responseId() );
-            }
-
-            if ( response.choices == null || response.choices.isEmpty() )
-            {
-                return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
-                        "Response contained no choices: " + rawResponseBody, responseId() );
-            }
-
-            ChatChoice choice = response.choices.getFirst();
-
-            if ( "content_filter".equals( choice.finishReason ) )
-            {
-                return AIResponse.forFailure( modelParticipantId, modelId, "SAFETY_BLOCK",
-                        "Response blocked by content filter.", responseId() );
-            }
-
-            ChatMessage message = choice.message;
-            if ( message == null )
-            {
-                return AIResponse.forFailure(modelParticipantId,  modelId, "INVALID_REQUEST",
-                        "Choice contained no message.", responseId() );
-            }
-
-            String                          responseText = null;
-
-            if ( message.content instanceof String text && !text.isBlank() )
-                responseText = text;
-
-            int inputTokens  = 0;
-            int outputTokens = 0;
-            if ( response.usage != null )
-            {
-                inputTokens  = nvl( response.usage.prompt_tokens );
-                outputTokens = nvl( response.usage.completion_tokens );
-            }
-
-            if ( message.tool_calls != null && !message.tool_calls.isEmpty() )
-            {
-                ChatToolCall toolCall = message.tool_calls.getFirst();
-                return AIResponse.forToolCalls( modelParticipantId, modelId, toolCall.id,
-                        toolCall.function.name,
-                        toolCall.function.arguments,
-                        responseText, null, // No thought signature here
-                        response.id,
-                        inputTokens, outputTokens, 0 );
-            }
-
-            return AIResponse.forText( modelParticipantId, modelId, responseText,
-                    null,        /* thoughtSignature — not applicable */
-                    response.id,
+            return AIResponse.forToolCalls( modelParticipantId, modelId, toolCall.id,
+                    toolCall.function.name,
+                    toolCall.function.arguments,
+                    responseText, null,
+                    response.id != null ? response.id : responseId(),
                     inputTokens, outputTokens, 0 );
         }
-        catch ( Exception exception )
+
+        // Plain text response
+        return AIResponse.forText( modelParticipantId, modelId, responseText,
+                null,
+                response.id != null ? response.id : responseId(),
+                inputTokens, outputTokens, 0 );
+    }
+
+// -------------------------------------------------------------------------
+// Private helpers
+// -------------------------------------------------------------------------
+
+    /**
+     * Builds a human- and LLM-readable error message from provider error details.
+     * The message is structured to be clear to both a human reader and an LLM
+     * that may be evaluating the contribution later.
+     */
+    private String buildProviderErrorMessage( int statusCode, String reason,
+            String rawMessage, String errorCode )
+    {
+        StringBuilder sb = new StringBuilder();
+        sb.append( "The provider returned an error while processing this request.\n" );
+        sb.append( "HTTP status: " ).append( statusCode ).append( "\n" );
+        sb.append( "Error reason: " ).append( reason ).append( "\n" );
+        if ( errorCode != null && !errorCode.isBlank() )
+            sb.append( "Provider error code: " ).append( errorCode ).append( "\n" );
+        sb.append( "Provider message: " ).append( rawMessage != null ? rawMessage : "(no message)" );
+        return sb.toString();
+    }
+
+    /**
+     * Truncates a string to the specified maximum length and appends an ellipsis.
+     * Used to prevent enormous error messages from bloating the Contribution.
+     */
+    private String truncate( String text, int maxLength )
+    {
+        if ( text == null )
+            return "(null)";
+        if ( text.length() <= maxLength )
+            return text;
+        return text.substring( 0, maxLength ) + "… (truncated)";
+    }
+
+    /**
+     * Maps provider error codes and HTTP statuses to canonical Digital Salon failure reasons.
+     *
+     * <p>Provider errors are distinct from scars. These reasons are used to populate
+     * {@link AIResponse#failureReason}, which is persisted in the Contribution.
+     * The MCP may choose to convert some provider errors into scars if the error is
+     * transient or unrecoverable, but that decision is made above this layer.</p>
+     */
+    private String mapProviderError( String errorCode, String errorType, int statusCode )
+    {
+        // HTTP status takes precedence for certain ranges
+        if ( statusCode >= 500 )
+            return "PROVIDER_SERVER_ERROR";  // 500, 502, 503, 504
+
+        if ( statusCode == 429 )
+            return "RATE_LIMITED";
+
+        if ( statusCode == 401 || statusCode == 403 )
+            return "AUTHENTICATION_ERROR";
+
+        if ( statusCode == 400 )
+            return "INVALID_REQUEST";
+
+        if ( errorCode != null )
         {
-            return AIResponse.forFailure( modelParticipantId, modelId, "PARSE_ERROR",
-                    "Exception parsing Chat Completions response: "
-                    + exception.getMessage(), responseId() );
+            return switch ( errorCode )
+            {
+                case "invalid_api_key"          -> "AUTHENTICATION_ERROR";
+                case "insufficient_quota"       -> "QUOTA_EXCEEDED";
+                case "rate_limit_exceeded"      -> "RATE_LIMITED";
+                case "model_not_found"          -> "INVALID_MODEL";
+                case "context_length_exceeded"  -> "CONTEXT_OVERFLOW";
+                case "content_policy_violation" -> "SAFETY_BLOCK";
+                default                         -> "PROVIDER_ERROR";
+            };
         }
+
+        if ( errorType != null )
+        {
+            return switch ( errorType )
+            {
+                case "authentication_error" -> "AUTHENTICATION_ERROR";
+                case "rate_limit_error"     -> "RATE_LIMITED";
+                case "server_error"         -> "PROVIDER_SERVER_ERROR";
+                default                     -> "PROVIDER_ERROR";
+            };
+        }
+
+        return "PROVIDER_ERROR";
     }
 
     /**
@@ -686,8 +983,8 @@ public class ChatCompletionsClient extends AIClient
      */
     @Override
     protected HttpRequest buildHttpRequest( String requestBody,
-                                            String modelId,
-                                            String apiKey )
+            String modelId,
+            String apiKey )
     {
         return HttpRequest.newBuilder()
                 .uri( java.net.URI.create( getEndpointUrl( modelId, apiKey ) ) )
@@ -707,9 +1004,6 @@ public class ChatCompletionsClient extends AIClient
      * embedded inline or referenced by URL — no upload is possible at
      * this level.</p>
      *
-     * @param fileContent
-     * @param fileName unused
-     * @param apiKey        unused
      * @return null always
      */
     @Override
@@ -717,7 +1011,7 @@ public class ChatCompletionsClient extends AIClient
             throws ProviderFileException
     {
         System.err.println( "WARNING: uploadFile() called on ChatCompletionsClient "
-                + "which has no file storage API. Return null. "
+                + "which has no file storage API. Returning null. "
                 + "Use OpenAiChatClient for OpenAI Files API support." );
         return null;
     }
@@ -739,6 +1033,12 @@ public class ChatCompletionsClient extends AIClient
                 + "which has no file storage API. Returning empty list. "
                 + "Use OpenAiChatClient for OpenAI Files API support." );
         return Collections.emptyList();
+    }
+
+    @Override
+    public void deleteFile( String fileReference, String apiKey )
+    {
+        // No-op for Chat Completions base
     }
 
 
@@ -794,7 +1094,6 @@ public class ChatCompletionsClient extends AIClient
      * @param exchanges the accumulated non-target Exchanges; never null, never empty
      * @return the plain-text transcript string; never null
      */
-    @Override
     protected String collapseAndBridge( List<Exchange> exchanges )
     {
         StringBuilder transcript = new StringBuilder();
@@ -832,37 +1131,30 @@ public class ChatCompletionsClient extends AIClient
 
                 for ( FileReferencePart fileRef : fileRefs )
                 {
-                    transcript.append( "file: " ).append( fileRef.localFilePath ).append( "\n" );
+                    transcript.append( "referenced-files: " ).append( fileRef.localFilePath ).append( "\n" );
                 }
                 transcript.append( "<<<" ).append( text ).append( ">>>" )
-                          .append( "\n\n" );
+                        .append( "\n\n" );
             }
             else if ( textPart != null )
             {
                 transcript.append( attributionPrefix( textPart, "TEXT" ) ).append( "\n" );
                 transcript.append( "<<<" ).append( textPart.text ).append( ">>>" )
-                          .append( "\n\n" );
+                        .append( "\n\n" );
             }
         }
-
         return transcript.toString().stripTrailing();
     }
 
     /**
      * Formats a single Part as a plain-text attributed block for the
      * transcript.
-     *
-     * <p>Overrides the XML {@code <message>} element format produced by
-     * {@link AIClient#formatAsMessage(Part)} to match the plain-text
-     * transcript format used by {@link #collapseAndBridge(List)}.</p>
-     *
      * @param part the Part to format; must not be null
      * @return a formatted plain-text string with attribution prefix
      */
-    @Override
     protected String formatAsMessage( Part part )
     {
-        if ( part instanceof TextPart tp )
+         if ( part instanceof TextPart tp )
         {
             return attributionPrefix( part, "TEXT" ) + "\n"
                     + "<<<" + tp.text + ">>>" + "\n\n";
@@ -879,26 +1171,14 @@ public class ChatCompletionsClient extends AIClient
         }
         else if ( part instanceof ToolResultPart tr )
         {
+            @SuppressWarnings("StringBufferReplaceableByString")
             StringBuilder sb = new StringBuilder();
             sb.append( attributionPrefix( part, "TOOL_RESULT" ) ).append( "\n" );
             sb.append( "tool-name: " ).append( tr.toolName ).append( "\n" );
             sb.append( "id: " ).append( tr.toolCallId ).append( "\n" );
             sb.append( "results: <<<" )
-              .append( tr.resultJson != null ? tr.resultJson : "" )
-              .append( ">>>" ).append( "\n\n" );
-            return sb.toString();
-        }
-        else if ( part instanceof ScarPart scar )
-        {
-            StringBuilder sb = new StringBuilder();
-            sb.append( attributionPrefix( part, "SCAR" ) ).append( "\n" );
-            sb.append( "failure-reason: " ).append( scar.failureReason ).append( "\n" );
-            if ( scar.failureExplanation != null )
-            {
-                sb.append( "<<<" ).append( scar.failureExplanation ).append( ">>>" )
-                  .append( "\n" );
-            }
-            sb.append( "\n" );
+                    .append( tr.resultJson != null ? tr.resultJson : "" )
+                    .append( ">>>" ).append( "\n\n" );
             return sb.toString();
         }
         else if ( part instanceof FileReferencePart fp )
@@ -916,45 +1196,6 @@ public class ChatCompletionsClient extends AIClient
         return attributionPrefix( part, "TEXT" ) + "\n"
                 + "<<<" + part.describe() + ">>>" + "\n\n";
     }
-
-    @Override
-    protected void restoreFileCache( String apiKey )
-    {}
-
-    /**
-     * Returns the set of local file paths currently held in the provider's
-     * file ID cache.
-
-     * @return an empty set
-     */
-    protected Set<String> getCachedPaths()
-    {
-        return Collections.emptySet();
-    }
-    @Override
-    protected String getCachedFileKey( String localFilePath )
-    {
-        return null;
-    }
-
-    @Override
-    protected void evictCachedFileByPath( String localFilePath )
-    {
-
-    }
-
-    @Override
-    protected void evictCachedFileByKey( String providerFileKey )
-    {
-
-    }
-
-    @Override
-    protected void cacheFileKey( String localFilePath, String fileKey )
-    {
-
-    }
-
 
     // =========================================================================
     // Protected — role projection
@@ -1005,13 +1246,14 @@ public class ChatCompletionsClient extends AIClient
      *
      * <p>Does nothing if both collections are empty.</p>
      */
-    private void flushCache( List<Exchange>    exchangeCache,
-                              List<ChatMessage> nativeToolResults,
-                              List<ChatMessage> messages )
+    private int flushCache( List<Exchange>    exchangeCache,
+            List<ChatMessage> nativeToolResults,
+            List<ChatMessage> messages )
     {
         if ( exchangeCache.isEmpty() && nativeToolResults.isEmpty() )
-            return;
+            return 0;
 
+        int count = 0;
         if ( !exchangeCache.isEmpty() )
         {
             String transcript = collapseAndBridge( exchangeCache );
@@ -1022,12 +1264,14 @@ public class ChatCompletionsClient extends AIClient
                 userMessage.content = transcript;
                 messages.add( userMessage );
             }
+            count = exchangeCache.size();
             exchangeCache.clear();
         }
 
         // Native tool results follow the transcript user message.
         messages.addAll( nativeToolResults );
         nativeToolResults.clear();
+        return count;
     }
 
 
@@ -1048,8 +1292,7 @@ public class ChatCompletionsClient extends AIClient
      *       wrapped in the attribution prefix via {@link #formatAsMessage(Part)}.</li>
      * </ul>
      */
-    private List<ChatMessage> buildAssistantMessages( Exchange exchange,
-                                                       String   targetModelId )
+    private List<ChatMessage> buildAssistantMessages( Exchange exchange, int targetModelId )
     {
         List<ChatMessage> result = new ArrayList<>();
 
@@ -1070,7 +1313,7 @@ public class ChatCompletionsClient extends AIClient
                 result.add( assistantToolCallMessage );
             }
             else if ( part instanceof AiResponsePart aiPart
-                    && targetModelId.equals( aiPart.modelId ) )
+                    && targetModelId == aiPart.modelId )
             {
                 // Wrap in attribution prefix so the model can identify its
                 // own prior turns by record ID in the transcript.
@@ -1152,7 +1395,7 @@ public class ChatCompletionsClient extends AIClient
             {
                 try
                 {
-                    parameters =  td.arguments.parameters;
+                    parameters = td.arguments.parameters;
                 }
                 catch ( Exception ignored ) { /* fall through to minimal schema */ }
             }
@@ -1184,7 +1427,7 @@ public class ChatCompletionsClient extends AIClient
                     "function", Map.of(
                             "name",
                             config.toolChoiceName != null
-                                    ? config.toolChoiceName : "" ) );
+                            ? config.toolChoiceName : "" ) );
         };
     }
 
@@ -1249,11 +1492,11 @@ public class ChatCompletionsClient extends AIClient
     private String attributionPrefix( Part part, String type )
     {
         String timeStr = part.timestamp != null
-                ? TRANSCRIPT_TIME_FORMATTER.format( part.timestamp ) + " UTC"
-                : "unknown time";
+                         ? TRANSCRIPT_TIME_FORMATTER.format( part.timestamp ) + " UTC"
+                         : "unknown time";
         return "[" + part.contributionId
                 + "|" + type
-                + "|" + part.participantId
+                + "|" + part.participantName
                 + "|" + timeStr + "]";
     }
 
@@ -1278,9 +1521,9 @@ public class ChatCompletionsClient extends AIClient
             for ( Map.Entry<String, Object> entry : map.entrySet() )
             {
                 sb.append( entry.getKey() )
-                  .append( ": " )
-                  .append( entry.getValue() )
-                  .append( "\n" );
+                        .append( ": " )
+                        .append( entry.getValue() )
+                        .append( "\n" );
             }
         }
         catch ( Exception e )

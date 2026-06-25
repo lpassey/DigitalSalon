@@ -742,9 +742,10 @@ public class OpenAiClient extends AIClient
     /**
      * Production constructor.
      */
-    public OpenAiClient( HttpClient httpClient, Path programDataDirectory, String endpoint )
+    public OpenAiClient( HttpClient httpClient, Path programDataDirectory,
+            String endpoint, String filesEndpoint )
     {
-        super( httpClient, programDataDirectory, endpoint );
+        super( httpClient, programDataDirectory, endpoint, filesEndpoint );
     }
 
 
@@ -813,7 +814,7 @@ public class OpenAiClient extends AIClient
             GenerationConfig generationConfig,
             String modelId,
             int modelParticipantId,
-            String apiKey )
+            UserCredentials credentials )
     {
         // Compute which tool call IDs are owned by the target model.
         // Owned tool calls are emitted as structured tool_calls / tool
@@ -835,7 +836,7 @@ public class OpenAiClient extends AIClient
         for (Exchange exchange : aiRequest.exchanges)
         {
             rawMessages.addAll(
-                    buildChatMessages( exchange, modelId, ownedToolCallIds ) );
+                    buildChatMessages( exchange, modelParticipantId, ownedToolCallIds ) );
         }
 
         List<ChatMessage> messages = collapseMessages( rawMessages );
@@ -1228,31 +1229,13 @@ public class OpenAiClient extends AIClient
                             + e.getMessage(), e );
         }
     }
-
-    @Override
-    protected String getCachedFileKey( String localFilePath )
-    {
-        return "";
-    }
     
     @Override
-    protected void evictCachedFileByPath( String localFilePath )
+    public void deleteFile( String fileReference, String apiKey )
     {
     
     }
     
-    @Override
-    protected void evictCachedFileByKey( String providerFileKey )
-    {
-    
-    }
-    
-    @Override
-    protected void cacheFileKey( String localFilePath, String fileKey )
-    {
-
-    }
-
     // =========================================================================
     // Private — API selection predicate
     // =========================================================================
@@ -1337,7 +1320,7 @@ public class OpenAiClient extends AIClient
      * tool activity it did not originate.</p>
      */
     private List<ChatMessage> buildChatMessages( Exchange exchange,
-            String targetModelId,
+            int targetModelId,
             Set<String> ownedToolCallIds )
     {
         List<ChatMessage> messages = new ArrayList<>();
@@ -1393,7 +1376,7 @@ public class OpenAiClient extends AIClient
                 }
             }
             else if (part instanceof AiResponsePart aiPart
-                    && targetModelId.equals( aiPart.modelId ))
+                    && targetModelId == aiPart.modelId )
             {
                 // This model's own prior response — assistant message.
                 messages.add( ChatMessage.assistantText(
