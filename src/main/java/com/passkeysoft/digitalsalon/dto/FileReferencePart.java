@@ -53,13 +53,13 @@ public class FileReferencePart extends Part
      * @param contributionId the database record ID of this contribution
      * @param mimeType      the MIME type of the referenced file
      */
-    public FileReferencePart( int participantId,
+    public FileReferencePart( int participantId, String participantName,
                               Instant timestamp,
                               int     contributionId,
                               String filepath,
                               String mimeType )
     {
-        super( participantId, timestamp, contributionId );
+        super( participantId, participantName, timestamp, contributionId );
         this.localFilePath  = filepath;
         this.mimeType = mimeType;
     }

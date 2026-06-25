@@ -69,7 +69,7 @@ public class ToolResultPart extends Part
      * @param resultJson    the tool result as a JSON string
      * @param isError       whether the tool invocation produced an error
      */
-    public ToolResultPart( int participantId,
+    public ToolResultPart( int participantId, String participantName,
                            Instant timestamp,
                            int    contributionId,
                            String toolName,
@@ -77,7 +77,7 @@ public class ToolResultPart extends Part
                            String resultJson,
                            boolean isError )
     {
-        super( participantId, timestamp, contributionId );
+        super( participantId, participantName, timestamp, contributionId );
         this.toolCallId   = toolCallId;
         this.toolName     = toolName;
         this.resultJson   = resultJson;
@@ -97,15 +97,15 @@ public class ToolResultPart extends Part
      * @param isError       whether the tool invocation produced an error
      * @param contentParts  the multimodal content parts of the result
      */
-    public ToolResultPart( int participantId,
+    public ToolResultPart( int participantId, String participantName,
                            Instant timestamp,
-                           int        recordId,
+                           int     recordId,
                            String toolCallId,
                            String toolName,
                            boolean isError,
                            List<Part> contentParts )
     {
-        super( participantId, timestamp, recordId );
+        super( participantId, participantName, timestamp, recordId );
         this.toolCallId   = toolCallId;
         this.toolName     = toolName;
         this.resultJson   = null;

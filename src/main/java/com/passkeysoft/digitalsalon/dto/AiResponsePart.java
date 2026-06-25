@@ -80,7 +80,7 @@ public class AiResponsePart extends TextPart
      * @param thoughtSignature  opaque Gemini reasoning state, or null
      * @param responseId        OpenAI chain pointer, or null
      */
-    public AiResponsePart( int  participantId,
+    public AiResponsePart( int  participantId, String participantName,
                            Instant timestamp,
                            int     contributionId,
                            String  text,
@@ -89,7 +89,7 @@ public class AiResponsePart extends TextPart
                            String  responseId,
                            String failureReason)
     {
-        super( participantId, timestamp, contributionId, text );
+        super( participantId, participantName, timestamp, contributionId, text );
         this.modelId           = modelId;
         this.thoughtSignature  = thoughtSignature;
         this.responseId        = null != responseId

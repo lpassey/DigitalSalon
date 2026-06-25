@@ -89,7 +89,7 @@ public class InstructionPart extends TextPart
                             String  instruction,
                             Scope   scope )
     {
-        super( participantId, timestamp, contributionId, instruction );
+        super( participantId, "system", timestamp, contributionId, instruction );
         this.scope = scope;
     }
 

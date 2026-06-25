@@ -60,14 +60,14 @@ public class ToolCallPart extends Part
      * @param toolName       the name of the tool to invoke
      * @param argumentsJson  the tool arguments as a JSON string
      */
-    public ToolCallPart( int modelParticipandId,
+    public ToolCallPart( int modelParticipandId, String modelName,
                          Instant timestamp,
                          int     contributionId,
                          String toolCallId,
                          String toolName,
                          String argumentsJson )
     {
-        super( modelParticipandId, timestamp, contributionId );
+        super( modelParticipandId, modelName, timestamp, contributionId );
         this.toolCallId     = toolCallId;
         this.toolName       = toolName;
         this.argumentsJson  = argumentsJson;

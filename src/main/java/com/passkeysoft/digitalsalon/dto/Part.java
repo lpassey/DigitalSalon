@@ -45,6 +45,8 @@ public abstract class Part
      * {@code "system"} for tool responses.
      */
     public final int participantId;
+    
+    public final String participantName;
 
     /**
      * The timestamp of the Contribution from which this Part was derived.
@@ -79,9 +81,10 @@ public abstract class Part
      * @param timestamp     when this contribution was made
      * @param contributionId      the database record ID; 0 for transient Parts
      */
-    protected Part( int participantId, Instant timestamp, int contributionId )
+    protected Part( int participantId, String participantName, Instant timestamp, int contributionId )
     {
         this.participantId = participantId;
+        this.participantName = participantName;
         this.timestamp     = timestamp;
         this.contributionId = contributionId;
     }

@@ -41,13 +41,13 @@ public class InlineDataPart extends Part
      * @param data          the binary content
      * @param mimeType      the MIME type of the binary content
      */
-    public InlineDataPart( int participantId,
+    public InlineDataPart( int participantId, String participantIdName,
                            Instant timestamp,
                            int contributionId,
                            byte[] data,
                            String mimeType )
     {
-        super( participantId, timestamp, contributionId );
+        super( participantId, participantIdName, timestamp, contributionId );
         this.data     = data;
         this.mimeType = mimeType;
     }
