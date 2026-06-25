@@ -106,7 +106,8 @@ public class MimeTypeDetector
     }
 
     // Array of known magic number entries. Ordered by specificity or commonality if overlaps exist.
-    private static final MagicNumberEntry[] MAGIC_NUMBER_ENTRIES = {
+    private static final MagicNumberEntry[] MAGIC_NUMBER_ENTRIES =
+    {
             // PNG: 8 bytes
             new MagicNumberEntry(
                     new byte[]{(byte) 0x89, (byte) 0x50, (byte) 0x4E, (byte) 0x47, (byte) 0x0D, (byte) 0x0A, (byte) 0x1A, (byte) 0x0A},
@@ -234,7 +235,7 @@ public class MimeTypeDetector
      * @param fileBytes the raw file bytes
      * @return the detected MIME type, or {@code null} if no match found
      */
-    private static String getMimeTypeByMagicNumber( byte[] fileBytes )
+    public static String getMimeTypeByMagicNumber( byte[] fileBytes )
     {
         if ( null == fileBytes || fileBytes.length == 0 )
             return null;
@@ -308,7 +309,7 @@ public class MimeTypeDetector
      * @return The detected MIME type as a {@link String}, or "application/octet-stream"
      * if the extension is unknown or missing.
      */
-    private static String getMimeTypeByExtension( String fileName )
+    public static String getMimeTypeByExtension( String fileName )
     {
         int dotIndex = fileName.lastIndexOf( '.' );
 
