@@ -77,6 +77,10 @@ public class XmlMessageCreator
             {
                 if ( part instanceof FileReferencePart frp )
                     fileRefs.add( frp );
+                else if (part instanceof AiResponsePart rp && rp.failureReason != null)
+                {
+                    otherParts.add( rp );
+                }
                 else if ( part instanceof TextPart tp )
                     textPart = tp;
                 else
@@ -201,13 +205,14 @@ public class XmlMessageCreator
         // File references first, text last.
         for ( FileReferencePart fileRef : fileRefs )
         {
-            xml.append( "        <file-name>" )
+            xml.append( "<file-reference>The following text references: ")
+                    .append("<file-name>" )
                     .append( fileRef.localFilePath )
-                    .append( "</file-name>\n" );
+                    .append( "</file-name></file-reference>\n" );
         }
         
-        xml.append( "        <![CDATA[" ).append( text ).append( "]]>\n" );
-        xml.append( "    </message>\n" );
+        xml.append( "<![CDATA[" ).append( text ).append( "]]>\n" );
+        xml.append( "</message>\n" );
     }
     
     /**
@@ -225,7 +230,7 @@ public class XmlMessageCreator
             throws SQLException
     {
         String type = messageType( part );
-        xml.append( "    <message" )
+        xml.append( "<message" )
                 .append( " contribution=\"" ).append( part.contributionId ).append( "\"" )
                 .append( " type=\"" ).append( type ).append( "\"" )
                 .append( " participant=\"" ).append( getParticipantName( part, participantManager ) ).append( "\"" )
@@ -234,37 +239,57 @@ public class XmlMessageCreator
         
         switch ( part )
         {
-        case TextPart tp ->
-                xml.append( "        <![CDATA[" ).append( tp.text ).append( "]]>\n" );
         case FileReferencePart fp ->
         {
-            xml.append( "        <filename>" )
+            xml.append( "<filename>" )
                     .append( fp.localFilePath )
                     .append( "</filename>\n" );
             xml.append( " <mime-type>" ).append( fp.mimeType ).append( "</mime-type>\n" );
         }
         case InlineDataPart dp ->
         {
-            xml.append( " <mime-type>" ).append( dp.mimeType ).append( "</mime-type>\n" );
-            xml.append( " <data encoding=\"base64\"><![CDATA[" )
+            xml.append( "<mime-type>" ).append( dp.mimeType ).append( "</mime-type>\n" );
+            xml.append( "<data encoding=\"base64\"><![CDATA[" )
                     .append( java.util.Base64.getEncoder().encodeToString( dp.data ) )
                     .append( "]]></data>\n" );
         }
         case ToolCallPart tc ->
         {
-            xml.append( "        <tool-name>" ).append( tc.toolName ).append( "</tool-name>\n" );
-            xml.append( "        <tool-call-id>" ).append( tc.toolCallId ).append( "</tool-call-id>\n" );
+            xml.append( "<tool-name>" ).append( tc.toolName ).append( "</tool-name>\n" );
+            xml.append( "<tool-call-id>" ).append( tc.toolCallId ).append( "</tool-call-id>\n" );
             appendToolArguments( xml, tc.argumentsJson );
         }
         case ToolResultPart tr ->
         {
-            xml.append( "        <tool-name>" ).append( tr.toolName ).append( "</tool-name>\n" );
-            xml.append( "        <tool-call-id>" ).append( tr.toolCallId ).append( "</tool-call-id>\n" );
-            xml.append( "        <content><![CDATA[" ).append( tr.resultJson ).append( "]]></content>\n" );
+            xml.append( "<tool-name>" ).append( tr.toolName ).append( "</tool-name>\n" );
+            xml.append( "<tool-call-id>" ).append( tr.toolCallId ).append( "</tool-call-id>\n" );
+            xml.append( "<content><![CDATA[" ).append( tr.resultJson ).append( "]]></content>\n" );
         }
+        case AiResponsePart rp ->
+        {
+            if (null == rp.failureReason || rp.failureReason.isBlank())
+            {
+                // not a failure message, treat it just like a text part
+                xml.append( "<![CDATA[" ).append( rp.text ).append( "]]>\n" );
+            }
+            else
+            {
+                xml.append( "<failure-reason>" )
+                        .append( rp.failureReason )
+                        .append( "</failure-reason>\n" );
+                if (rp.text != null)
+                {
+                    xml.append( "<failure-text><![CDATA[" )
+                            .append( rp.text )
+                            .append( "]]></failure-text>\n" );
+                }
+            }
+        }
+        case TextPart tp ->
+                xml.append( "<![CDATA[" ).append( tp.text ).append( "]]>\n" );
         default -> {}
         }
-        xml.append( "    </message>\n" );
+        xml.append( "</message>\n" );
     }
     
     /**
@@ -314,4 +339,40 @@ public class XmlMessageCreator
                     .append( "</argument>\n" );
         }
     }
+    
+    /**
+     * Parses {@code argumentsJson} and appends individual
+     * {@code <argument name="...">value</argument>} elements.
+     * Falls back to a single {@code <argument>} element if parsing fails.
+     * /
+     @SuppressWarnings( "unchecked" )
+     private void appendToolArguments( StringBuilder xml, String argumentsJson )
+     {
+     if ( argumentsJson == null || argumentsJson.isBlank() )
+     return;
+     try
+     {
+     java.util.Map<String, Object> args =
+     MAPPER.readValue( argumentsJson, java.util.Map.class );
+     // unwrap {"args":{...}} wrapper if present
+     Object inner = args.get( "args" );
+     if ( inner instanceof java.util.Map )
+     args = (java.util.Map<String, Object>) inner;
+     for ( java.util.Map.Entry<String, Object> entry : args.entrySet() )
+     {
+     xml.append( "        <argument name=\"" )
+     .append( entry.getKey() )
+     .append( "\">" )
+     .append( entry.getValue() )
+     .append( "</argument>\n" );
+     }
+     }
+     catch ( Exception e )
+     {
+     xml.append( "        <argument>" ).append( argumentsJson )
+     .append( "</argument>\n" );
+     }
+     }
+     */
+    
 }
