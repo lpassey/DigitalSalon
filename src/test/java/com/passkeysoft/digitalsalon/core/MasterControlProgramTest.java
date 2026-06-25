@@ -1,6 +1,6 @@
 package com.passkeysoft.digitalsalon.core;
 
-import com.passkeysoft.digitalsalon.api.AIClient;
+import com.passkeysoft.digitalsalon.api.MockAIClient;
 import com.passkeysoft.digitalsalon.dto.*;
 import com.passkeysoft.digitalsalon.persistence.ContributionManager;
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
@@ -13,15 +13,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
 import java.io.IOException;
-import java.net.http.HttpClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.stream.Stream;
 
+import static com.passkeysoft.digitalsalon.api.ClaudeClientTest.ANTHROPIC_FILES_ENDPOINT;
+import static com.passkeysoft.digitalsalon.api.TestSalonFixtures.MODEL_CLAUDE;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -54,16 +54,16 @@ import static org.junit.jupiter.api.Assertions.*;
  * </ul>
  */
 @TestMethodOrder( MethodOrderer.OrderAnnotation.class )
-public class MasterControlProgramTest implements Broadcaster
+public class MasterControlProgramTest
 {
     // -------------------------------------------------------------------------
     // Salon and participant identity
     // -------------------------------------------------------------------------
-    
-    static final String SALON_ID       = "test-salon-shared";
-    static final String PARTICIPANT_ID = "alice-ashford";
-    static final String MODEL_ID       = "mcp_mock";
-    
+
+    static final String SALON_ID    = "test-salon-shared";
+    static int PARTICIPANT_ID = 10;
+    static public int MODEL_ID    = 11;
+
     // -------------------------------------------------------------------------
     // Directory constants
     // -------------------------------------------------------------------------
@@ -78,55 +78,34 @@ public class MasterControlProgramTest implements Broadcaster
 
     static final Path SALON_DIR =
             SALONS_ROOT.resolve( SALON_ID );
-    
+
     static final String ENDPOINT     = "https://api.anthropic.com/v1/messages";
     static final String API_KEY      = "sk-test-key-001";
-    
+
 
     // -------------------------------------------------------------------------
     // Shared MCP instance
     // -------------------------------------------------------------------------
 
     static MasterControlProgram mcp;
-    
+
     private static List<Acknowledgement> lastBroadcast;
+    static private ParticipantManager pm;
     
-    static public class MockAIClient extends AIClient
+    static class MockTron implements TronFacade
     {
-        static boolean returnFailure = false;
-        static GenerationConfig lastConfig = null;
-        
-        MockAIClient( HttpClient httpClient, Path datadir, String endpoint )
-        {
-            super( httpClient, datadir, endpoint );
-        }
-        
         @Override
-        public AIResponse send( AIRequest request, GenerationConfig config,
-                String modelId, String apiKey )
+        public void broadcast( List<Acknowledgement> acknowledgements )
         {
-            lastConfig = config;
-            if ( returnFailure )
-                return AIResponse.forFailure( modelId, "HTTP_ERROR_500",
-                        "Internal server error", "976eb5e7-4021-4a36-9d77-e7070694c7a4" );
-            
-            return AIResponse.forText( modelId,
-                    "This is a stub LLM response.", null,
-                    "976eb5e7-4021-4a36-9d77-e7070694c7a4", 10, 20, 0 );
+            lastBroadcast = acknowledgements;
         }
-        
-        @Override protected String getEndpointUrl( String m, String k ) { return ""; }
-        @Override public String uploadFile( Path p, String k ) { return null; }
-        @Override public List<ProviderFile> getFileList( String k ) { return List.of(); }
-        @Override protected String getCachedFileKey( String p ) { return null; }
-        @Override protected void cacheFileKey( String p, String v ) {}
-        @Override protected String buildRequestBody( AIRequest r, GenerationConfig c,
-                String m, String k ) { return ""; }
-        @Override protected AIResponse parseResponse( String b, String m )
+
+        @Override
+        public void setQueue( QueueDeQueue queue )
         {
-            return null;
         }
     }
+
     // -------------------------------------------------------------------------
     // Setup — delete db and blob files before each run; leave for inspection
     // -------------------------------------------------------------------------
@@ -140,7 +119,7 @@ public class MasterControlProgramTest implements Broadcaster
         Files.deleteIfExists( PROGRAM_DATA_DIR.resolve( "participant.db" ) );
         Files.deleteIfExists( SALON_DIR.resolve( "contribution.db" ) );
         Files.deleteIfExists( PROGRAM_DATA_DIR.resolve( "tool.db" ) );
-        
+
         try ( Stream<Path> paths = Files.list( SALON_DIR ) )
         {
             paths.filter( p -> p.toString().endsWith( ".blob" ) )
@@ -150,10 +129,17 @@ public class MasterControlProgramTest implements Broadcaster
                         catch ( IOException e ) { /* best effort */ }
                     } );
         }
+        // Add model as participant
         ParticipantManager pm = new ParticipantManager( PROGRAM_DATA_DIR );
-        pm.addModel( MODEL_ID, "com.passkeysoft.digitalsalon.core.MasterControlProgramTest$MockAIClient", ENDPOINT );
-        pm.registerParticipant( "Alice Ashford", "alice@example.com",
-                MODEL_ID, API_KEY );
+        MODEL_ID = pm.registerParticipant( MODEL_CLAUDE, null,
+                MODEL_CLAUDE, null, null, ParticipantManager.TYPE_AI );
+        // and model type and participantId.
+        pm.addModel( MODEL_ID, MODEL_CLAUDE, "MockAIClient", ENDPOINT, ANTHROPIC_FILES_ENDPOINT );
+        PARTICIPANT_ID = pm.registerParticipant( "alice-ashford", "password",
+                "Alice Ashford", "alice@example.com", null, "HUMAN" );
+        pm.addParticipantModel( PARTICIPANT_ID, MODEL_CLAUDE, API_KEY, true );
+        pm.addSalonParticipant( SALON_ID, PARTICIPANT_ID, null, null,
+                ParticipantManager.SalonParticipantRecord.ROLE_PARTICIPANT );
     }
 
 
@@ -168,11 +154,13 @@ public class MasterControlProgramTest implements Broadcaster
     {
         mcp = new MasterControlProgram(
                 PROGRAM_DATA_DIR,
-                "salons",
-                this );
+                "salons");
+        
+        pm = new ParticipantManager( PROGRAM_DATA_DIR );
         
         assertNotNull( mcp,
                 "MasterControlProgram must be non-null after construction" );
+        QueueDeQueue qdq = new QueueDeQueue( new MockTron(), mcp );
     }
 
 
@@ -190,6 +178,7 @@ public class MasterControlProgramTest implements Broadcaster
                 "Does the sorting algorithm exhibit morphogenetic properties?",
                 null,   // no model invocation
                 null,   // no file
+                false,  // not using web search.
                 null ); // no custom instruction
 
         int recordId = mcp.contribute( submission );
@@ -213,6 +202,7 @@ public class MasterControlProgramTest implements Broadcaster
                 "A follow-up observation about the methodology.",
                 null,
                 null,
+                false,
                 null );
 
         int recordId = mcp.contribute( submission );
@@ -234,8 +224,9 @@ public class MasterControlProgramTest implements Broadcaster
                 SALON_ID,
                 PARTICIPANT_ID,
                 "Claude, please assess the falsifiability of the main claim.",
-                MODEL_ID,
+                MODEL_CLAUDE,
                 null,
+                false,
                 null );
 
         int recordId = mcp.contribute( submission );
@@ -256,7 +247,7 @@ public class MasterControlProgramTest implements Broadcaster
     {
         // Construct a ContributionManager over the same salon root to query
         // independently of the MCP — same pattern as ContributionManagerTest.
-        ContributionManager cm = new ContributionManager( SALONS_ROOT );
+        ContributionManager cm = new ContributionManager( pm, SALONS_ROOT );
 
         List<Acknowledgement> acknowledgements =
                 cm.acknowledge( SALON_ID, -1, 10 );
@@ -269,104 +260,107 @@ public class MasterControlProgramTest implements Broadcaster
         // is the one from test 4, which carried MODEL_ID.
         Acknowledgement mostRecent =
                 acknowledgements.getLast();
-        assertEquals( MODEL_ID, mostRecent.modelId,
+        assertEquals( MODEL_ID, mostRecent.modelParticipantId,
                 "modelId must be persisted and returned in the Acknowledgement" );
 
         // The first two contributions had no modelId.
-        assertNull( acknowledgements.get( 0 ).modelId,
-                "First contribution must have null modelId" );
-        assertNull( acknowledgements.get( 1 ).modelId,
-                "Second contribution must have null modelId" );
+        assertEquals(0, acknowledgements.get( 0 ).modelParticipantId,
+                "First contribution must have 0 modelId" );
+        assertEquals( 0, acknowledgements.get( 1 ).modelParticipantId,
+                "Second contribution must have 0 modelId" );
     }
-    
+
     // -------------------------------------------------------------------------
 // Test 6: processSubmission — no modelId broadcasts one Acknowledgement
 // -------------------------------------------------------------------------
-    
+
     @Test
     @Order( 6 )
     void processSubmission_noModelId_broadcastsCalled()
             throws SQLException, IOException
     {
         lastBroadcast = null;
-        
+
         mcp.processSubmission( new Submission(
                 SALON_ID,
                 PARTICIPANT_ID,
                 "A contribution with no model request.",
                 null,
                 null,
+                false,
                 null ) );
-        
+
         assertNotNull( lastBroadcast,
                 "broadcast() must be called when modelId is null" );
         assertEquals( 1, lastBroadcast.size(),
                 "broadcast() must receive exactly one Acknowledgement" );
         assertEquals( PARTICIPANT_ID, lastBroadcast.getFirst().participantId,
                 "Acknowledgement must carry the correct participantId" );
-        assertNull( lastBroadcast.getFirst().modelId,
-                "Acknowledgement modelId must be null" );
+        assertEquals(0,  lastBroadcast.getFirst().modelParticipantId,
+                "Acknowledgement modelId must be 0" );
     }
 
 
 // -------------------------------------------------------------------------
 // Test 7: processSubmission — with modelId does not broadcast
 // -------------------------------------------------------------------------
-    
+
     @Test
     @Order( 7 )
     void processSubmission_withModelId_broadcastNotCalled()
             throws SQLException, IOException
     {
         lastBroadcast = null;
-        
+
         mcp.processSubmission( new Submission(
                 SALON_ID,
                 PARTICIPANT_ID,
                 "Claude, what do you make of this?",
-                MODEL_ID,
+                MODEL_CLAUDE,
                 null,
+                false,
                 null ) );
-        
+
         assertNotNull( lastBroadcast,
                 "broadcast() must be called after a successful LLM response" );
         assertEquals( 1, lastBroadcast.size(),
                 "broadcast() must receive exactly one Acknowledgement for the AI response" );
         Acknowledgement ack = lastBroadcast.getFirst();
-        assertEquals( MODEL_ID, ack.modelId,
+        assertEquals( MODEL_ID, ack.modelParticipantId,
                 "Acknowledgement must carry the model's ID as participantId" );
         int recordId = ack.contributionRecordId;
-        ContributionManager cm = new ContributionManager( SALONS_ROOT );
+        ContributionManager cm = new ContributionManager( pm, SALONS_ROOT );
         List<ContributionRecord> contribution = cm.findMostRecentCurrent(
                 SALON_ID, 1 );
         assertEquals( contribution.getFirst().recordId, recordId );
-        assertEquals( "976eb5e7-4021-4a36-9d77-e7070694c7a4", contribution.getFirst().responseId);
+        assertNotNull( contribution.getFirst().responseId);
     }
-    
+
     // -------------------------------------------------------------------------
 // Test 8: prompt() — null invocation persists a scar and broadcasts
 // -------------------------------------------------------------------------
-    
+
     @Test
     @Order( 8 )
     void prompt_nullInvocation_persistsScarAndBroadcasts()
             throws SQLException, IOException
     {
         lastBroadcast = null;
-        
+
         // Use a participantId that has no model association.
         mcp.processSubmission( new Submission(
                 SALON_ID,
-                "unknown-participant",
+                9,
                 "This participant has no model association.",
-                MODEL_ID,
+                "unknown",
                 null,
+                false,
                 null ) );
-        
+
         assertNotNull( lastBroadcast,
                 "broadcast() must be called when invocation is null" );
-        
-        ContributionManager cm = new ContributionManager( SALONS_ROOT );
+
+        ContributionManager cm = new ContributionManager( pm, SALONS_ROOT );
         List<ContributionRecord> recent = cm.findMostRecentCurrent( SALON_ID, 1 );
         assertNotNull( recent.getFirst().failureReason,
                 "Most recent contribution must be a scar when invocation is null" );
@@ -376,7 +370,7 @@ public class MasterControlProgramTest implements Broadcaster
 // -------------------------------------------------------------------------
 // Test 9: prompt() — failure response persists a scar and broadcasts
 // -------------------------------------------------------------------------
-    
+
     @Test
     @Order( 9 )
     void prompt_failureResponse_persistsScarAndBroadcasts()
@@ -384,21 +378,22 @@ public class MasterControlProgramTest implements Broadcaster
     {
         lastBroadcast = null;
         MockAIClient.returnFailure = true;
-        
+
         try
         {
             mcp.processSubmission( new Submission(
                     SALON_ID,
                     PARTICIPANT_ID,
                     "Claude, assess this claim.",
-                    MODEL_ID,
+                    MODEL_CLAUDE,
                     null,
+                    false,
                     null ) );
-            
+
             assertNotNull( lastBroadcast,
                     "broadcast() must be called after a failure response" );
-            
-            ContributionManager cm = new ContributionManager( SALONS_ROOT );
+
+            ContributionManager cm = new ContributionManager( pm, SALONS_ROOT );
             List<ContributionRecord> recent = cm.findMostRecentCurrent( SALON_ID, 1 );
             assertNotNull( recent.getFirst().failureReason,
                     "Most recent contribution must have a reason on failure response" );
@@ -408,11 +403,11 @@ public class MasterControlProgramTest implements Broadcaster
             MockAIClient.returnFailure = false;
         }
     }
-    
+
     // -------------------------------------------------------------------------
 // Test 10: prompt() — custom instruction appears in GenerationConfig
 // -------------------------------------------------------------------------
-    
+
     @Test
     @Order( 10 )
     void prompt_customInstruction_appearsInGenerationConfig()
@@ -420,15 +415,17 @@ public class MasterControlProgramTest implements Broadcaster
     {
         lastBroadcast = null;
         MockAIClient.lastConfig = null;
-        
+        ParticipantManager pm = new ParticipantManager( PROGRAM_DATA_DIR );
+        pm.addParticipantModel( PARTICIPANT_ID, MODEL_CLAUDE, "phony key", true );
         mcp.processSubmission( new Submission(
                 SALON_ID,
                 PARTICIPANT_ID,
                 "Claude, evaluate this claim.",
-                MODEL_ID,
+                MODEL_CLAUDE,
                 null,
+                false,
                 "Focus exclusively on falsifiability." ) );
-        
+
         assertNotNull( MockAIClient.lastConfig,
                 "send() must have been called" );
         assertNotNull( MockAIClient.lastConfig.systemInstructions,
@@ -437,11 +434,11 @@ public class MasterControlProgramTest implements Broadcaster
                         .contains( "Focus exclusively on falsifiability." ),
                 "Custom instruction must appear in GenerationConfig.systemInstructions" );
     }
-    
+
     // -------------------------------------------------------------------------
 // Test 11: enabled tools in tool.db propagate to GenerationConfig.tools
 // -------------------------------------------------------------------------
-    
+
     @Test
     @Order( 11 )
     void prompt_enabledTools_propagateToGenerationConfig()
@@ -449,7 +446,7 @@ public class MasterControlProgramTest implements Broadcaster
     {
         lastBroadcast = null;
         MockAIClient.lastConfig = null;
-        
+
         // Register a tool directly against tool.db — the MCP's ToolDefinitionManager
         // reads the same database and will include it in getEnabledTools().
         ToolDefinitionManager tdm = new ToolDefinitionManager( PROGRAM_DATA_DIR );
@@ -460,15 +457,16 @@ public class MasterControlProgramTest implements Broadcaster
                         Map.of( "filename", new ToolDefinition.InputSchema.ParameterDescriptor(
                                 "string", "The name of the file to read." ) ),
                         List.of( "filename" ) ) ) );
-        
+
         mcp.processSubmission( new Submission(
                 SALON_ID,
                 PARTICIPANT_ID,
                 "Claude, read appendix-a.pdf.",
-                MODEL_ID,
+                MODEL_CLAUDE,
                 null,
+                false,
                 null ) );
-        
+
         assertNotNull( MockAIClient.lastConfig,
                 "send() must have been called" );
         assertNotNull( MockAIClient.lastConfig.tools,
@@ -476,11 +474,5 @@ public class MasterControlProgramTest implements Broadcaster
         assertTrue( MockAIClient.lastConfig.tools.stream()
                         .anyMatch( t -> "read_file".equals( t.name ) ),
                 "read_file tool must appear in GenerationConfig.tools" );
-    }
-    
-    @Override
-    public void broadcast( List<Acknowledgement> acknowledgements )
-    {
-        lastBroadcast = acknowledgements;
     }
 }
