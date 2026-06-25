@@ -4,8 +4,10 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.passkeysoft.digitalsalon.dto.*;
 
+import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -543,27 +545,10 @@ public class ClaudeClient extends AIClient
     // =========================================================================
     // Constants
     // =========================================================================
+//    private static final String ANTHROPIC_FILES_ENDPOINT =
+//            "https://api.anthropic.com/v1/files";
 
-    protected static final String ANTHROPIC_MESSAGES_ENDPOINT =
-            "https://api.anthropic.com/v1/messages";
-
-    private static final String ANTHROPIC_FILES_ENDPOINT =
-            "https://api.anthropic.com/v1/files";
-
-    /**
-     * Anthropic API version header value. Required on all requests.
-     * Update when Anthropic deprecates this version.
-     */
-    private static final String ANTHROPIC_VERSION = "2023-06-01";
-
-    /**
-     * Beta feature header required for Files API access.
-     * This header must be present on both file upload/list requests
-     * AND on messages requests that reference a file by ID.
-     */
-    private static final String ANTHROPIC_BETA_FILES = "files-api-2025-04-14";
-
-    /* *
+     /* *
      * Prefix that all Anthropic Files API file IDs begin with.
      * Used to distinguish a hydrated file ID from a local filesystem path
      * in {@link #buildDocumentBlock}.
@@ -576,24 +561,44 @@ public class ClaudeClient extends AIClient
     private static final String MULTIPART_BOUNDARY = "DigitalSalonBoundary42";
 
     private static final int DEFAULT_MAX_TOKENS = 8192;
-    
-    
+
     /**
      * Default thinking budget in tokens when reasoning effort is requested
      * but no explicit budget is set.
      */
     private static final int DEFAULT_THINKING_BUDGET = 8000;
 
+    private final String anthropicVersion;
+    private final String anthropicBetaFiles;
 
     // =========================================================================
     // Constructors
     // =========================================================================
 
     /** Production constructor. */
-    public ClaudeClient( HttpClient httpClient, Path programDataDirectory, String endpoint )
+    public ClaudeClient( HttpClient httpClient, Path programDataDirectory,
+            String endpoint, String filesEndpoint )
     {
-        super( httpClient, programDataDirectory, endpoint );
-    }
+        super( httpClient, programDataDirectory, endpoint, filesEndpoint );
+
+        Properties anthropicProps = new Properties();
+        Path propsFile = programDataDirectory.resolve( "anthropic.properties" );
+        if (Files.exists( propsFile ))
+        {
+            try ( var in = Files.newInputStream( propsFile ) )
+            {
+                anthropicProps.load( in );
+            }
+            catch (java.io.IOException e)
+            {
+                // Non-fatal -- fall through to defaults.
+            }
+        }
+        anthropicVersion   = anthropicProps.getProperty( "anthropic.version",
+                "2023-06-01" );
+        anthropicBetaFiles = anthropicProps.getProperty( "anthropic.beta.files",
+                "files-api-2025-04-14" );
+     }
 
     // =========================================================================
     // AIClient abstract method implementations
@@ -606,7 +611,85 @@ public class ClaudeClient extends AIClient
     @Override
     protected String getEndpointUrl( String modelId, String apiKey )
     {
-        return ANTHROPIC_MESSAGES_ENDPOINT;
+        return endpoint;
+    }
+
+    // -------------------------------------------------------------------------
+    // Initialization exchange cache
+    // -------------------------------------------------------------------------
+
+    private ClaudeMessage cachedInitUserMessage    = null;
+    private ClaudeMessage cachedInitAssistantMessage = null;
+
+    private static final String INIT_PROMPT =
+            "Review the system instruction you have been given. " +
+                    "Acknowledge the constraints and identify which you " +
+                    "expect to be hardest to follow consistently.";
+
+    private List<ClaudeMessage> ensureInitExchange( String apiKey, String model,
+            List<String> systemInstructions )
+    {
+        if (null == cachedInitUserMessage || null == cachedInitAssistantMessage) try
+        {
+            // Serialize system instructions as Anthropic text blocks.
+            List<Map<String, String>> sysBlocks = new ArrayList<>();
+            if (null != systemInstructions)
+            {
+                for (String instruction : systemInstructions)
+                    sysBlocks.add( Map.of( "type", "text", "text", instruction ) );
+            }
+
+            String requestBody = """
+                {
+                  "model": "%s",
+                  "max_tokens": 1024,
+                  "system": %s,
+                  "messages": [
+                    {"role": "user", "content": %s}
+                  ]
+                }
+                """.formatted(
+                    model,
+                    MAPPER.writeValueAsString( sysBlocks ),
+                    MAPPER.writeValueAsString( INIT_PROMPT ) );
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri( URI.create( getEndpointUrl( model, "" ) ) )
+                    .header( "Content-Type",      "application/json" )
+                    .header( "x-api-key",         apiKey )
+                    .header( "anthropic-version", anthropicVersion )
+                    .header( "anthropic-beta",    anthropicBetaFiles )
+                    .POST( HttpRequest.BodyPublishers.ofString( requestBody ) )
+                    .build();
+
+            HttpResponse<String> response = httpClient.send(
+                    request, HttpResponse.BodyHandlers.ofString() );
+
+            if (response.statusCode() == 200)
+            {
+                JsonNode root = MAPPER.readTree( response.body() );
+                String responseText = root.path( "content" )
+                        .path( 0 )
+                        .path( "text" )
+                        .asText( null );
+
+                if (null != responseText)
+                {
+                    cachedInitUserMessage = new ClaudeMessage( "user",
+                            List.of( text( INIT_PROMPT ) ) );
+                    cachedInitAssistantMessage = new ClaudeMessage( "assistant",
+                            List.of( text( responseText ) ) );
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            // Non-fatal — proceed without priming exchange.
+        }
+
+        if (null == cachedInitUserMessage || null == cachedInitAssistantMessage)
+            return Collections.emptyList();
+        return List.of( cachedInitUserMessage, cachedInitAssistantMessage );
     }
 
     /**
@@ -635,7 +718,7 @@ public class ClaudeClient extends AIClient
      * @param aiRequest        the canonical request
      * @param generationConfig the generation parameters
      * @param modelId          the Claude model to invoke
-     * @param apiKey           unused here (key is in the request header)
+     * @param credentials           unused here (key is in the request header)
      * @return the JSON request body string
      */
     @Override
@@ -643,7 +726,7 @@ public class ClaudeClient extends AIClient
                                        GenerationConfig generationConfig,
                                        String           modelId,
                                        int              modelParticipantId,
-                                       String           apiKey )
+                                       UserCredentials  credentials )
     {
         boolean thinking = supportsThinking( modelId );
 
@@ -651,16 +734,54 @@ public class ClaudeClient extends AIClient
         // accumulating user-role turns in a cache for XML collapse.
         // File references from cached exchanges are accumulated separately
         // so Claude receives native document blocks alongside the XML narrative.
-        List<ClaudeMessage>     messages      = new ArrayList<>();
         List<Exchange>          exchangeCache = new ArrayList<>();
         List<ClaudeBlock>       docBlockCache = new ArrayList<>();
-        List<FileReferencePart> fileRefCache  = new ArrayList<>();
-
+        List<ClaudeMessage> messages = new ArrayList<>();
+        
         // Tracks tool call IDs issued by the target model in this request.
         // Used to determine whether a ToolResultPart should be emitted
         // natively (matching call was by this model) or in the XML narrative
         // (matching call was by another model).
         Set<String> nativeToolCallIds = new HashSet<>();
+        
+        // Turn 0: pre-scan the last exchange for a FileReferencePart and inject
+        // file content as the very first message, before all conversation history.
+        // This maximises attention-span visibility (selective amnesia pattern).
+        Exchange ultimateExchange = aiRequest.exchanges.getLast();
+        for ( Part part : ultimateExchange.parts )
+        {
+            if ( part instanceof FileReferencePart fileRef )
+            {
+                byte[] fileBytes = readFileBytes( fileRef.localFilePath,
+                        credentials.vcsUsername, credentials.vcsPassword );
+                if ( null != fileBytes )
+                {
+                    String filename  = Path.of( fileRef.localFilePath ).getFileName().toString();
+                    String labelText = "What follows is the contents of " + fileRef.localFilePath;
+                    
+                    ClaudeBlock contentBlock;
+                    if ( "application/pdf".equals( fileRef.mimeType ) )
+                    {
+                        contentBlock = ClaudeBlock.documentBase64(
+                                "application/pdf",
+                                Base64.getEncoder().encodeToString( fileBytes ) );
+                    }
+                    else
+                    {
+                        contentBlock = text( fileContentAsText( fileBytes, filename ) );
+                    }
+                    
+                    messages.add( new ClaudeMessage( "user",
+                            List.of( text( labelText ), contentBlock ) ) );
+                    messages.add( new ClaudeMessage( "assistant",
+                            List.of( text( filename + " received." ) ) ) );
+                    break;
+                }
+            }
+        }
+        if ( null != generationConfig && !generationConfig.systemInstructions.isEmpty() )
+            messages.addAll( ensureInitExchange(
+                    credentials.apiKey, modelId, generationConfig.systemInstructions ) );
         
         for ( Exchange exchange : aiRequest.exchanges )
         {
@@ -670,7 +791,7 @@ public class ClaudeClient extends AIClient
             {
                 // Flush accumulated user-role cache before this assistant turn.
                 flushCache( exchangeCache, docBlockCache, messages );
-                
+
                 // Track tool call IDs so matching tool results can be
                 // identified as native when encountered later.
                 for ( Part part : exchange.parts )
@@ -680,7 +801,7 @@ public class ClaudeClient extends AIClient
                 }
 
                 // Translate this assistant-role exchange directly to blocks.
-                List<ClaudeBlock> blocks = buildBlocks( exchange, modelId, thinking );
+                List<ClaudeBlock> blocks = buildBlocks( exchange, modelParticipantId, thinking );
                 if ( !blocks.isEmpty() )
                     messages.add( new ClaudeMessage( "assistant",
                             new ArrayList<>( blocks ) ) );
@@ -688,28 +809,48 @@ public class ClaudeClient extends AIClient
             else
             {
                 boolean addToExchangeCache = true;
-                
+
                 // Accumulate file references as native document blocks.
                 // Deduplicate by fileKey &mdash; same file should not be passed
                 // twice as a document block in one request.
                 for ( Part part : exchange.parts )
                 {
+                    /*
                     if ( part instanceof FileReferencePart fileRef )
                     {
-                        // Deduplicate by fileKey &mdash; same file should not be
-                        // passed twice as a document block in one request,
-                        // as Claude reads the file for every document block
-                        // present, wasting tokens on duplicates.
-                        boolean alreadyPresent = fileRefCache.stream()
-                                .anyMatch( fr -> fileRef.remoteKey.equals( fr.remoteKey ) );
-                        if ( !alreadyPresent )
+                        String fileName = Path.of( fileRef.localFilePath )
+                                .getFileName().toString();
+                        boolean isUltimate = (exchange == aiRequest.exchanges.getLast());
+
+                        if ( isUltimate )
                         {
-                            fileRefCache.add( fileRef );
-                            docBlockCache.add( buildDocumentBlock( fileRef ) );
+                            // Ultimate exchange — emit the document block and anchor text.
+                            if (null != fileRef.remoteKey && fileRef.remoteKey.startsWith( "file_" ))
+                            {
+                                docBlockCache.add( buildDocumentBlock( fileRef ) );
+                                docBlockCache.add( text(
+                                        "ATTACHMENT_METADATA: The preceding file is identified as '"
+                                      + fileName + "' (path: " + fileRef.localFilePath + ")." ) );
+                            }
+                            else
+                            {
+                                // Not hydrated — note unavailability in the exchange narrative.
+                                exchangeCache.add( exchange );
+                                addToExchangeCache = false;
+                            }
+                        }
+                        else
+                        {
+                            // Earlier exchange -- emit reinforcement text into exchange cache
+                            // so it appears in the XML narrative. Do not emit document block.
+                            docBlockCache.add( text(
+                                    "CONTEXT_REINFORCEMENT: This prompt references the file '"
+                                            + fileName + "' (path: " + fileRef.localFilePath + ")." ) );
                         }
                     }
-                    else if ( part instanceof ToolResultPart tr
-                            && nativeToolCallIds.contains( tr.toolCallId ) )
+                    else */
+                    if (   part instanceof ToolResultPart tr
+                        && nativeToolCallIds.contains( tr.toolCallId ) )
                     {
                         // The matching tool call was made by this model &mdash;
                         // emit the result natively to avoid double-billing
@@ -747,14 +888,15 @@ public class ClaudeClient extends AIClient
         // Step 3: Build the request object.
         ClaudeRequest request = new ClaudeRequest();
         request.model     = modelId;
-        request.maxTokens = generationConfig != null
-                && generationConfig.maxOutputTokens != null
-                ? generationConfig.maxOutputTokens
-                : DEFAULT_MAX_TOKENS;
         request.messages  = messages;
 
         if (null != generationConfig)
         {
+
+            request.maxTokens = generationConfig.maxOutputTokens != null
+                ? generationConfig.maxOutputTokens
+                : DEFAULT_MAX_TOKENS;
+
             // System instruction goes at the top level, not as a message.
             request.system = new ArrayList<>();
             if (!generationConfig.systemInstructions.isEmpty())
@@ -763,11 +905,11 @@ public class ClaudeClient extends AIClient
                     request.system.add( text( instruction) );
                 } );
             }
-            
+
             // Sampling parameters.
             request.temperature = generationConfig.temperature;
             request.stopSequences = generationConfig.stopSequences;
-            
+
             // Thinking config &mdash; only for supporting models.
             if (thinking && generationConfig.reasoningEffort != null)
             {
@@ -783,11 +925,11 @@ public class ClaudeClient extends AIClient
                              };
                 request.thinking = new ClaudeThinking( budget );
             }
-            
+
             // Tools &mdash; currently active tools only (no history re-declaration needed).
             if (generationConfig.tools != null && !generationConfig.tools.isEmpty())
                 request.tools = buildClaudeTools( generationConfig.tools );
-            
+
             // Tool choice policy.
             if (generationConfig.toolChoice != null)
                 request.toolChoice = buildToolChoice( generationConfig );
@@ -844,7 +986,7 @@ public class ClaudeClient extends AIClient
 
             StringBuilder textBuilder      = new StringBuilder();
             String        thoughtSignature = null;
-            
+
             String toolName = null;
             String toolId   = null;
             String toolArgs = null;
@@ -914,6 +1056,7 @@ public class ClaudeClient extends AIClient
         }
     }
 
+
     /**
      * Builds the HTTP request with Anthropic-specific headers.
      *
@@ -928,16 +1071,16 @@ public class ClaudeClient extends AIClient
                                             String apiKey )
     {
         return HttpRequest.newBuilder()
-                .uri( java.net.URI.create( ANTHROPIC_MESSAGES_ENDPOINT ) )
+                .uri( URI.create( getEndpointUrl( modelId, apiKey )))
                 .header( "Content-Type",      "application/json" )
                 .header( "x-api-key",         apiKey )
-                .header( "anthropic-version", ANTHROPIC_VERSION )
-                .header( "anthropic-beta",    ANTHROPIC_BETA_FILES )
+                .header( "anthropic-version", anthropicVersion )
+                .header( "anthropic-beta",    anthropicBetaFiles )
                 .timeout( Duration.ofSeconds( 600 ) )
                 .POST( HttpRequest.BodyPublishers.ofString( requestBody ) )
                 .build();
     }
-    
+
     /**
      * Uploads a file to the Anthropic Files API and returns the file ID.
      *
@@ -969,43 +1112,43 @@ public class ClaudeClient extends AIClient
     public String uploadFile( byte[] fileContent, String fileName, String apiKey )
     {
         String mimeType = MimeTypeDetector.getMimeType( fileContent, fileName );
-        
+
         // Build multipart/form-data body. The Files API expects a single
         // "file" part containing the file bytes.
         String crlf = "\r\n";
-        
+
         StringBuilder headerBuilder = new StringBuilder()
                 .append( "--" ).append( MULTIPART_BOUNDARY ).append( crlf )
                 .append( "Content-Disposition: form-data; name=\"file\"; " )
                 .append( "filename=\"" ).append( fileName ).append( "\"" ).append( crlf )
                 .append( "Content-Type: " ).append( mimeType )
                 .append( crlf ).append( crlf );
-        
+
         String footer = crlf + "--" + MULTIPART_BOUNDARY + "--" + crlf;
-        
+
         byte[] headerBytes = headerBuilder.toString()
                 .getBytes( java.nio.charset.StandardCharsets.UTF_8 );
         byte[] footerBytes = footer
                 .getBytes( java.nio.charset.StandardCharsets.UTF_8 );
-        
+
         byte[] body = new byte[
                 headerBytes.length + fileContent.length + footerBytes.length ];
         System.arraycopy( headerBytes,  0, body, 0,                               headerBytes.length );
         System.arraycopy( fileContent,  0, body, headerBytes.length,              fileContent.length );
         System.arraycopy( footerBytes,  0, body, headerBytes.length + fileContent.length,
                 footerBytes.length );
-        
+
         HttpRequest request = HttpRequest.newBuilder()
-                .uri( java.net.URI.create( ANTHROPIC_FILES_ENDPOINT ) )
+                .uri( URI.create( filesEndpoint ))
                 .header( "Content-Type",
                         "multipart/form-data; boundary=" + MULTIPART_BOUNDARY )
                 .header( "x-api-key",         apiKey )
-                .header( "anthropic-version", ANTHROPIC_VERSION )
-                .header( "anthropic-beta",    ANTHROPIC_BETA_FILES )
+                .header( "anthropic-version", anthropicVersion )
+                .header( "anthropic-beta",    anthropicBetaFiles )
                 .timeout( Duration.ofSeconds( 300 ) )
                 .POST( HttpRequest.BodyPublishers.ofByteArray( body ) )
                 .build();
-        
+
         HttpResponse<String> response;
         try
         {
@@ -1018,7 +1161,7 @@ public class ClaudeClient extends AIClient
                     "uploadFile: HTTP request failed for " + fileName
                             + ": " + e.getMessage(), e );
         }
-        
+
         String responseBody = response.body();
         if ( response.statusCode() != 200 )
         {
@@ -1027,19 +1170,19 @@ public class ClaudeClient extends AIClient
                             + response.statusCode() + " for " + fileName
                             + ": " + responseBody );
         }
-        
+
         try
         {
             ClaudeFileObject fileObject =
                     fromJson( responseBody, ClaudeFileObject.class );
-            
+
             if ( null == fileObject || null == fileObject.id )
             {
                 throw new RuntimeException(
                         "uploadFile: response missing id field for "
                                 + fileName + ": " + responseBody );
             }
-            
+
             return fileObject.id;
         }
         catch ( Exception e )
@@ -1049,6 +1192,7 @@ public class ClaudeClient extends AIClient
                             + fileName + ": " + e.getMessage(), e );
         }
     }
+
 
     /**
      * Returns all files currently stored on the Anthropic Files API for
@@ -1091,14 +1235,14 @@ public class ClaudeClient extends AIClient
 
         do
         {
-            String url = ANTHROPIC_FILES_ENDPOINT
+            String url = filesEndpoint
                     + ( null != afterId ? "?after_id=" + afterId : "" );
 
             HttpRequest request = HttpRequest.newBuilder()
                     .uri( java.net.URI.create( url ) )
                     .header( "x-api-key",         apiKey )
-                    .header( "anthropic-version", ANTHROPIC_VERSION )
-                    .header( "anthropic-beta",    ANTHROPIC_BETA_FILES )
+                    .header( "anthropic-version", anthropicVersion )
+                    .header( "anthropic-beta",    anthropicBetaFiles )
                     .timeout( Duration.ofSeconds( 30 ) )
                     .GET()
                     .build();
@@ -1170,29 +1314,10 @@ public class ClaudeClient extends AIClient
     }
     
     @Override
-    protected String getCachedFileKey( String localFilePath )
-    {
-        return "";
-    }
-    
-    @Override
-    protected void evictCachedFileByPath( String localFilePath )
+    public void deleteFile( String fileReference, String apiKey )
     {
     
     }
-    
-    @Override
-    protected void evictCachedFileByKey( String providerFileKey )
-    {
-    
-    }
-    
-    @Override
-    protected void cacheFileKey( String localFilePath, String fileKey )
-    {
-    
-    }
-    
     
     // =========================================================================
     // Private &mdash; model version predicate
@@ -1365,7 +1490,7 @@ public class ClaudeClient extends AIClient
      * @return list of ClaudeBlocks, possibly empty
      */
     private List<ClaudeBlock> buildBlocks( Exchange exchange,
-                                           String   targetModelId,
+                                           int     targetModelId,
                                            boolean  thinking )
     {
         List<ClaudeBlock> blocks = new ArrayList<>();
@@ -1389,7 +1514,7 @@ public class ClaudeClient extends AIClient
                         toolResult.resultJson ) );
             }
             else if ( part instanceof AiResponsePart aiPart
-                    && targetModelId.equals( aiPart.modelId ) )
+                    && targetModelId == aiPart.modelId )
             {
                 // Round-trip the thought signature as a thinking block
                 // before the text block, so the model can continue its
