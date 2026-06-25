@@ -5,19 +5,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.passkeysoft.digitalsalon.dto.*;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
-import com.passkeysoft.digitalsalon.persistence.ParticipantManager.ParticipantRecord;
 import com.passkeysoft.digitalsalon.svn.FileStore;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.*;
 
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -32,8 +30,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>Each concrete subclass handles exactly one provider's wire format:</p>
  * <ul>
  *   <li>{@code GeminiClient} — Google Gemini generateContent API</li>
- *   <li>{@code AnthropicClient} — Anthropic Messages API</li>
- *   <li>{@code OpenAiClient} — OpenAI Chat Completions or Responses API</li>
+ *   <li>{@code ClaudeClient} — Anthropic Messages API</li>
+ *   <li>{@code ChatCompletionsClient} — OpenAI Chat Completions wire format
+ *       and any compatible endpoint (OpenRouter, Ollama, etc.)</li>
  * </ul>
  *
  * <p>The singleton {@link HttpClient} is long-lived and shared across all
@@ -44,17 +43,22 @@ import java.util.concurrent.ConcurrentHashMap;
  * returned as a failure {@link AIResponse} with an appropriate error reason.
  * Callers never need to handle checked exceptions from {@code send()}.</p>
  *
+ * <p>XML serialization of non-target-model Exchanges is handled by
+ * {@link XmlMessageCreator}. Subclasses that need to produce XML narrative
+ * call the static methods there rather than inheriting instance methods
+ * from this class.</p>
+ *
  * <h2>Subclass contract</h2>
  * <p>Subclasses must implement four methods:</p>
  * <ul>
  *   <li>{@link #getEndpointUrl(String, String)} — returns the full provider
  *       endpoint URL for the given model ID.</li>
- *   <li>{@link #buildRequestBody(AIRequest, GenerationConfig, String, int, String)}
+ *   <li>{@link #buildRequestBody(AIRequest, GenerationConfig, String, int, UserCredentials)}
  *       — translates the canonical AIRequest and GenerationConfig into the
  *       provider's JSON wire format.</li>
  *   <li>{@link #parseResponse(HttpResponse, int, String)} — parses the provider's response
  *      into a canonical {@link AIResponse}, which may include a failure message.</li>
- *   <li>{@link #uploadFile(byte[], String, String)} — uploads a file to the provider's
+ *   <li>{@link #uploadFile(byte[], String, String )} — uploads a file to the provider's
  *       file storage and returns the provider file URI or ID.</li>
  * </ul>
  *
@@ -113,33 +117,14 @@ public abstract class AIClient
      */
     protected final HttpClient httpClient;
 
-    protected String endpoint;
+    protected final String endpoint;
+
+    protected final String filesEndpoint;
 
     // -------------------------------------------------------------------------
     // Constructor
     // -------------------------------------------------------------------------
 
-    /**
-     * Constructs an AIClient with a shared long-lived HttpClient.
-     */
-//    protected AIClient()
-//    {
-//        this.httpClient = HttpClient.newBuilder()
-//                .version( HttpClient.Version.HTTP_2 )
-//                .connectTimeout( Duration.ofSeconds( 30 ) )
-//                .build();
-//    }
-//
-//    /**
-//     * Test constructor that accepts a pre-built HttpClient, allowing
-//     * mock injection without reflection.
-//     *
-//     * @param mockClient the HttpClient to use in place of a real one
-//     */
-//    protected AIClient( HttpClient mockClient )
-//    {
-//        this.httpClient = mockClient;
-//    }
     /**
      * Constructs an AIClient with the provided HttpClient and program data
      * directory.
@@ -152,195 +137,42 @@ public abstract class AIClient
      *
      * <p>The {@code programDataDirectory} is the same directory that
      * {@link com.passkeysoft.digitalsalon.persistence.ParticipantManager}
-     * uses — the one containing {@code participant.db}. Provider-specific
-     * cache files (e.g. {@code gemini_files.properties},
-     * {@code anthropic_files.properties}) are written here alongside the
-     * database. Subclasses may use this directory for any other
+     * uses — the one containing {@code participant.db}. Subclasses may
+     * use this directory for any other
      * provider-specific persistence needs.</p>
      *
      * <p>This is the sole constructor. All subclass constructors must call
-     * {@code super( httpClient, programDataDirectory )}. The no-arg and
-     * mock-injection constructors previously used in tests are replaced by
-     * this constructor — tests pass a {@code MockHttpClient} and
-     * {@code Path.of( System.getProperty( "java.io.tmpdir" ) )} as
+     * {@code super( httpClient, programDataDirectory, endpoint, filesEndpoint )}.
      * arguments.</p>
      *
      * @param httpClient           the shared HTTP client; never null
      * @param programDataDirectory the program data directory; never null;
      *                             must exist and be writable
+     * @param endpoint             the provider endpoint URL; never null
+     * @param filesEndpoint        the provider Files API URL; may be null for
+     *                             providers without a separate file storage API
      */
-    protected AIClient( HttpClient httpClient, Path programDataDirectory, String endpoint )
+    protected AIClient( HttpClient httpClient,
+            Path programDataDirectory,
+            String endpoint,
+            String filesEndpoint )
     {
         this.httpClient           = httpClient;
         this.programDataDirectory = programDataDirectory;
-        this.endpoint = endpoint;
+        this.endpoint             = endpoint;
+        this.filesEndpoint        = filesEndpoint;
     }
 
-    // -------------------------------------------------------------------------
-    // Abstract methods — subclass contract
-    // -------------------------------------------------------------------------
+
 
     /**
-     * Returns the full provider endpoint URL for the given model.
-     *
-     * @param modelId the model identifier, e.g. {@code "gemini-2.5-flash"}
-     * @param apiKey  the provider API key
-     * @return the full endpoint URL string
-     */
-    protected abstract String getEndpointUrl( String modelId, String apiKey );
+     Singleton-per-provider client map
 
-    /**
-     * Translates a canonical {@link AIRequest} and {@link GenerationConfig}
-     * into the provider's JSON wire-format request body.
-     *
-     * @param aiRequest        the canonical request from ContributionManager
-     * @param generationConfig the generation parameters for this invocation
-     * @param modelId          the model identifier to target
-     * @param modelParticipantId the participantId associated with this model
-     * @param apiKey           the provider API key
-     * @return the provider-specific JSON request body string
-     */
-    protected abstract String buildRequestBody( AIRequest        aiRequest,
-            GenerationConfig generationConfig,
-            String           modelId,
-            int modelParticipantId,
-            String           apiKey );
-
-    /**
-     * Parses the provider's raw JSON response body into a canonical
-     * {@link AIResponse}.
-     *
-     * @param httpResponse the raw HttpResponse from the provider
-     * @param modelId         the model that produced this response
-     * @return a canonical AIResponse; never null
-     */
-    protected abstract AIResponse parseResponse( HttpResponse<String> httpResponse,
-            int modelParticipantId, String modelId );
-
-    /**
-     * Uploads a file to the provider's file storage and returns the full
-     * provider file URI or ID. Called by MCP when a FileReferencePart's
-     * sourceUri has no entry in the provider's file ID cache.
-     *
-     * <p>The file bytes are supplied directly — callers are responsible for
-     * reading from SVN or the filesystem before invoking this method. This
-     * avoids redundant I/O: SVN-sourced files are read once via
-     * {@link FileStore#readBytes} and
-     * passed directly; filesystem-sourced files are read once via
-     * {@link java.nio.file.Files#readAllBytes}.</p>
-     *
-     * @param fileContent the raw file bytes to upload
-     * @param fileName    the display filename, used by the provider as the
-     *                    file's display name and for MIME type detection
-     * @param apiKey      the provider API key
-     * @return the provider file URI or ID string, or null if the provider
-     *         does not support file storage
-     * @throws ProviderFileException if the upload fails for any reason
-     */
-    public abstract String uploadFile( byte[] fileContent,
-            String fileName,
-            String apiKey ) throws ProviderFileException;
-
-    /**
-     * Returns all files currently stored on the provider's file storage
-     * service for the account associated with the given API key.
-     *
-     * <p>MCP uses this list to reconcile the local file ID cache against
-     * what the provider actually has — detecting expired or deleted files
-     * and purging stale entries from the properties file.</p>
-     *
-     * <p>Implementations should handle pagination transparently, returning
-     * all files across all pages in a single list.</p>
-     *
-     * @param apiKey the provider API key
-     * @return a list of {@link ProviderFile} descriptors; never null,
-     *         may be empty if no files are stored
-     * @throws ProviderFileException if the upload fails for any reason
-     */
-    public abstract List<ProviderFile> getFileList( String apiKey ) throws ProviderFileException;
-
-
-    
-    
-    
-    // -------------------------------------------------------------------------
-    // Concrete send() — never throws
-    // -------------------------------------------------------------------------
-
-    /**
-     * Sends an LLM request and returns a canonical {@link AIResponse}.
-     *
-     * <p>This method never throws. All error conditions are captured and
-     * returned as a failure AIResponse.</p>
-     *
-     * @param aiRequest        the canonical request from ContributionManager
-     * @param generationConfig the generation parameters for this invocation
-     * @param modelName          the model to invoke
-     * @param apiKey           the provider API key
-     * @return a canonical AIResponse; never null
-     */
-    public AIResponse send( AIRequest        aiRequest,
-            GenerationConfig generationConfig,
-            String           modelName,
-            String           apiKey )
-    {
-        int modelParticipantId = 0;
-        try
-        {
-            // WARNING: returns null if model name is not found.
-            modelParticipantId = new ParticipantManager( programDataDirectory ).findModel( modelName ).participantId;
-            String requestBody = buildRequestBody( aiRequest, generationConfig,
-                    modelName, modelParticipantId, apiKey );
-
-            HttpRequest httpRequest = buildHttpRequest(
-                    requestBody, modelName, apiKey );
-
-            HttpResponse<String> httpResponse = httpClient.send(
-                    httpRequest, HttpResponse.BodyHandlers.ofString() );
-            
-            // TODO: subclasses must be allowed to parse the response even on failures.
-            // as an example, if a file upload has expired the client must be allowed
-            // to re-upload the file and retry. Perhaps parseResponse should accept
-            // the httpReponse as a parameter so it can respond appropriately
-            
-//            if ( httpResponse.statusCode() == 200 )
-            {
-                return parseResponse( httpResponse, modelParticipantId, modelName );
-            }
-//            else
-//            {
-//                return AIResponse.forFailure(
-//                        modelParticipantId, modelName,
-//                        "HTTP_ERROR_" + httpResponse.statusCode(),
-//                        httpResponse.body(), "response1" );
-//            }
-        }
-        catch ( InterruptedException interruptedException )
-        {
-            Thread.currentThread().interrupt();
-            return AIResponse.forFailure(
-                    modelParticipantId, modelName,
-                    "NETWORK_ERROR",
-                    "Request interrupted: "
-                            + interruptedException.getMessage(), "parseResponse(  )" );
-        }
-        catch ( Exception exception )
-        {
-            return AIResponse.forFailure(
-                    modelParticipantId, modelName,
-                    "NETWORK_ERROR",
-                    exception.getMessage(), "response3" );
-        }
-    }
-    
-    // -------------------------------------------------------------------------
-    // Singleton-per-provider client map
-    //
-    // Keyed by modelId. Populated lazily on first forModel() call for each
-    // model. Static — one map shared across all Salons and invocations.
-    // ConcurrentHashMap guarantees at-most-one instantiation per modelId
-    // under concurrent access without explicit synchronization.
-    // -------------------------------------------------------------------------
+     Keyed by modelName. Populated lazily on first forModel() call for each
+     model. Static — one map shared across all Salons and invocations.
+     ConcurrentHashMap guarantees at-most-one instantiation per modelName
+     under concurrent access without explicit synchronization.
+    */
 
     private static final ConcurrentHashMap<String, AIClient>
             clientMap = new ConcurrentHashMap<>();
@@ -352,10 +184,11 @@ public abstract class AIClient
      * <p>The {@code clientClass} value from the {@code models} table is the
      * fully-qualified class name of an {@link AIClient} subclass. All
      * subclasses must provide the canonical constructor
-     * {@code (HttpClient, Path, String)} — receiving the shared HTTP client,
-     * the program data directory, and the endpoint URL respectively.</p>
+     * {@code (HttpClient, Path, String, String)} — receiving the shared HTTP
+     * client, the program data directory, the endpoint URL, and the files
+     * endpoint URL respectively.</p>
      *
-     * <p>The singleton map is keyed by {@code modelId}. Once instantiated,
+     * <p>The singleton map is keyed by {@code modelName}. Once instantiated,
      * the same client instance is reused for all subsequent calls to the
      * same model across all Salons and invocations. If the {@code clientClass}
      * or {@code endpoint} for a model changes in the database, the process
@@ -367,25 +200,29 @@ public abstract class AIClient
      * as unavailable for this session, and continue serving other
      * participants.</p>
      *
-     * @param modelId              the model identifier; used as the singleton
+     * @param modelName              the model identifier; used as the singleton
      *                             map key
      * @param clientClass          the fully-qualified AIClient subclass name
      *                             from the {@code models} table
      * @param endpoint             the provider endpoint URL from the
      *                             {@code models} table; passed to the
      *                             subclass constructor
+     * @param filesEndpoint        the provider Files API URL from the
+     *                             {@code models} table; may be null; passed
+     *                             to the subclass constructor
      * @param programDataDirectory the program data directory; passed to the
      *                             subclass constructor
      * @param httpClient           the shared HTTP client; passed to the
      *                             subclass constructor
-     * @return the singleton AIClient for this modelId
+     * @return the singleton AIClient for this modelName
      * @throws ClientInstantiationException if the class cannot be loaded,
      *         does not provide the canonical constructor, or throws during
      *         instantiation
      */
-    public static AIClient forModel( String     modelId,
+    public static AIClient forModel( String     modelName,
             String     clientClass,
             String     endpoint,
+            String     filesEndpoint,
             Path       programDataDirectory,
             HttpClient httpClient )
             throws ClientInstantiationException
@@ -399,7 +236,7 @@ public abstract class AIClient
 
         try
         {
-            clientForModel = clientMap.computeIfAbsent( modelId, id ->
+            clientForModel = clientMap.computeIfAbsent( modelName, id ->
             {
                 try
                 {
@@ -407,10 +244,10 @@ public abstract class AIClient
 
                     java.lang.reflect.Constructor<?> ctor =
                             clazz.getDeclaredConstructor(
-                                    HttpClient.class, Path.class, String.class );
+                                    HttpClient.class, Path.class, String.class, String.class );
                     ctor.setAccessible( true );
                     return (AIClient) ctor.newInstance(
-                            httpClient, programDataDirectory, endpoint );
+                            httpClient, programDataDirectory, endpoint, filesEndpoint );
                 }
                 catch ( Exception exception )
                 {
@@ -431,11 +268,11 @@ public abstract class AIClient
                               ? carrier.getCause() : carrier;
             System.err.println(
                     "ERROR: AIClient.forModel(): failed to instantiate "
-                            + clientClass + " for model " + modelId
+                            + clientClass + " for model " + modelName
                             + ": " + cause.getMessage() );
             throw new ClientInstantiationException(
-                    modelId, clientClass,
-                    "AIClient instantiation failed for model " + modelId
+                    modelName, clientClass,
+                    "AIClient instantiation failed for model " + modelName
                             + " (class: " + clientClass + "): " + cause.getMessage(),
                     cause );
         }
@@ -443,254 +280,52 @@ public abstract class AIClient
     }
 
     // -------------------------------------------------------------------------
-    // Protected helpers
+    // Abstract methods — subclass contract
     // -------------------------------------------------------------------------
 
+    // ++++++++++++++++++++
+    // remote file storage management
+    // ++++++++++++++++++++
+
     /**
-     * Produces a provider-neutral XML representation of a sequence of
-     * Exchanges that cannot be passed directly to the target model as
-     * native turns.
+     * Uploads a file to the provider's file storage and returns the full
+     * provider file URI or ID.
      *
-     * <p>Called by {@code buildRequestBody()} implementations when a run
-     * of non-target-model Exchanges has accumulated in the cache. The
-     * returned string is injected as the text content of a single
-     * user-role turn in the provider's native wire format.</p>
+     * <p>The file bytes are supplied directly — callers are responsible for
+     * reading from SVN or the filesystem before invoking this method. This
+     * avoids redundant I/O: SVN-sourced files are read once via
+     * {@link FileStore#readBytes} and passed directly; filesystem-sourced
+     * files are read once via {@link java.nio.file.Files#readAllBytes}.</p>
      *
-     * <p>FILE and TEXT parts within the same Exchange are combined into a
-     * single {@code <message type="TEXT">} element. Each file reference
-     * appears as a {@code <file-name>} child element, followed by the
-     * CDATA text body. If an Exchange has file references but no text,
-     * a synthetic "A file was uploaded." text is used. File references
-     * without an accompanying text part still produce a combined message
-     * rather than a standalone FILE message.</p>
-     *
-     * <p>Subclasses may override this method to produce a non-XML structure
-     * appropriate for their provider.</p>
-     *
-     * @param exchanges the accumulated non-target Exchanges to collapse;
-     *                  never null, never empty
-     * @return a string containing the collapsed representation; never null
+     * @param fileContent the raw file bytes to upload
+     * @param fileName    the display filename, used by the provider as the
+     *                    file's display name and for MIME type detection
+     * @param apiKey      the provider API key
+     * @return the provider file URI or ID string, or null if the provider
+     *         does not support file storage
+     * @throws ProviderFileException if the upload fails for any reason
      */
-    protected String collapseAndBridge( List<Exchange> exchanges )
-    {
-        StringBuilder xml = new StringBuilder();
-        xml.append( "<conversation>\n" );
+    public abstract String uploadFile( byte[] fileContent,
+            String fileName, String apiKey ) throws ProviderFileException;
 
-        for ( Exchange exchange : exchanges )
-        {
-            // --- Collect parts by type within this Exchange ---
-            List<FileReferencePart> fileRefs  = new ArrayList<>();
-            TextPart                textPart  = null;
-            List<Part>              otherParts = new ArrayList<>();
-
-            for ( Part part : exchange.parts )
-            {
-                if ( part instanceof FileReferencePart frp )
-                    fileRefs.add( frp );
-                else if ( part instanceof TextPart tp )
-                    textPart = tp;
-                else
-                    otherParts.add( part );
-            }
-
-            // --- Emit non FILE+TEXT parts
-            for ( Part part : otherParts ) try
-            {
-                appendMessageElement( xml, part );
-            }
-            catch (SQLException ignore ) {}
-
-            // --- Emit combined FILE+TEXT message if any file refs present ---
-            if ( !fileRefs.isEmpty() )
-            {
-                // Use existing text if present; synthesize if not.
-                String text = (textPart != null)
-                              ? textPart.text
-                              : "A file was uploaded.";
-
-                // Attribution comes from the text part if present,
-                // otherwise from the first file ref part.
-                Part attribution = (textPart != null)
-                                   ? textPart
-                                   : fileRefs.getFirst();
-                try
-                {
-                    appendFileTextMessage( xml, fileRefs, text, attribution );
-                }
-                catch (SQLException ignore ) {}
-            
-        }
-            else if ( textPart != null ) try
-            {
-                // Plain text message — no file references in this Exchange.
-                appendMessageElement( xml, textPart );
-            }
-            catch (SQLException ignore ) {}
-        }
-
-        xml.append( "</conversation>" );
-        return xml.toString();
-    }
-    
-    private String getParticipantName( Part part )
-            throws SQLException
-    {
-        String displayName = "mcp";
-        if (part.participantId > 0)
-        {
-            ParticipantRecord particpant = new ParticipantManager( programDataDirectory )
-                    .findParticipant( part.participantId );
-            if (null != particpant)
-                displayName = particpant.participantName;
-        }
-        return displayName;
-    }
     /**
-     * Appends a combined file-and-text {@code <message>} element.
-     * {@code <file-name>} children appear first (in encounter order),
-     * followed by the CDATA text body.
+     * Returns all files currently stored on the provider's file storage
+     * service for the account associated with the given API key.
      *
-     * @param xml         the buffer to append to
-     * @param fileRefs    the file reference parts to emit as {@code <file-name>} children
-     * @param text        the text content for the CDATA body
-     * @param attribution the Part whose contributionId, participantId, and
-     *                    timestamp are used for the message attributes
+     * <p>Implementations should handle pagination transparently, returning
+     * all files across all pages in a single list.</p>
+     *
+     * @param apiKey the provider API key
+     * @return a list of {@link ProviderFile} descriptors; never null,
+     *         may be empty if no files are stored
+     * @throws ProviderFileException if the upload fails for any reason
      */
-    private void appendFileTextMessage( StringBuilder  xml,
-            List<FileReferencePart> fileRefs,
-            String                text,
-            Part                  attribution )
-            throws SQLException
-    {
-        xml.append( "    <message" )
-                .append( " contribution=\"" ).append( attribution.contributionId ).append( "\"" )
-                .append( " type=\"TEXT\"" )
-                .append( " participant=\"" ).append( getParticipantName( attribution )).append( "\"" )
-                .append( " timestamp=\"" ).append( attribution.timestamp ).append( "\"" )
-                .append( ">\n" );
+    public abstract List<ProviderFile> getFileList( String apiKey )
+            throws ProviderFileException;
 
-        // File references first, text last.
-        for ( FileReferencePart fileRef : fileRefs )
-        {
-            xml.append( "        <file-name>" )
-                    .append(  fileRef.localFilePath )
-                    .append( "</file-name>\n" );
-        }
+    public abstract void deleteFile( String fileReference, String apiKey );
 
-        xml.append( "        <![CDATA[" ).append( text ).append( "]]>\n" );
-        xml.append( "    </message>\n" );
-    }
-
-    /**
-     * Appends a single {@code <message>} element to the XML buffer for the
-     * given Part. The element type and child elements are determined by the
-     * runtime type of the Part.
-     *
-     * @param xml  the buffer to append to
-     * @param part the Part to render as a {@code <message>} element
-     */
-    private void appendMessageElement( StringBuilder xml, Part part )
-            throws SQLException
-    {
-        String type = messageType( part );
-        xml.append( "    <message" )
-                .append( " contribution=\"" ).append( part.contributionId ).append( "\"" )
-                .append( " type=\"" ).append( type ).append( "\"" )
-                .append( " participant=\"" ).append( getParticipantName( part )).append( "\"" )
-                .append( " timestamp=\"" ).append( part.timestamp.toString() ).append( "\"" )
-                .append( ">\n" );
-
-        if ( part instanceof TextPart tp )
-        {
-            xml.append( "        <![CDATA[" ).append( tp.text ).append( "]]>\n" );
-        }
-        else if ( part instanceof FileReferencePart fp )
-        {
-            xml.append( "        <filename>" )
-                    .append( fp.localFilePath )
-                    .append( "</filename>\n" );
-            xml.append( " <mime-type>" ).append( fp.mimeType ).append( "</mime-type>\n" );
-//            xml.append( " <file-ref>" ).append( fp.localFilePath ).append( "</file-ref>\n" );
-        }
-        else if ( part instanceof InlineDataPart dp )
-        {
-            xml.append( " <mime-type>" ).append( dp.mimeType ).append( "</mime-type>\n" );
-            xml.append( " <data encoding=\"base64\"><![CDATA[" )
-                    .append( java.util.Base64.getEncoder().encodeToString( dp.data ) )
-                    .append( "]]></data>\n" );
-        }
-        else if ( part instanceof ToolCallPart tc )
-        {
-            xml.append( "        <tool-name>" ).append( tc.toolName ).append( "</tool-name>\n" );
-            xml.append( "        <tool-call-id>" ).append( tc.toolCallId ).append( "</tool-call-id>\n" );
-            appendToolArguments( xml, tc.argumentsJson );
-        }
-        else if ( part instanceof ToolResultPart tr )
-        {
-            xml.append( "        <tool-name>" ).append( tr.toolName ).append( "</tool-name>\n" );
-            xml.append( "        <tool-call-id>" ).append( tr.toolCallId ).append( "</tool-call-id>\n" );
-            xml.append( "        <content><![CDATA[" ).append( tr.resultJson ).append( "]]></content>\n" );
-        }
-        else if ( part instanceof ScarPart scar )
-        {
-            xml.append( "        <failure-reason>" )
-                    .append( scar.failureReason )
-                    .append( "</failure-reason>\n" );
-            if ( scar.failureExplanation != null )
-            {
-                xml.append( "        <failure-text><![CDATA[" )
-                        .append( scar.failureExplanation )
-                        .append( "]]></failure-text>\n" );
-            }
-        }
-        xml.append( "    </message>\n" );
-    }
-
-    /**
-     * Formats a Part as a complete XML {@code <message>} element.
-     *
-     * <p>This is the canonical attribution format for all non-target
-     * exchanges passed to a provider. The returned string is a complete
-     * self-contained {@code <message>} element consistent with the
-     * {@code <conversation>} schema produced by
-     * {@link #collapseAndBridge(List)}.</p>
-     *
-     * <p>Subclasses may override this method to produce a provider-specific
-     * attribution format. {@code ChatCompletionsClient} overrides it to
-     * produce the {@code [EV | timestamp | participant]} prefix format
-     * instead of XML.</p>
-     *
-     * @param part the Part to format; must not be null
-     * @return a complete {@code <message>} element string
-     */
-    protected String formatAsMessage( Part part )
-    {
-        StringBuilder sb = new StringBuilder();
-        try
-        {
-            appendMessageElement( sb, part );
-        }
-        catch (SQLException ignore)
-        { }
-        return sb.toString();
-    }
-
-
-    /**
-     * Returns the XML message type string for the given Part.
-     */
-    private String messageType( Part part )
-    {
-        if ( part instanceof FileReferencePart ) return "FILE";
-        if ( part instanceof InlineDataPart )    return "DATA";
-        if ( part instanceof ToolCallPart )      return "TOOL_CALL";
-        if ( part instanceof ToolResultPart )    return "TOOL_RESULT";
-        if ( part instanceof ScarPart )          return "SCAR";
-        // default
-        return "TEXT";
-    }
-
-    /**
+    /* *
      * Hydrates all {@link FileReferencePart} instances in the AIRequest
      * with provider-specific file IDs before {@link #send} is called.
      *
@@ -701,25 +336,9 @@ public abstract class AIClient
      * — they treat {@code fileKey} as an already-hydrated provider URI and
      * use it directly without reading from disk.</p>
      *
-     * <p>The {@code fileKey} on each {@link FileReferencePart} encodes the
-     * storage backend via a prefix scheme:</p>
-     * <ul>
-     *   <li>{@code svn:} — the remainder is a repository-relative path
-     *       (e.g. {@code svn:levin-salon/morphogenesis.pdf}). The file bytes
-     *       are read from the SVN repository via the supplied
-     *       {@link FileStore} and uploaded
-     *       via {@link #uploadFile}.</li>
-     *   <li>{@code file:} or no prefix — the remainder is a local filesystem
-     *       path. The file bytes are read from disk and uploaded via
-     *       {@link #uploadFile}.</li>
-     * </ul>
-     *
-     * <p>The subclass cache is consulted first via {@link #getCachedFileKey}.
-     * If a cached provider ID exists it is used directly, bypassing both the
-     * repository read and the upload. The cache key is the normalized
-     * {@code fileKey} value (forward slashes, prefix included) so that
-     * SVN-sourced and filesystem-sourced files occupy distinct cache
-     * namespaces.</p>
+     * <p>Only the ultimate (last) exchange is hydrated — earlier exchanges
+     * receive {@code CONTEXT_REINFORCEMENT} text only and do not need the
+     * provider file ID.</p>
      *
      * <p>If {@link #uploadFile} returns null — indicating a failed upload or
      * a provider with no file storage API — {@code fileKey} is left unchanged.
@@ -730,21 +349,27 @@ public abstract class AIClient
      * Such parts are skipped silently.</p>
      *
      * @param aiRequest  the AIRequest to hydrate; mutated in place
-     * @param fileReader the FileReader to use for SVN and filesystem reads;
+     * @param fileReader the FileStore to use for SVN and filesystem reads;
      *                   may be null, in which case SVN-prefixed references
      *                   are left un-hydrated
      * @param apiKey     the provider API key used for file uploads
-     */
+     * /
     public void hydrateFileReferences( AIRequest  aiRequest,
-            FileStore fileReader,
-            String     apiKey )
+            FileStore fileReader, String     apiKey )
     {
+        Exchange ultimateExchange = aiRequest.exchanges.getLast();
         for ( Exchange exchange : aiRequest.exchanges )
         {
             for ( Part part : exchange.parts )
             {
                 if (   !(part instanceof FileReferencePart fileRef)
-                    || null == fileRef.localFilePath )
+                        || null == fileRef.localFilePath )
+                    continue;
+
+                // Only hydrate (upload if necessary) for the ultimate exchange.
+                // Earlier exchanges emit CONTEXT_REINFORCEMENT text only and
+                // do not need the provider file ID.
+                if (exchange != ultimateExchange)
                     continue;
 
                 // Cache hit — use the stored provider ID directly.
@@ -755,8 +380,8 @@ public abstract class AIClient
                     continue;
                 }
 
-                // Read the file bytes via the FileReader, was constructed by FileReader.build()
-                // according to the Salon's storageUri.
+                // Read the file bytes via the FileStore, constructed by
+                // FileStore.build() according to the Salon's storageUri.
                 byte[] fileBytes = fileReader.readBytes( fileRef.localFilePath );
                 if ( null == fileBytes )
                 {
@@ -787,161 +412,274 @@ public abstract class AIClient
             }
         }
     }
+    */
+
+    //++++++++++++++++++++++++
+    // Provide context interaction
+    //+++++++++++++++++++++++++
 
     /**
-     * Looks up a provider file ID from this client's persistent file cache.
+     * Returns the full provider endpoint URL for the given model.
      *
-     * <p>The cache maps local filesystem paths to provider-specific file IDs
-     * (e.g. Anthropic {@code file_} IDs, Gemini Files API URIs). It is
-     * persisted across process restarts — typically as a properties file in
-     * the program data directory named after the provider
-     * (e.g. {@code anthropic_files.properties}, {@code gemini_files.properties}).
-     * </p>
-     *
-     * <p>Subclasses with no file storage API (e.g. {@link ChatCompletionsClient})
-     * return null unconditionally.</p>
-     *
-     * @param localFilePath the absolute local filesystem path used as the
-     *                      cache key; never null
-     * @return the cached provider file ID, or null if the file has not
-     *         previously been uploaded to this provider
+     * @param modelName the model identifier, e.g. {@code "gemini-2.5-flash"}
+     * @param apiKey  the provider API key
+     * @return the full endpoint URL string
      */
-    protected abstract String getCachedFileKey( String localFilePath );
-    
-    /**
-     * Removes a cache entry by its local file path key.
-     *
-     * <p>Called by MCP when a provider reports that a previously uploaded
-     * file is no longer available — expired, deleted, or otherwise stale.
-     * Removing the entry by path forces {@link #hydrateFileReferences} to
-     * re-upload the file on the next invocation rather than attempting to
-     * use the stale provider ID.</p>
-     *
-     * <p>Implementations must persist the removal immediately — the same
-     * durability requirement as {@link #cacheFileKey}.</p>
-     *
-     * <p>Subclasses with no file storage API implement this as a no-op.</p>
-     *
-     * @param localFilePath the local filesystem path used as the cache key;
-     *                      never null; no-op if the key is not present
-     */
-    protected abstract void evictCachedFileByPath( String localFilePath );
-    
-    /**
-     * Removes a cache entry by its provider file key (URI or ID).
-     *
-     * <p>Called by MCP when reconciling the local cache against the live
-     * provider file list — any entry whose provider file key no longer
-     * appears in the provider's list is stale and must be evicted. This
-     * allows MCP to purge expired Gemini files (48-hour TTL) or deleted
-     * Anthropic files discovered during a {@link #getFileList} reconciliation
-     * pass, without needing to know the original local file path.</p>
-     *
-     * <p>The implementation must scan the cache for entries whose value
-     * matches {@code providerFileKey} and remove them. If multiple entries
-     * map to the same provider key (unusual but possible if the same file
-     * was uploaded twice), all matching entries are removed.</p>
-     *
-     * <p>Implementations must persist the removal immediately.</p>
-     *
-     * <p>Subclasses with no file storage API implement this as a no-op.</p>
-     *
-     * @param providerFileKey the provider file URI or ID value to search for;
-     *                        never null; no-op if no entry has this value
-     */
-    
-    
-    protected abstract void evictCachedFileByKey( String providerFileKey );
-    /**
-     * Stores a provider file ID in this client's persistent file cache.
-     *
-     * <p>Called by {@link #hydrateFileReferences} immediately after a
-     * successful {@link #uploadFile} call, before hydrating the
-     * {@link FileReferencePart}. The cache entry maps the local filesystem
-     * path to the provider-specific file ID so that subsequent invocations
-     * referencing the same file do not re-upload it.</p>
-     *
-     * <p>Subclasses with no file storage API (e.g. {@link ChatCompletionsClient})
-     * implement this as a no-op.</p>
-     *
-     * <p>Implementations must write the entry durably — to a properties file
-     * or equivalent persistent store — so that the cached ID survives process
-     * restarts. A cache entry that is lost on restart causes an unnecessary
-     * re-upload on the next invocation, which is wasteful but not incorrect.</p>
-     *
-     * @param localFilePath the absolute local filesystem path; used as the
-     *                      cache key; never null
-     * @param fileKey       the provider file ID returned by {@link #uploadFile};
-     *                      never null
-     */
-    protected abstract void cacheFileKey( String localFilePath, String fileKey );
-    
-    
-    /* *
-     * Extracts the filename component from a file key or URI.
-     */
-//    private String extractFilename( String fileKey )
-//    {
-//        if ( fileKey == null ) return "";
-//        int slash = fileKey.lastIndexOf( '/' );
-//        int backslash = fileKey.lastIndexOf( '\\' );
-//        int idx = Math.max( slash, backslash );
-//        return idx >= 0 ? fileKey.substring( idx + 1 ) : fileKey;
-//    }
+    protected abstract String getEndpointUrl( String modelName, String apiKey );
 
     /**
-     * Parses {@code argumentsJson} and appends individual
-     * {@code <argument name="...">value</argument>} elements.
-     * Falls back to a single {@code <argument>} element if parsing fails.
+     * Translates a generic {@link AIRequest} and a {@link GenerationConfig}
+     * into the provider's JSON wire-format request body.
+     *
+     * @param aiRequest        the canonical request from ContributionManager
+     * @param generationConfig the generation parameters for this invocation
+     * @param modelName        the name of the targeted model
+     * @param modelParticipantId the participantId associated with this model
+     * @param credentials           the provider API key
+     * @return the provider-specific JSON request body string
      */
-    @SuppressWarnings( "unchecked" )
-    private void appendToolArguments( StringBuilder xml, String argumentsJson )
-    {
-        if ( argumentsJson == null || argumentsJson.isBlank() )
-            return;
-        try
-        {
-            java.util.Map<String, Object> args =
-                    MAPPER.readValue( argumentsJson, java.util.Map.class );
-            // unwrap {"args":{...}} wrapper if present
-            Object inner = args.get( "args" );
-            if ( inner instanceof java.util.Map )
-                args = (java.util.Map<String, Object>) inner;
-            for ( java.util.Map.Entry<String, Object> entry : args.entrySet() )
-            {
-                xml.append( "        <argument name=\"" )
-                        .append( entry.getKey() )
-                        .append( "\">" )
-                        .append( entry.getValue() )
-                        .append( "</argument>\n" );
-            }
-        }
-        catch ( Exception e )
-        {
-            xml.append( "        <argument>" ).append( argumentsJson )
-                    .append( "</argument>\n" );
-        }
-    }
+    protected abstract String
+    buildRequestBody( AIRequest        aiRequest,
+            GenerationConfig generationConfig,
+            String           modelName,
+            int              modelParticipantId,
+            UserCredentials  credentials );
 
     /**
      * Builds the provider HTTP request from a serialized request body.
      * Subclasses override this to add provider-specific headers.
      *
      * @param requestBody the serialized JSON request body
-     * @param modelId     the model being invoked
+     * @param modelName     the model being invoked
      * @param apiKey      the provider API key
      * @return a fully configured {@link HttpRequest}
      */
     protected HttpRequest buildHttpRequest( String requestBody,
-            String modelId,
+            String modelName,
             String apiKey )
     {
         return HttpRequest.newBuilder()
-                .uri( java.net.URI.create( getEndpointUrl( modelId, apiKey ) ) )
+                .uri( java.net.URI.create( getEndpointUrl( modelName, apiKey ) ) )
                 .header( "Content-Type", "application/json" )
                 .timeout( Duration.ofSeconds( 600 ) )
                 .POST( HttpRequest.BodyPublishers.ofString( requestBody ) )
                 .build();
+    }
+
+    // -------------------------------------------------------------------------
+    // Concrete send() — never throws
+    // -------------------------------------------------------------------------
+
+    /**
+     * Sends an LLM request and returns a generic {@link AIResponse}.
+     *
+     * <p>All error conditions are captured and returned as a failure AIResponse.</p>
+     *
+     * @param aiRequest        the generic request from ContributionManager
+     * @param generationConfig the generation parameters for this invocation
+     * @param modelName        the model to invoke
+     * @param credentials      a data object containing the provider API key to use
+     *                         and required file access credentials, if required
+     * @return a canonical AIResponse; never null
+     */
+    public AIResponse send( AIRequest        aiRequest,
+            GenerationConfig generationConfig,
+            String           modelName,
+            UserCredentials  credentials )
+    {
+        int modelParticipantId = 0;
+        try
+        {
+            // WARNING: returns null if model name is not found.
+            modelParticipantId = new ParticipantManager( programDataDirectory )
+                    .findModel( modelName ).participantId;
+            String requestBody = buildRequestBody( aiRequest, generationConfig,
+                    modelName, modelParticipantId, credentials );
+
+            HttpRequest httpRequest = buildHttpRequest( requestBody, modelName, credentials.apiKey );
+
+            HttpResponse<String> httpResponse = httpClient.send(
+                    httpRequest, HttpResponse.BodyHandlers.ofString() );
+
+            // subclasses are required to deal with all failures. If the failure
+            // is returned by the provider the subclass must build a generic failure
+            // response. If the error is a network error (e.g. timeout, 404-not found,
+            // authentication failure etc.) the subclass must create the appropriate
+            // "scar" AIResponse. parseResponse must not throw any exception.
+            return parseResponse( httpResponse, modelParticipantId, modelName );
+        }
+        catch ( InterruptedException interruptedException )
+        {
+            Thread.currentThread().interrupt();     // required to reset the interrupted flag
+            return AIResponse.forFailure(
+                    modelParticipantId, modelName,
+                    "NETWORK_ERROR",
+                    "Request interrupted: "
+                            + interruptedException.getMessage(), "parseResponse(  )" );
+        }
+        catch ( Exception exception )
+        {
+            return AIResponse.forFailure(
+                    modelParticipantId, modelName,
+                    "NETWORK_ERROR",
+                    exception.getMessage(), "response3" );
+        }
+    }
+
+    /**
+     * Parses the provider's raw JSON response body into a canonical
+     * {@link AIResponse}.
+     *
+     * @param httpResponse       the raw HttpResponse from the provider
+     * @param modelParticipantId the participantId associated with this model
+     * @param modelName          the model that produced this response
+     * @return a canonical AIResponse; never null
+     */
+    protected abstract AIResponse parseResponse( HttpResponse<String> httpResponse,
+            int modelParticipantId, String modelName );
+
+    // -------------------------------------------------------------------------
+    // Protected helpers
+    // -------------------------------------------------------------------------
+
+    /**
+     * Reads the raw bytes of a file referenced by a salon-relative path of
+     * the form {@code "{salonId}/{filename}"}. Constructs a {@link FileStore}
+     * rooted at {@code {programDataDirectory}/salons/{salonId}} and reads
+     * the remainder of the path from it.
+     *
+     * <p>Returns null if the file cannot be read for any reason. Never throws.</p>
+     *
+     * @param localFilePath  the salon-relative path; must contain at least two
+     *                       components (salonId and filename)
+     * @param vcsUsername    SVN username for this participant; may be null for
+     *                       filesystem-backed salons
+     * @param vcsPassword    SVN password for this participant; may be null for
+     *                       filesystem-backed salons
+     * @return the file bytes, or null on any failure
+     */
+    protected byte[] readFileBytes( String localFilePath,
+            String vcsUsername,
+            String vcsPassword )
+    {
+        try
+        {
+            Path   localPath = Path.of( localFilePath );
+            Path   salonDir  = programDataDirectory.resolve( "salons" )
+                    .resolve( localPath.getName( 0 ).toString() );
+            String filePath  = localPath.subpath( 1, localPath.getNameCount() ).toString();
+            try ( FileStore fileStore = FileStore.build( salonDir, vcsUsername, vcsPassword ) )
+            {
+                return fileStore.readBytes( filePath );
+            }
+        }
+        catch ( Exception e )
+        {
+            System.err.println( "WARNING: AIClient.readFileBytes(): failed to read "
+                    + localFilePath + ": " + e.getMessage() );
+            return null;
+        }
+    }
+
+    protected void writeFileString( String localFilePath, String content,
+            String vcsUsername, String vcsPassword )
+    {
+        try
+        {
+            Path localPath = Path.of( localFilePath );
+            Path salonDir = programDataDirectory.resolve( "salons" )
+                    .resolve( localPath.getName( 0 ).toString() );
+            Path filePath = localPath.subpath( 1, localPath.getNameCount() );
+            try (FileStore fileStore = FileStore.build( salonDir, vcsUsername, vcsPassword ))
+            {
+                fileStore.write( filePath, content );
+            }
+        }
+        catch (UnsupportedOperationException e)
+        {
+            // SVN-backed FileStore; write-back not supported — silently skip
+        }
+        catch (Exception e)
+        {
+            System.err.println( "WARNING: AIClient.writeFileString(): failed to write "
+                    + localFilePath + ": " + e.getMessage() );
+        }
+    }
+
+
+    /**
+     * Converts raw file bytes to a text representation suitable for injection
+     * into a provider message as a fallback for file types that the provider
+     * cannot accept as native document blocks.
+     *
+     * <p>The content is wrapped in a {@code <filedata>} XML element with a
+     * {@code filename} attribute and CDATA-wrapped body. Bytes are decoded
+     * as UTF-8; non-decodable bytes are replaced with the Unicode replacement
+     * character.</p>
+     *
+     * <p>Subclasses may override this method to produce a provider-specific
+     * format. The default implementation is suitable for all providers that
+     * accept XML narrative.</p>
+     *
+     * @param bytes    the raw file bytes; never null
+     * @param filename the display filename; used as the {@code filename}
+     *                 attribute value
+     * @return a {@code <filedata>} XML string; never null
+     */
+    protected String fileContentAsText( byte[] bytes, String filename )
+    {
+        String content = new String( bytes, StandardCharsets.UTF_8 );
+        return "<filedata filename=\"" + filename + "\">"
+                + "<![CDATA[" + content + "]]>"
+                + "</filedata>";
+    }
+    /**
+     * Produces a provider-neutral XML representation of a sequence of
+     * Exchanges that cannot be passed directly to the target model as
+     * native turns.
+     *
+     * <p>Delegates to {@link XmlMessageCreator#collapseAndBridge}. Subclasses
+     * may override this method to produce a non-XML structure appropriate for
+     * their provider — {@code ChatCompletionsClient} overrides it to produce
+     * a plain-text transcript format.</p>
+     *
+     * @param exchanges          the accumulated non-target Exchanges to collapse;
+     *                           never null, never empty
+     * @return a string containing the collapsed representation; never null
+     */
+    protected String collapseAndBridge( List<Exchange>     exchanges )
+    {
+        try
+        {
+            return XmlMessageCreator.collapseAndBridge( exchanges, new ParticipantManager( programDataDirectory ) );
+        }
+        catch (SQLException ignore)
+        {
+            return "";
+        }
+    }
+
+    /**
+     * Formats a Part as a complete XML {@code <message>} element.
+     *
+     * <p>Delegates to {@link XmlMessageCreator#formatAsMessage}. Subclasses
+     * may override this method to produce a provider-specific attribution
+     * format. {@code ChatCompletionsClient} overrides it to produce the
+     * {@code [EV | timestamp | participant]} prefix format instead of XML.</p>
+     *
+     * @param part               the Part to format; must not be null
+     * @return a complete {@code <message>} element string
+     */
+    protected String formatAsMessage( Part part )
+    {
+        try
+        {
+            return XmlMessageCreator.formatAsMessage( part, new ParticipantManager( programDataDirectory ) );
+        }
+        catch (SQLException e)
+        {
+            return "";
+        }
     }
 
     /**
