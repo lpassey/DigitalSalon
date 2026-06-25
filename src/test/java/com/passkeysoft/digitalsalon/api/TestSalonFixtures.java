@@ -7,11 +7,16 @@ import com.passkeysoft.digitalsalon.persistence.ContributionManager.ContextWindo
 import com.passkeysoft.digitalsalon.dto.AIRequest;
 import com.passkeysoft.digitalsalon.dto.FileReferencePart;  // for javadocs
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
+import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.util.UUID;
+
+import static com.passkeysoft.digitalsalon.api.GeminiClientTest.GEMINI_BASE_URL;
+import static com.passkeysoft.digitalsalon.api.GeminiClientTest.GEMINI_FILE_BASE_URL;
 
 /**
  * Shared test fixture for all AIClient unit and integration tests.
@@ -73,6 +78,11 @@ import java.util.UUID;
  */
 public class TestSalonFixtures
 {
+    public TestSalonFixtures()
+            throws SQLException
+    {
+    }
+    
     public enum PROVIDER { GEMINI, CLAUDE, OPENAI }
 
     // =========================================================================
@@ -91,7 +101,7 @@ public class TestSalonFixtures
 
     /** The simulated uploaded paper. */
     public static final Path UPLOADED_FILE_PATH =
-            Path.of( "paper.pdf" );
+            Path.of( "./yaddatest.pdf" );
 
 
     // =========================================================================
@@ -137,8 +147,7 @@ public class TestSalonFixtures
 
     public static final String TOOL_CALL_ID = "tool-call-shared-test-001";
 
-    public static final String TOOL_RESULT =
-            "Appendix A: convergence proof...";
+    public static final String TOOL_RESULT = "Appendix A: convergence proof...";
 
     // =========================================================================
     // Shared ObjectMapper for pretty-printing in tests
@@ -151,9 +160,14 @@ public class TestSalonFixtures
     // =========================================================================
     // Internal state
     // =========================================================================
-
+    
+    public static ParticipantManager pm;
+    
     public static ContributionManager contributionManager;
     private static boolean             initialized = false;
+    static String targetModel;
+    static int targetPid;
+    static String targetDisplayName;
 
     static String getResponseId()
     {
@@ -164,7 +178,73 @@ public class TestSalonFixtures
     // =========================================================================
     // Initialization
     // =========================================================================
+    
+    // -------------------------------------------------------------------------
+    // participant.db setup — required so AIClient.send() can resolve
+    // findModel(modelName).participantId without throwing NPE, and so
+    // collapseAndBridge()/formatAsMessage() resolve real display names.
+    // -------------------------------------------------------------------------
+    
+    private static void seedParticipantDb() throws Exception
+    {
+        Files.deleteIfExists( TEST_DATA_DIR.resolve( "participant.db" ) );
+        pm = new ParticipantManager( TEST_DATA_DIR );
+        
+        // Participants — record_id values match the PIDs used throughout
+        // TestSalonFixtures and this test class.
+        insertParticipant( CLAUDE_PID,       "claude-sonnet", "Claude Sonnet", ParticipantManager.TYPE_AI );
+        insertParticipant( GEMINI_FLASH_PID, "gemini-flash",  "Gemini Flash",  ParticipantManager.TYPE_AI );
+        insertParticipant( OPENAI_PID,       "gpt-4o",        "GPT-4o",        ParticipantManager.TYPE_AI );
+        insertParticipant( ALICE_PID,        "alice-ashford", "Alice Ashford", ParticipantManager.TYPE_HUMAN );
+        insertParticipant( BOB_PID,          "bob-bergman",   "Bob Bergman",   ParticipantManager.TYPE_HUMAN );
+        insertParticipant( GEMINI_PRO_PID,   "gemini-pro",    "Gemini Pro",    ParticipantManager.TYPE_AI );
+        
+        // Models — required for findModel(modelName) used by AIClient.send().
+        pm.addModel( GEMINI_FLASH_PID, MODEL_GEMINI_FLASH, "GeminiClient",
+                GEMINI_BASE_URL, GEMINI_FILE_BASE_URL );
+        pm.addModel( GEMINI_PRO_PID, MODEL_GEMINI_PRO, "GeminiClient",
+                GEMINI_BASE_URL, GEMINI_FILE_BASE_URL );
+        pm.addModel( CLAUDE_PID, MODEL_CLAUDE, "ClaudeClient",
+                "https://api.anthropic.com/v1/messages", "https://api.anthropic.com/v1/files" );
+        pm.addModel( OPENAI_PID, MODEL_OPENAI, "OpenAiClient",
+                "https://api.openai.com/v1/chat/completions", "https://api.openai.com/v1/files" );
+        
+        // participant_models — links callers to models with API keys.
+        // Assumption: ALICE_PID and BOB_PID are the callers in these tests
+        // (the humans invoking the AI models), each getting one default key
+        // per model used in GeminiClientTest.
+        pm.addParticipantModel( ALICE_PID, targetModel, "test-api-key", true );
+        pm.addParticipantModel( ALICE_PID, MODEL_GEMINI_PRO,  "test-api-key", true );
+        pm.addParticipantModel( BOB_PID,   targetModel,"test-api-key", true );
 
+        // salon_participants — links participants to SALON_ID with roles.
+        // Assumption: Alice is admin (human owner), everyone else is a
+        // regular participant.
+        pm.addSalonParticipant( SALON_ID, ALICE_PID, null, null,
+                ParticipantManager.SalonParticipantRecord.ROLE_ADMIN );
+        pm.addSalonParticipant( SALON_ID, BOB_PID, null, null,
+                ParticipantManager.SalonParticipantRecord.ROLE_PARTICIPANT );
+    }
+    
+    /**
+     * Inserts a participant row with an explicit {@code record_id}, bypassing
+     * {@link ParticipantManager#registerParticipant} (which assigns
+     * AUTOINCREMENT ids sequentially and cannot produce the fixed, non-
+     * contiguous PIDs that TestSalonFixtures relies on).
+     */
+    private static void insertParticipant( int recordId, String participantId,
+            String displayName, String type ) throws Exception
+    {
+        ParticipantManager.ParticipantRecord dao =
+                new ParticipantManager.ParticipantRecord( TEST_DATA_DIR );
+        dao.ensureTableExists();
+        dao.executeUpdate(
+                "INSERT INTO participants "
+                        + "(record_id, participant_id, display_name, participant_type, created_at, is_active) "
+                        + "VALUES (?, ?, ?, ?, ?, 1)",
+                recordId, participantId, displayName, type, System.currentTimeMillis() );
+    }
+    
     /**
      * Initializes the shared test salon. Idempotent — safe to call from
      * multiple test class {@code @BeforeAll} methods. The salon database is
@@ -190,9 +270,33 @@ public class TestSalonFixtures
         {
             SALON_ID = salonId;
         }
+        
+        // Resolve provider-specific constants once.
+        // All subsequent code is identical regardless of provider.
+        if ( PROVIDER.GEMINI == provider )
+        {
+            targetModel       = MODEL_GEMINI_FLASH;
+            targetPid         = GEMINI_FLASH_PID;
+            targetDisplayName = "Gemini Flash";
+        }
+        else if ( PROVIDER.CLAUDE == provider )
+        {
+            targetModel       = MODEL_CLAUDE;
+            targetPid         = CLAUDE_PID;
+            targetDisplayName = "Claude Sonnet";
+        }
+        else  // OPENAI
+        {
+            targetModel       = MODEL_OPENAI;
+            targetPid         = OPENAI_PID;
+            targetDisplayName = "GPT-4o";
+        }
+        
+        
         Files.createDirectories( SALONS_ROOT.resolve( SALON_ID ));
         Files.deleteIfExists( SALONS_ROOT.resolve( SALON_ID ).resolve( "contribution.db" ) );
-
+        seedParticipantDb();
+        
         // Clean up blob and grounding files from previous runs
         try ( var paths = Files.list( SALONS_ROOT.resolve( SALON_ID ) ) )
         {
@@ -221,7 +325,7 @@ public class TestSalonFixtures
 
         // ContributionManager is now constructed with the salons root directory.
         // All per-salon operations take a salonId parameter.
-        contributionManager = new ContributionManager( SALONS_ROOT );
+        contributionManager = new ContributionManager( pm, SALONS_ROOT );
 
         buildContributions( provider );
         initialized = true;
@@ -302,31 +406,6 @@ public class TestSalonFixtures
      */
     private static void buildContributions( PROVIDER provider ) throws Exception
     {
-        // Resolve provider-specific constants once.
-        // All subsequent code is identical regardless of provider.
-        String targetModel;
-        int targetPid;
-        String targetDisplayName;
-
-        if ( PROVIDER.GEMINI == provider )
-        {
-            targetModel       = MODEL_GEMINI_FLASH;
-            targetPid         = GEMINI_FLASH_PID;
-            targetDisplayName = "Gemini Flash";
-        }
-        else if ( PROVIDER.CLAUDE == provider )
-        {
-            targetModel       = MODEL_CLAUDE;
-            targetPid         = CLAUDE_PID;
-            targetDisplayName = "Claude Sonnet";
-        }
-        else  // OPENAI
-        {
-            targetModel       = MODEL_OPENAI;
-            targetPid         = OPENAI_PID;
-            targetDisplayName = "GPT-4o";
-        }
-
         ContributionRecord r;
 
         // 1. Alice uploads paper with question. No modelId — the file will
@@ -335,7 +414,7 @@ public class TestSalonFixtures
                 SALON_ID, ALICE_PID,
                 "Does the sorting algorithm in section 3 exhibit the "
                 + "morphogenetic properties claimed in the abstract?",
-                0, UPLOADED_FILE_PATH );
+                targetPid, UPLOADED_FILE_PATH );
         contributionManager.add( r );
 
         // 2. Bob comments and specifically invokes Gemini Flash with the file.
@@ -386,7 +465,7 @@ public class TestSalonFixtures
         r = contributionManager.forToolCall(
                 SALON_ID, targetPid,
                 "ReadFile", TOOL_CALL_ID,
-                "{\"args\":{\"path\":\"appendix-a.pdf\"}}",
+                "{\"args\":{\"filename\":\"appendix-a.pdf\"}}",
                  getResponseId() );
         contributionManager.add( r );
 
@@ -454,10 +533,9 @@ code JSON
          */
         // 11. Gemini Flash scar
         r = contributionManager.forScar(
-                SALON_ID, GEMINI_FLASH_PID, getResponseId(),
+                SALON_ID, GEMINI_FLASH_PID,
                 "400 - INVALID_ARGUMENT",
-                "User prompt contains safety violations that prevent processing.",
-                GEMINI_FLASH_PID );
+                "User prompt contains safety violations that prevent processing." );
         contributionManager.add( r );
 
         // 12. Bob asks Gemini Pro to assess falsifiability
@@ -519,7 +597,7 @@ code JSON
          r = contributionManager.forHumanStatement(
                 SALON_ID, ALICE_PID,
                  "What would a proper null hypothesis for emergence look like?",
-                GEMINI_FLASH_PID, null );
+                targetPid, null );
         contributionManager.add( r );
     }
 

@@ -3,6 +3,7 @@ package com.passkeysoft.digitalsalon.api;
 import com.passkeysoft.digitalsalon.dto.AIRequest;
 import com.passkeysoft.digitalsalon.dto.AIResponse;
 import com.passkeysoft.digitalsalon.dto.GenerationConfig;
+import com.passkeysoft.digitalsalon.dto.UserCredentials;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -72,6 +73,23 @@ public class OpenAiClientTest
 
     /** Reasoning model — uses Responses API. */
     static final String MODEL_O3    = "o3-mini";
+
+
+    // =========================================================================
+    // Shared UserCredentials for send()/buildRequestBody() calls
+    // =========================================================================
+
+    static final UserCredentials FAKE_CREDENTIALS =
+            new UserCredentials( "fake-key", null, null );
+
+    static final UserCredentials BAD_KEY_CREDENTIALS =
+            new UserCredentials( "bad-key", null, null );
+
+    static final UserCredentials TEST_OPENAI_KEY_XYZ_CREDENTIALS =
+            new UserCredentials( "test-openai-key-xyz", null, null );
+
+    static final UserCredentials TEST_OPENAI_KEY_ABC_CREDENTIALS =
+            new UserCredentials( "test-openai-key-abc", null, null );
 
 
     // =========================================================================
@@ -259,7 +277,7 @@ public class OpenAiClientTest
               ]
             }
             """;
-    
+
     private static <T> HttpResponse<T> mockResponse( int statusCode, T body )
     {
         return new HttpResponse<T>()
@@ -274,7 +292,7 @@ public class OpenAiClientTest
             public HttpClient.Version version() { return HttpClient.Version.HTTP_1_1; }
         };
     }
-    
+
     // =========================================================================
     // Setup
     // =========================================================================
@@ -300,7 +318,7 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, CHAT_TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
 
         String url = client.getEndpointUrl( "gpt-4o", "fake-key" );
 
@@ -318,7 +336,7 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, RESPONSES_TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
 
         String url = client.getEndpointUrl( "o3-mini", "fake-key" );
 
@@ -335,7 +353,7 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, RESPONSES_TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
 
         String url = client.getEndpointUrl( "o4-mini", "fake-key" );
 
@@ -352,7 +370,7 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, CHAT_TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
 
         String url = client.getEndpointUrl( "gpt-4.1", "fake-key" );
 
@@ -375,12 +393,12 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, CHAT_TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         String json = client.buildRequestBody( request,
                 GenerationConfig.builder().maxOutputTokens( 2048 ).build(),
-                MODEL_GPT, 3, "fake-key" );
+                MODEL_GPT, 3, FAKE_CREDENTIALS );
 
         Path output = Path.of( "src", "test", "resources", "testdata",
                 "request-openai-chat-full.json" );
@@ -409,12 +427,12 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, CHAT_TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
 
         String json = client.buildRequestBody(
                 TestSalonFixtures.buildFullRequest(),
                 GenerationConfig.builder().maxOutputTokens( 2048 ).build(),
-                MODEL_GPT, 3, "fake-key" );
+                MODEL_GPT, 3, FAKE_CREDENTIALS );
 
         // System instruction must be the first message with role "system".
         int systemRoleIdx  = json.indexOf( "\"system\"" );
@@ -442,12 +460,12 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, CHAT_TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
 
         String json = client.buildRequestBody(
                 TestSalonFixtures.buildFullRequest(),
                 GenerationConfig.builder().maxOutputTokens( 2048 ).build(),
-                MODEL_GPT, 3, "fake-key" );
+                MODEL_GPT, 3, FAKE_CREDENTIALS );
 
         // tool_calls array on the assistant message
         assertTrue( json.contains( "\"tool_calls\"" ),
@@ -476,7 +494,7 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, CHAT_TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
 
         GenerationConfig config = GenerationConfig.builder()
                 .maxOutputTokens( 4096 )
@@ -484,7 +502,7 @@ public class OpenAiClientTest
 
         String json = client.buildRequestBody(
                 TestSalonFixtures.buildFullRequest(), config,
-                MODEL_GPT, 3, "fake-key" );
+                MODEL_GPT, 3, FAKE_CREDENTIALS );
 
         assertTrue( json.contains( "\"max_tokens\":4096" )
                         || json.contains( "\"max_tokens\": 4096" ),
@@ -502,15 +520,15 @@ public class OpenAiClientTest
     {
         MockHttpClient mock   = MockHttpClient.returning( 200, CHAT_TEXT_RESPONSE_JSON );
         OpenAiClient   client = new OpenAiClient( mock,
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
 
         client.send( TestSalonFixtures.buildFullRequest(),
                 GenerationConfig.builder().maxOutputTokens( 2048 ).build(),
-                MODEL_GPT, "test-openai-key-xyz" );
+                MODEL_GPT, TEST_OPENAI_KEY_XYZ_CREDENTIALS );
 
         assertNotNull( mock.lastRequest );
         assertEquals(
-                "Bearer test-openai-key-xyz",
+                "Bearer " + TEST_OPENAI_KEY_XYZ_CREDENTIALS.apiKey,
                 mock.lastRequest.headers()
                         .firstValue( "Authorization" ).orElse( "" ),
                 "Authorization header must be 'Bearer {apiKey}'" );
@@ -535,12 +553,12 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, RESPONSES_TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
         String json = client.buildRequestBody( request,
                 GenerationConfig.builder().maxOutputTokens( 2048 )
-                        .build(), MODEL_O3, 3, "fake-key" );
+                        .build(), MODEL_O3, 3, FAKE_CREDENTIALS );
 
         Files.writeString(
                 Path.of( "src", "test", "resources", "testdata", "gemini-client", "request-openai-responses-full.json" ),
@@ -564,12 +582,12 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, RESPONSES_TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
 
         String json = client.buildRequestBody(
                 TestSalonFixtures.buildFullRequest(),
                 GenerationConfig.builder().maxOutputTokens( 2048 ).build(),
-                MODEL_O3, 3, "fake-key" );
+                MODEL_O3, 3, FAKE_CREDENTIALS );
 
         assertTrue( json.contains( "\"function_call\"" ),
                 "Responses API tool call must be a function_call item" );
@@ -593,7 +611,7 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, RESPONSES_TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
 
         GenerationConfig config = GenerationConfig.builder()
                 .maxOutputTokens( 2048 )
@@ -601,7 +619,7 @@ public class OpenAiClientTest
 
         String json = client.buildRequestBody(
                 TestSalonFixtures.buildFullRequest(), config,
-                MODEL_O3, 3, "fake-key" );
+                MODEL_O3, 3, FAKE_CREDENTIALS );
 
         assertTrue( json.contains( "\"max_output_tokens\"" ),
                 "Responses API must use max_output_tokens field" );
@@ -620,14 +638,14 @@ public class OpenAiClientTest
     {
         MockHttpClient mock   = MockHttpClient.returning( 200, RESPONSES_TEXT_RESPONSE_JSON );
         OpenAiClient   client = new OpenAiClient( mock,
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
         client.send( TestSalonFixtures.buildFullRequest(),
                 GenerationConfig.builder().maxOutputTokens( 2048 ).build(),
-                MODEL_O3, "test-openai-key-abc" );
+                MODEL_O3, TEST_OPENAI_KEY_ABC_CREDENTIALS );
 
         assertNotNull( mock.lastRequest );
         assertEquals(
-                "Bearer test-openai-key-abc",
+                "Bearer " + TEST_OPENAI_KEY_ABC_CREDENTIALS.apiKey,
                 mock.lastRequest.headers()
                         .firstValue( "Authorization" ).orElse( "" ),
                 "Responses API Authorization header must be 'Bearer {apiKey}'" );
@@ -648,7 +666,7 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, CHAT_TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
         HttpResponse<String> httpResponse = mockResponse( 200, CHAT_TEXT_RESPONSE_JSON );
         AIResponse response = client.parseResponse(
                 httpResponse, 3, MODEL_GPT );
@@ -679,7 +697,7 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, CHAT_TOOL_USE_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
         HttpResponse<String> httpResponse = mockResponse( 200, CHAT_TOOL_USE_RESPONSE_JSON );
 
         AIResponse response = client.parseResponse(
@@ -687,7 +705,7 @@ public class OpenAiClientTest
 
         assertFalse( response.isFailure() );
         assertTrue( response.isToolCall() );
- 
+
         assertEquals( "call_abc789ToolCallId", response.toolCallId,
                 "toolCallId must be populated from tool_calls[].id — "
                 + "this is the ID that must be round-tripped as tool_call_id" );
@@ -705,7 +723,7 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, CHAT_CONTENT_FILTER_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
         HttpResponse<String> httpResponse = mockResponse( 200, CHAT_CONTENT_FILTER_RESPONSE_JSON );
 
         AIResponse response = client.parseResponse(
@@ -725,7 +743,7 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 401, CHAT_AUTH_ERROR_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
         HttpResponse<String> httpResponse = mockResponse( 401, CHAT_AUTH_ERROR_JSON );
 
         AIResponse response = client.parseResponse(
@@ -746,12 +764,12 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 401, CHAT_AUTH_ERROR_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
 
         AIResponse response = client.send(
                 TestSalonFixtures.buildFullRequest(),
                 GenerationConfig.builder().maxOutputTokens( 2048 ).build(),
-                MODEL_GPT, "bad-key" );
+                MODEL_GPT, BAD_KEY_CREDENTIALS );
 
         assertTrue( response.isFailure() );
         assertEquals( "NETWORK_ERROR", response.failureReason );
@@ -772,7 +790,7 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, RESPONSES_TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
         HttpResponse<String> httpResponse = mockResponse( 200, RESPONSES_TEXT_RESPONSE_JSON );
 
         AIResponse response = client.parseResponse(
@@ -808,7 +826,7 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, RESPONSES_TOOL_USE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
         HttpResponse<String> httpResponse = mockResponse( 200, RESPONSES_TOOL_USE_JSON );
 
         AIResponse response = client.parseResponse(
@@ -834,7 +852,7 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 401, RESPONSES_AUTH_ERROR_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
         HttpResponse<String> httpResponse = mockResponse( 200, RESPONSES_AUTH_ERROR_JSON );
 
         AIResponse response = client.parseResponse(
@@ -855,12 +873,12 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, RESPONSES_TEXT_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
 
         AIResponse response = client.send(
                 TestSalonFixtures.buildFullRequest(),
                 GenerationConfig.builder().maxOutputTokens(  2048 ).build(),
-                MODEL_O3, "fake-key" );
+                MODEL_O3, FAKE_CREDENTIALS );
 
         assertFalse( response.isFailure() );
         assertNotNull( response.responseText );
@@ -882,7 +900,7 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, FILE_UPLOAD_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
 
         String fileId = client.uploadFile( "dummy pdf content".getBytes(), "dummy.pdf", "fake-key" );
 
@@ -902,7 +920,7 @@ public class OpenAiClientTest
     {
         OpenAiClient client = new OpenAiClient(
                 MockHttpClient.returning( 200, FILE_LIST_RESPONSE_JSON ),
-                TEST_DATA_DIR, null );
+                TEST_DATA_DIR, null, null );
 
         var files = client.getFileList( "fake-key" );
 

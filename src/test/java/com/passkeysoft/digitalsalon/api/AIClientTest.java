@@ -66,7 +66,7 @@ public class AIClientTest
     {
         TestableAIClient()
         {
-            super( null, datapath,"https://api.anthropic.com/v1/messages" );
+            super( null, datapath,"https://api.anthropic.com/v1/messages", null );
         }
 
         @Override
@@ -88,41 +88,17 @@ public class AIClientTest
         }
         
         @Override
-        protected Set<String> getCachedPaths()
-        {
-            return Set.of();
-        }
-        
-        @Override
-        protected String getCachedFileKey( String localFilePath )
-        {
-            return "";
-        }
-        
-        @Override
-        protected void evictCachedFileByPath( String localFilePath )
+        public void deleteFile( String fileReference, String apiKey )
         {
         
         }
         
-        @Override
-        protected void evictCachedFileByKey( String providerFileKey )
-        {
-        
-        }
-        
-        @Override
-        protected void cacheFileKey( String localFilePath, String fileKey )
-        {
-
-        }
-
         @Override
         protected String buildRequestBody( AIRequest        aiRequest,
                                            GenerationConfig generationConfig,
                                            String           modelId,
                                            int  modelParticipantId,
-                                           String           apiKey )
+                                           UserCredentials  credentials )
         {
             throw new UnsupportedOperationException( "stub" );
         }
@@ -187,7 +163,7 @@ public class AIClientTest
     void collapse_singleTextExchange_producesConversationRoot()
     {
         List<Exchange> exchanges = List.of(
-                 new Exchange( new TextPart( ALICE_PID, timestamp, 1, "Hello." )));
+                 new Exchange( new TextPart( ALICE_PID, ALICE, timestamp, 1, "Hello." )));
         String xml = client.collapse( exchanges );
 
         assertNotNull( xml );
@@ -202,7 +178,7 @@ public class AIClientTest
     void collapse_singleTextExchange_producesCorrectMessageAttributes()
     {
         List<Exchange> exchanges = List.of(
-                new Exchange( new TextPart( ALICE_PID, timestamp, 42, "Does section 3 hold?" )));
+                new Exchange( new TextPart( ALICE_PID, ALICE, timestamp, 42, "Does section 3 hold?" )));
 
         String xml = client.collapse( exchanges );
 
@@ -221,7 +197,7 @@ public class AIClientTest
     void collapse_singleTextExchange_textInCdata()
     {
         List<Exchange> exchanges = List.of(
-                new Exchange( new TextPart( ALICE_PID, timestamp, 1, "Does section 3 hold?" )));
+                new Exchange( new TextPart( ALICE_PID, ALICE, timestamp, 1, "Does section 3 hold?" )));
 
         String xml = client.collapse( exchanges );
 
@@ -242,9 +218,9 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange( List.of(
-                        new FileReferencePart( ALICE_PID, timestamp, 1, "yaddatest.pdf",
+                        new FileReferencePart( ALICE_PID, ALICE, timestamp, 1, "yaddatest.pdf",
                                 "application/pdf" ),
-                        new TextPart( ALICE_PID, timestamp, 1, "Please review section 4." ))));
+                        new TextPart( ALICE_PID, ALICE, timestamp, 1, "Please review section 4." ))));
 
         String xml = client.collapse( exchanges );
 
@@ -260,8 +236,8 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange( List.of(
-                        new FileReferencePart( ALICE_PID, timestamp, 1, "/salon/paper.pdf", "application/pdf" ),
-                        new TextPart( ALICE_PID, timestamp, 1, "Please review section 4." ))));
+                        new FileReferencePart( ALICE_PID, ALICE, timestamp, 1, "/salon/paper.pdf", "application/pdf" ),
+                        new TextPart( ALICE_PID, ALICE, timestamp, 1, "Please review section 4." ))));
 
         String xml = client.collapse( exchanges );
 
@@ -283,9 +259,9 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange( List.of(
-                        new FileReferencePart( ALICE_PID, timestamp, 1, "/salon/paper.pdf","application/pdf" ),
-                        new FileReferencePart( ALICE_PID, timestamp, 1, "/salon/appendix.pdf", "application/pdf" ),
-                        new TextPart( ALICE_PID, timestamp, 1, "Compare these two documents." ))));
+                        new FileReferencePart( ALICE_PID, ALICE, timestamp, 1, "/salon/paper.pdf","application/pdf" ),
+                        new FileReferencePart( ALICE_PID, ALICE, timestamp, 1, "/salon/appendix.pdf", "application/pdf" ),
+                        new TextPart( ALICE_PID, ALICE, timestamp, 1, "Compare these two documents." ))));
 
         String xml = client.collapse( exchanges );
 
@@ -311,7 +287,7 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange(
-                        new FileReferencePart( ALICE_PID, timestamp, 1, "/salon/paper.pdf", "application/pdf" )));
+                        new FileReferencePart( ALICE_PID, ALICE, timestamp, 1, "/salon/paper.pdf", "application/pdf" )));
 
         String xml = client.collapse( exchanges );
 
@@ -333,7 +309,7 @@ public class AIClientTest
     void collapse_toolCallExchange_producesToolCallMessage()
     {
         List<Exchange> exchanges = List.of(
-                new Exchange( List.of( new ToolCallPart( MODEL_PID, timestamp, 5, "tc-001", "ReadFile",
+                new Exchange( List.of( new ToolCallPart( MODEL_PID, MODEL, timestamp, 5, "tc-001", "ReadFile",
                         "{\"path\":\"appendix.pdf\"}"  ))));
 
         String xmlString = client.collapse( exchanges );
@@ -355,7 +331,7 @@ public class AIClientTest
     void collapse_toolResultExchange_producesToolResultMessage()
     {
         List<Exchange> exchanges = List.of(
-                new Exchange( new ToolResultPart( MCP_PID, timestamp, 6, "ReadFile", "tc-001",
+                new Exchange( new ToolResultPart( MCP_PID, MCP, timestamp, 6, "ReadFile", "tc-001",
                         "Appendix A: convergence proof...", false )));
 
         String xml = client.collapse( exchanges );
@@ -377,9 +353,9 @@ public class AIClientTest
     void collapse_toolCallFollowedByToolResult_areAdjacentSiblings()
     {
         List<Exchange> exchanges = List.of(
-                new Exchange( new ToolCallPart( MODEL_PID, timestamp, 5, "ReadFile", "tc-001",
+                new Exchange( new ToolCallPart( MODEL_PID, MODEL, timestamp, 5, "ReadFile", "tc-001",
                         "{\"path\":\"appendix.pdf\"}"  )),
-                new Exchange( new ToolResultPart( MCP_PID, timestamp, 6, "ReadFile", "tc-001",
+                new Exchange( new ToolResultPart( MCP_PID, MCP, timestamp, 6, "ReadFile", "tc-001",
                         "Appendix A content...", false )));
 
         String xml = client.collapse( exchanges );
@@ -414,9 +390,9 @@ public class AIClientTest
     void collapse_multipleExchanges_allAppearInOrder()
     {
         List<Exchange> exchanges = List.of(
-                new Exchange( new TextPart( ALICE_PID, timestamp, 1, "First message." )),
-                new Exchange( new TextPart( BOB_PID, timestamp,   2, "Second message." )),
-                new Exchange( new TextPart( ALICE_PID, timestamp, 3, "Third message." )));
+                new Exchange( new TextPart( ALICE_PID, ALICE, timestamp, 1, "First message." )),
+                new Exchange( new TextPart( BOB_PID, BOB, timestamp,   2, "Second message." )),
+                new Exchange( new TextPart( ALICE_PID, ALICE, timestamp, 3, "Third message." )));
 
         String xml = client.collapse( exchanges );
 
@@ -439,13 +415,13 @@ public class AIClientTest
         // One TEXT, one FILE+TEXT (combined → 1), one TOOL_CALL, one TOOL_RESULT
         // Expected message count: 4
         List<Exchange> exchanges = List.of(
-                new Exchange( new TextPart( ALICE_PID, timestamp,1, "Please review." )),
+                new Exchange( new TextPart( ALICE_PID, ALICE, timestamp,1, "Please review." )),
                 new Exchange( List.of(
-                        new FileReferencePart( ALICE_PID, timestamp, 2, "/salon/paper.pdf", "application/pdf" ),
-                        new TextPart( ALICE_PID, timestamp, 2, "Here is the paper." ))),
-                new Exchange( new ToolCallPart( MODEL_PID, timestamp, 3, "ReadFile", "tc-002",
+                        new FileReferencePart( ALICE_PID, ALICE, timestamp, 2, "/salon/paper.pdf", "application/pdf" ),
+                        new TextPart( ALICE_PID, ALICE, timestamp, 2, "Here is the paper." ))),
+                new Exchange( new ToolCallPart( MODEL_PID, MODEL, timestamp, 3, "ReadFile", "tc-002",
                         "{\"path\":\"paper.pdf\"}" )),
-                new Exchange( new ToolResultPart( MCP_PID, timestamp, 4, "ReadFile", "tc-002",
+                new Exchange( new ToolResultPart( MCP_PID, MCP, timestamp, 4, "ReadFile", "tc-002",
                         "File contents...", false )));
 
         String xml = client.collapse( exchanges );
@@ -467,9 +443,9 @@ public class AIClientTest
         /** Endpoint passed to the single-String constructor, if any. */
         String receivedEndpoint = null;
 
-        NoEndpointClient( HttpClient httpClient, Path datadir, String endpoint )
+        NoEndpointClient( HttpClient httpClient, Path datadir, String endpoint, String filesEndpoint )
         {
-            super( httpClient, datadir,null );
+            super( httpClient, datadir,null, null );
         }
 
         @Override protected String getEndpointUrl( String m, String k ) { return ""; }
@@ -477,37 +453,13 @@ public class AIClientTest
         @Override public List<ProviderFile> getFileList( String k ) { return List.of(); }
         
         @Override
-        protected Set<String> getCachedPaths()
-        {
-            return Set.of();
-        }
-        
-        @Override
-        protected String getCachedFileKey( String localFilePath )
-        {
-            return "";
-        }
-        
-        @Override
-        protected void evictCachedFileByPath( String localFilePath )
+        public void deleteFile( String fileReference, String apiKey )
         {
         
         }
         
-        @Override
-        protected void evictCachedFileByKey( String providerFileKey )
-        {
-        
-        }
-        
-        @Override
-        protected void cacheFileKey( String localFilePath, String fileKey )
-        {
-
-        }
-
         @Override protected String buildRequestBody( AIRequest r, GenerationConfig c,
-                String m, int p, String k ) { return ""; }
+                String m, int p, UserCredentials k ) { return ""; }
         @Override protected AIResponse parseResponse( HttpResponse<String> b, int participantModelId, String m )
         { return null; }
         @Override protected java.net.http.HttpRequest buildHttpRequest(
@@ -522,10 +474,10 @@ public class AIClientTest
     {
         final String receivedEndpoint;
 
-        EndpointClient( HttpClient httpClient, Path datadir, String endpoint )
+        EndpointClient( HttpClient httpClient, Path datadir, String endpoint, String filesEndpoint )
         {
             super( httpClient, Path.of( "src", "test", "resources", "testdata"),
-                   endpoint );
+                   endpoint, filesEndpoint );
             this.receivedEndpoint = endpoint;
         }
 
@@ -535,37 +487,13 @@ public class AIClientTest
         @Override public List<ProviderFile> getFileList( String k ) { return List.of(); }
         
         @Override
-        protected Set<String> getCachedPaths()
-        {
-            return Set.of();
-        }
-        
-        @Override
-        protected String getCachedFileKey( String localFilePath )
-        {
-            return "";
-        }
-        
-        @Override
-        protected void evictCachedFileByPath( String localFilePath )
+        public void deleteFile( String fileReference, String apiKey )
         {
         
         }
         
-        @Override
-        protected void evictCachedFileByKey( String providerFileKey )
-        {
-        
-        }
-        
-        @Override
-        protected void cacheFileKey( String localFilePath, String fileKey )
-        {
-
-        }
-
         @Override protected String buildRequestBody( AIRequest r, GenerationConfig c,
-                String m, int p, String k ) { return ""; }
+                String m, int p, UserCredentials k ) { return ""; }
         @Override protected AIResponse parseResponse( HttpResponse<String> b, int participantModelId, String m ) { return null; }
         @Override protected java.net.http.HttpRequest buildHttpRequest(
                 String b, String m, String k ) { return null; }
@@ -584,7 +512,7 @@ public class AIClientTest
         String endpoint = "https://test.example.com/v1/chat";
 
         AIClient result = AIClient.forModel( modelId,
-                EndpointClient.class.getName(), endpoint,
+                EndpointClient.class.getName(), endpoint, null,
                 Path.of( "src", "test", "resources", "testdata"),
                         null );
 
@@ -610,9 +538,9 @@ public class AIClientTest
         String endpoint = "https://test.example.com/v1/chat";
 
         AIClient first  = AIClient.forModel( modelId,
-                EndpointClient.class.getName(), endpoint, datapath, null );
+                EndpointClient.class.getName(), endpoint, null, datapath, null );
         AIClient second = AIClient.forModel( modelId,
-                EndpointClient.class.getName(), endpoint, datapath, null );
+                EndpointClient.class.getName(), endpoint, null,  datapath, null );
 
         assertNotNull( first );
         assertSame( first, second,
@@ -632,7 +560,7 @@ public class AIClientTest
 
         AIClient result = AIClient.forModel( modelId,
                 NoEndpointClient.class.getName(),
-                "https://ignored.example.com", datapath, null );
+                "https://ignored.example.com", null, datapath, null );
 
         assertNotNull( result,
                 "forModel must succeed via no-arg fallback when single-String "
@@ -653,7 +581,7 @@ public class AIClientTest
         assertThrows( ClientInstantiationException.class,
                 () -> AIClient.forModel( modelId,
                         "com.passkeysoft.digitalsalon.api.NonExistentClient",
-                        "https://test.example.com", datapath, null ),
+                        "https://test.example.com", null, datapath, null ),
                 "forModel must throw RuntimeException for an unknown class name" );
     }
 
@@ -675,11 +603,11 @@ public class AIClientTest
         String endpoint = "https://test.example.com/v1/chat";
 
         AIClient first = AIClient.forModel( modelId,
-                EndpointClient.class.getName(), endpoint, datapath, null );
+                EndpointClient.class.getName(), endpoint, null, datapath, null );
 
         // Second call with a different class — should return the cached instance.
         AIClient second = AIClient.forModel( modelId,
-                NoEndpointClient.class.getName(), endpoint, datapath, null );
+                NoEndpointClient.class.getName(), endpoint, null, datapath, null );
 
         assertNotNull( first );
         assertSame( first, second,
@@ -694,17 +622,18 @@ public class AIClientTest
     void collapse_scarPart_producesScarMessageWithFailureReason()
     {
         List<Exchange> exchanges = List.of(
-                new Exchange( new ScarPart( MODEL_PID, timestamp, 11,
-                        "SAFETY_BLOCK",
-                        "[SAFETY_BLOCK] Follow-up blocked by safety filters." )));
+                new Exchange( new AiResponsePart( MODEL_PID, MODEL, timestamp, 11,
+                         " Follow-up blocked by safety filters", -1,
+                        "Thoughts", null, "SAFETY_BLOCK"
+                        )));
 
         String xml = client.collapse( exchanges );
 
-        assertTrue( xml.contains( "type=\"SCAR\"" ),
-                "ScarPart must produce a SCAR type message" );
+        assertTrue( xml.contains( "type=\"AI_RESPONSE\"" ),
+                "Must contain a failure response" );
         assertTrue( xml.contains( "<failure-reason>SAFETY_BLOCK</failure-reason>" ),
                 "failure-reason element must contain the reason code" );
-        assertTrue( xml.contains( "Follow-up blocked by safety filters." ),
+        assertTrue( xml.contains( "Follow-up blocked by safety filters" ),
                 "failure-text must contain the explanation" );
     }
 
@@ -716,7 +645,7 @@ public class AIClientTest
         // goes through appendMessageElement() directly — exercises the
         // FileReferencePart branch.
         List<Exchange> exchanges = List.of(
-                new Exchange( new FileReferencePart( ALICE_PID, timestamp, 2,
+                new Exchange( new FileReferencePart( ALICE_PID, ALICE, timestamp, 2,
                         "paper.pdf",
                         "application/pdf" )));
 
@@ -740,7 +669,7 @@ public class AIClientTest
     {
         byte[] data = "hello inline".getBytes( UTF_8 );
         List<Exchange> exchanges = List.of(
-                new Exchange( new InlineDataPart( MODEL_PID, timestamp, 7,
+                new Exchange( new InlineDataPart( MODEL_PID, MODEL, timestamp, 7,
                         data, "text/plain" )));
 
         String xml = client.collapse( exchanges );
@@ -757,193 +686,6 @@ public class AIClientTest
         assertTrue( xml.contains( expected ),
                 "DATA message must contain correctly base64-encoded content" );
     }
-
-    // -------------------------------------------------------------------------
-// Controllable AIClient subclass for hydrateFileReferences() tests
-// -------------------------------------------------------------------------
-
-    /**
-     * AIClient subclass with controllable cache and upload behavior.
-     * Used exclusively by hydrateFileReferences() tests.
-     */
-    static class HydratableAIClient extends AIClient
-    {
-        /** Pre-loaded cache entries. Key: localFilePath, Value: fileId. */
-        final java.util.Map<String, String> cache = new java.util.HashMap<>();
-
-        /** Controls what uploadFile() returns. null simulates upload failure. */
-        String uploadResult = "file_uploaded-stub-id";
-
-        /** Records the localFilePath passed to uploadFile(), if called. */
-        String uploadedPath = null; // used as a signal that upload was called.
-
-        /** Records the key/value passed to cacheFileKey(), if called. */
-        String cachedKey   = null;
-        String cachedValue = null;
-
-        HydratableAIClient() { super( null, datapath, null) ; }
-
-        @Override
-        protected String getCachedFileKey( String localFilePath )
-        {
-            return cache.get( localFilePath );
-        }
-        
-        @Override
-        protected void evictCachedFileByPath( String localFilePath )
-        {
-        
-        }
-        
-        @Override
-        protected void evictCachedFileByKey( String providerFileKey )
-        {
-        
-        }
-        
-        @Override
-        protected void cacheFileKey( String localFilePath, String fileKey )
-        {
-            cachedKey   = localFilePath;
-            cachedValue = fileKey;
-            cache.put( localFilePath, fileKey );
-        }
-
-        @Override
-        public String uploadFile( byte[] b, String p, String apiKey )
-        {
-            uploadedPath = p.replace( '\\', '/' );
-            return uploadResult;
-        }
-
-        @Override protected String getEndpointUrl( String m, String k ) { return ""; }
-        @Override public List<ProviderFile> getFileList( String k ) { return List.of(); }
-        
-        @Override
-        protected Set<String> getCachedPaths()
-        {
-            return Set.of();
-        }
-        
-        @Override protected String buildRequestBody( AIRequest r, GenerationConfig c,
-                String m, int p, String k ) { return ""; }
-        @Override protected AIResponse parseResponse( HttpResponse<String> b, int participantModelId, String m ) { return null; }
-        @Override protected java.net.http.HttpRequest buildHttpRequest(
-                String b, String m, String k ) { return null; }
-    }
-
-// -------------------------------------------------------------------------
-// Tests 21–24: hydrateFileReferences()
-// -------------------------------------------------------------------------
-
-    /**
-     * Verifies that a null fileKey is skipped silently — no upload,
-     * no cache lookup, fileKey remains null.
-     */
-    @Test
-    @Order( 21 )
-    void hydrateFileReferences_nullFileKey_skippedSilently()
-    {
-        HydratableAIClient hydratableClient = new HydratableAIClient();
-
-        FileReferencePart fileRef = new FileReferencePart(
-                ALICE_PID, timestamp, 1, null, "application/pdf" );
-        Exchange exchange = new Exchange( fileRef );
-        AIRequest request = new AIRequest( List.of( exchange ),
-                List.of(), null );
-
-        hydratableClient.hydrateFileReferences( request, reader,"fake-key" );
-
-        assertNull( fileRef.remoteKey,
-                "null fileKey must remain null after hydration" );
-        assertNull( hydratableClient.uploadedPath,
-                "uploadFile must not be called for null fileKey" );
-    }
-
-    /**
-     * Verifies that a cache hit hydrates fileKey from the cache without
-     * calling uploadFile().
-     */
-    @Test
-    @Order( 22 )
-    void hydrateFileReferences_cacheHit_hydratesFromCacheWithoutUpload()
-    {
-        HydratableAIClient hydratableClient = new HydratableAIClient();
-        String localPath = "paper.pdf";
-        String cachedId  = "file_cached-stub-id";
-        hydratableClient.cache.put( localPath, cachedId );
-
-        FileReferencePart fileRef = new FileReferencePart(
-                ALICE_PID, timestamp, 1, localPath, "application/pdf" );
-        Exchange exchange = new Exchange( fileRef );
-        AIRequest request = new AIRequest( List.of( exchange ),
-                List.of(), null );
-
-        hydratableClient.hydrateFileReferences( request,  reader,"fake-key" );
-
-        assertEquals( cachedId, fileRef.remoteKey,
-                "fileKey must be hydrated with the cached provider ID" );
-        assertNull( hydratableClient.uploadedPath,
-                "uploadFile must not be called on a cache hit" );
-    }
-
-    /**
-     * Verifies that a cache miss triggers uploadFile(), stores the result
-     * in the cache via cacheFileKey(), and hydrates fileKey.
-     */
-    @Test
-    @Order( 23 )
-    void hydrateFileReferences_cacheMiss_uploadsAndCachesAndHydrates()
-    {
-        HydratableAIClient hydratableClient = new HydratableAIClient();
-        String localPath = "paper.pdf";
-
-        FileReferencePart fileRef = new FileReferencePart(
-                ALICE_PID, timestamp, 1, localPath, "application/pdf" );
-        Exchange exchange = new Exchange( fileRef );
-        AIRequest request = new AIRequest( List.of( exchange ),
-               List.of(), null );
-
-        FileStore reader = FileStore.build( datapath.resolve( "salons/test-salon-shared" ), null, null );
-        hydratableClient.hydrateFileReferences( request,  reader,"fake-key" );
-
-        assertEquals( "file_uploaded-stub-id", fileRef.remoteKey,
-                "fileKey must be hydrated with the uploaded provider ID" );
-        assertEquals( localPath, hydratableClient.uploadedPath,
-                "uploadFile must be called with the local file path" );
-        assertEquals( localPath, hydratableClient.cachedKey,
-                "cacheFileKey must be called with the local path as key" );
-        assertEquals( "file_uploaded-stub-id", hydratableClient.cachedValue,
-                "cacheFileKey must be called with the uploaded ID as value" );
-    }
-
-    /**
-     * Verifies that a failed upload (uploadFile returns null) leaves
-     * fileKey as the original local path — buildDocumentBlock() will
-     * emit an error text block for the un-hydrated reference.
-     */
-    @Test
-    @Order( 24 )
-    void hydrateFileReferences_uploadFails_fileKeyRemainsLocalPath()
-    {
-        HydratableAIClient hydratableClient = new HydratableAIClient();
-        hydratableClient.uploadResult = null;  // simulate upload failure
-        String localPath = "paper.pdf";
-
-        FileReferencePart fileRef = new FileReferencePart(
-                ALICE_PID, timestamp, 1, localPath, "application/pdf" );
-        Exchange exchange = new Exchange( fileRef );
-        AIRequest request = new AIRequest( List.of( exchange ),
-                List.of(), null );
-
-        hydratableClient.hydrateFileReferences( request,  reader,"fake-key" );
-
-        assertNull( fileRef.remoteKey,
-                "fileKey must be set to when upload fails" );
-        assertNull( hydratableClient.cachedKey,
-                "cacheFileKey must not be called when upload fails" );
-    }
-
 
     // -------------------------------------------------------------------------
     // Private helper
