@@ -54,11 +54,11 @@
       fetch( url, { method: 'POST', body: new URLSearchParams( data ) } )
           .then( r => r.text() )
           .then( html => {
+              console.log( "submitForm response: " + html );
               try {
                   const json = JSON.parse( html );
                   if (json.redirect) {
                       document.querySelectorAll( 'dialog[open]' ).forEach( d => d.close() );
-                      console.log( "redirecting to " + json.redirect );
                       window.location.href = json.redirect;
                       return;
                   }
@@ -71,6 +71,31 @@
           } );
       return false;
     }
+
+    window.addEventListener( 'load', function() {
+      const isLoggedIn = document.cookie.split( ';' ).some( c => c.trim().startsWith( 'participantId=' ) );
+      if ( isLoggedIn )
+      {
+          document.getElementById( 'participate-invitation' ).style.display = 'none';
+          document.getElementById( 'logged-in-controls' ).style.display = 'flex';
+      }
+      else
+      {
+         document.getElementById( 'participate-invitation' ).style.display = 'flex';
+         document.getElementById( 'logged-in-controls' ).style.display = 'none';
+
+      }
+
+      const params = new URLSearchParams( window.location.search );
+      if ( params.get( 'login' ) === 'required' )
+      {
+          document.getElementById( 'login-next' ).value = params.get( 'next' ) || '/salons';
+          document.getElementById( 'login-error' ).textContent = '';
+          document.getElementById( 'login-error' ).style.display = 'none';
+          document.getElementById( 'login-dialog' ).showModal();
+      }
+  } );
+
   </script>
 </head>
 <body>
@@ -200,15 +225,20 @@
 </details>
 <br/>
 <!-- ── Login / Register invitation ─────────────────────────── -->
-<p style="margin-top:2rem; text-align:left; font-size:larger">
+<div id="participate-invitation" style="margin-top:1rem; display:flex;
+    justify-content:center; gap:1rem; font-size:larger">
   <strong>To participate:</strong>
-
   <button onclick="document.getElementById('login-error').textContent='';
       document.getElementById('login-error').style.display='none';
       document.getElementById('login-dialog').showModal()">Login</button>
   or
   <button onclick="document.getElementById('register-dialog').showModal()">Register</button>
-</p>
+</div>
+
+<div id="logged-in-controls" style="display:none; margin-top:1em;
+    justify-content:center; gap:1rem; font-size:larger">
+  <button onclick="window.location.href='/salons'">Show Salons</button>
+</div>
 
 <!-- ── Login dialog ─────────────────────────────────────────── -->
 <dialog id="login-dialog">
@@ -222,7 +252,8 @@
     <label for="login-password">Password</label><br>
     <input id="login-password" name="password" type="password" autocomplete="current-password">
   </div>
-    <div id="login-error" style="color:red; display:none;"></div>
+  <div id="login-error" style="color:red; display:none;"></div>
+  <input type="hidden" id="login-next" name="next" value="" />
   <div style="margin-top:1rem;">
     <button type="submit">Login</button>
     <button type="button" onclick="document.getElementById('login-dialog').close()">Cancel</button>

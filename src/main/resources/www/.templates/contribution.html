@@ -5,71 +5,244 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Digital Salon &mdash; %SALON%</title>
     <style>
-        body { font-family: Georgia, serif; margin: 0; display: flex;
-               flex-direction: column; height: 100vh; }
-        header { display: flex; align-items: baseline; gap: 1rem;
-                 padding: 0.6rem 1rem; border-bottom: 2px solid #333;
-                 flex-shrink: 0; }
+        /* --- Reset / Base --- */
+        body {
+            font-family: Georgia, serif;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            background: #fafafa;
+        }
+
+        /* --- Header --- */
+        header {
+            display: flex;
+            align-items: baseline;
+            gap: 1rem;
+            padding: 0.4rem 1rem;
+            border-bottom: 2px solid #333;
+            flex-shrink: 0;
+            flex-wrap: wrap;
+            background: #fff;
+        }
         .salon-name { font-weight: bold; font-size: 1.1em; }
         .salon-desc { color: #666; font-style: italic; font-size: 0.9em; }
-        .header-buttons { margin-left: auto; display: flex; gap: 0.5rem; }
-        #conversation { flex: 1; overflow-y: auto; padding: 1rem; }
+        .salon-owner { color: #888; font-size: 0.85em; }
+        .header-buttons { margin-left: auto; display: flex; gap: 0.5rem; flex-wrap: wrap; }
+
+        /* --- Conversation container --- */
+        #conversation {
+            flex: 1;
+            overflow-y: auto;
+            padding: 0.5rem 1rem 1rem 1rem;
+            max-width: 900px;
+            margin: 0 auto;
+            width: 100%;
+            box-sizing: border-box;
+        }
+
+        /* --- Load More bar --- */
         #load-more-bar { text-align: center; padding: 0.2rem; }
         #load-more-btn { font-size: .85rem; }
-        .contribution { border: 1px solid #ddd; border-radius: 3px;
-                padding: 0.2rem 0.6rem; margin-bottom: 0.2rem; }
-        .contrib-title { display: flex; align-items: baseline; gap: 0.4rem; }
-      #contrib-titlebar { display: flex; justify-content: space-between;
-                          align-items: center; background: #ddd; color: #333;
-                          padding: 0.4rem 0.75rem; cursor: move; user-select: none;
-                          border-radius: 2px 2px 0 0; flex-shrink: 0; }
-      #contrib-titlebar span { font-weight: bold; }
-      #contrib-titlebar button { background: none; border: 1px solid #999;
-                                  color: #333; cursor: pointer;
-                                  padding: 0.1rem 0.5rem; border-radius: 2px; }
-      #contrib-titlebar button:hover { background: #bbb; }
-      #contrib-close { border: none !important; font-size: 1rem;
-                       padding: 0 0.25rem !important; }
-      #contrib-close:hover { background: #c00 !important; color: white !important; }
-        .contrib-who { font-weight: bold; }
-        .contrib-time { color: #888; font-size: 0.85em; }
-        .contrib-body { margin-top: 0.1rem; line-height: 1.4; }
-        .contrib-body p { margin: 0.1rem 0; }
+
+        /* --- Contribution row: two-column layout --- */
+        .contribution {
+            display: flex;
+            border-top: 1px solid #ddd;
+            padding: 0.3rem 0;
+            gap: 0.75rem;
+        }
+        /* First contribution has no top border (header provides separation) */
+        .contribution:first-child {
+            border-top: none;
+        }
+
+        /* --- Left column: attribution --- */
+        .contrib-attribution {
+            flex: 0 0 140px;
+            min-width: 120px;
+            font-size: 0.8em;
+            color: #555;
+            padding-top: 0.1rem;
+            line-height: 1.3;
+            overflow-wrap: break-word;
+        }
+        .contrib-who {
+            font-weight: bold;
+            color: #111;
+            display: block;
+        }
+        .contrib-model {
+            font-style: italic;
+            color: #888;
+            display: block;
+            font-size: 0.85em;
+        }
+        .contrib-file {
+            color: #666;
+            display: block;
+            font-size: 0.85em;
+            font-style: italic;
+        }
+        .contrib-time {
+            color: #aaa;
+            display: block;
+            font-size: 0.75em;
+            margin-top: 0.1rem;
+        }
+
+        /* --- Right column: content --- */
+        .contrib-content {
+            flex: 1;
+            min-width: 0; /* prevents overflow */
+            padding-top: 0.1rem;
+        }
+        .contrib-body {
+            line-height: 1.4;
+            overflow: hidden;
+            transition: max-height 0.25s ease-out;
+        }
+        .contrib-body.expanded {
+            max-height: none !important;
+            overflow: visible;
+        }
+        .contrib-body p {
+            margin: 0.1rem 0;
+        }
         .contrib-body h1, .contrib-body h2, .contrib-body h3,
         .contrib-body h4, .contrib-body h5, .contrib-body h6 {
-            font-size: 1.05em; font-weight: bold; margin: 0.2rem 0; }
-        .contrib-model { color: #888; font-size: 0.65em; font-style: italic; }
-        .contrib-file { color: #888; font-size: 0.85em; font-style: italic; }
-        /* Contribution dialog */
-        #contribute-dialog { width: min(72vw, 800px); height: 200px; padding: 0;
-                             resize: both; overflow: hidden; }
-        #contribute-dialog[open] { display: flex; flex-direction: column; }
-        #contribute-dialog form { display: flex; flex-direction: column;
-                                   height: calc(100% - 2.2rem); }
-        #contrib-utterance { flex: 1; width: 100%; box-sizing: border-box;
-                             resize: none; padding: 0.5rem 1rem 0 1rem;
-                             overflow-y: auto; border: none; outline: none;
-                             font-family: inherit; font-size: inherit; }
-        .selector-panel { display: flex; gap: 1rem; padding: 0.5rem 1rem;
-                          border-top: 1px solid #ccc; flex-shrink: 0; }
-        .selector-panel > div { flex: 1; }
-        #model-list label, #file-list label { display: block;
-            font-weight: normal; margin-top: 0.2rem; }
+            font-size: 1.05em;
+            font-weight: bold;
+            margin: 0.2rem 0;
+        }
+        .expand-toggle {
+            font-size: 0.8em;
+            cursor: pointer;
+            color: #0066cc;
+            text-decoration: underline;
+            margin-top: 0.2rem;
+            display: inline-block;
+        }
+
+        /* --- Contribution Dialog --- */
+        #contribute-dialog {
+            width: min(72vw, 800px);
+            height: 200px;
+            padding: 0;
+            resize: both;
+            overflow: hidden;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+        }
+        #contribute-dialog[open] {
+            display: flex;
+            flex-direction: column;
+        }
+        #contrib-titlebar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: #eee;
+            padding: 0.3rem 0.75rem;
+            cursor: move;
+            user-select: none;
+            flex-shrink: 0;
+        }
+        #contrib-titlebar span { font-weight: bold; }
+        #contrib-titlebar button {
+            background: none;
+            border: 1px solid #999;
+            color: #333;
+            cursor: pointer;
+            padding: 0.1rem 0.5rem;
+            border-radius: 2px;
+        }
+        #contrib-titlebar button:hover { background: #ddd; }
+        #contrib-close {
+            border: none !important;
+            font-size: 1rem;
+            padding: 0 0.25rem !important;
+        }
+        #contrib-close:hover { background: #c00 !important; color: white !important; }
+
+        #contribute-dialog form {
+            display: flex;
+            flex-direction: column;
+            height: calc(100% - 2.2rem);
+        }
+        #contrib-utterance {
+            flex: 1;
+            width: 100%;
+            box-sizing: border-box;
+            resize: none;
+            padding: 0.5rem 1rem 0 1rem;
+            overflow-y: auto;
+            border: none;
+            outline: none;
+            font-family: inherit;
+            font-size: inherit;
+        }
+        .selector-panel {
+            display: flex;
+            gap: 1rem;
+            padding: 0.5rem 1rem;
+            border-top: 1px solid #ccc;
+            flex-shrink: 0;
+            flex-wrap: wrap;
+            background: #f9f9f9;
+        }
+        .selector-panel > div {
+            flex: 1;
+            min-width: 120px;
+        }
+        .web-search-panel {
+            flex: 0 0 auto;
+            white-space: nowrap;
+        }
+        #model-list label, #file-list label {
+            display: block;
+            font-weight: normal;
+            margin-top: 0.2rem;
+        }
+
+        /* --- Responsive --- */
+        @media (max-width: 640px) {
+            .contrib-attribution {
+                flex-basis: 80px;
+                min-width: 60px;
+                font-size: 0.7em;
+            }
+            #conversation {
+                padding: 0.25rem 0.5rem;
+            }
+            .contribution {
+                gap: 0.4rem;
+            }
+        }
+        @media (max-width: 480px) {
+            .contrib-attribution {
+                display: none; /* too cramped; attribution moves to title line */
+            }
+            .contrib-who-mobile {
+                display: inline !important;
+                font-weight: bold;
+            }
+            .contrib-time-mobile {
+                display: inline !important;
+                color: #aaa;
+                font-size: 0.75em;
+                margin-left: 0.3rem;
+            }
+        }
+        /* Mobile attribution shown inline (hidden by default) */
+        .contrib-who-mobile, .contrib-time-mobile {
+            display: none;
+        }
     </style>
 </head>
 <body>
 <header>
-    <span class="salon-name">%SALON%</span>
-    <span class="salon-desc">%DESC%</span>
-    <span class="salon-owner">%OWNER%</span>
-    <span style="flex:1; text-align:center;">
-        <button id="load-more-btn" onclick="loadMore()">Load More</button>
-    </span>
-    <div class="header-buttons">
-        %ADMIN_BTN% %MEMBER_BTN% %CONTRIBUTE_BTN%
-    </div>
-</header>
-<!-- header>
     <span class="salon-name">%SALON%</span>
     <span class="salon-desc">%DESC%</span>
     <span class="salon-owner">%OWNER%</span>
@@ -79,20 +252,9 @@
     <div class="header-buttons">
         %ADMIN_BTN% %MEMBER_BTN% %CONTRIBUTE_BTN%
     </div>
-</header -->
-<div id="conversation"></div>
+</header>
 
-<dialog id="full-contribution-dialog">
-    <div id="full-contrib-titlebar"
-    style="display:flex; justify-content:space-between; align-items:center; background:#ddd; padding:0.4rem 0.75rem;">
-        <b><span id="full-contrib-author"></span></b>
-        %FULL_CONTRIB_BTN%
-        <button type="button"
-        onclick="document.getElementById('full-contribution-dialog').close()">&#x2715;
-        </button>
-    </div>
-    <div id="full-contrib-body" style="padding:1rem; overflow-y:auto; max-height:70vh;"></div>
-</dialog>
+<div id="conversation"></div>
 
 <!-- Contribution dialog -->
 <dialog id="contribute-dialog">
@@ -101,22 +263,23 @@
         <div style="display:flex; gap:0.5rem; align-items:center;">
             <button type="button" onclick="submitContribution()">Submit</button>
             <button type="button" id="contrib-close"
-            onclick="document.getElementById('contribute-dialog').close()">&#x2715;
+                    onclick="document.getElementById('contribute-dialog').close()">&#x2715;
             </button>
         </div>
     </div>
     <form id="contribute-form">
         <textarea id="contrib-utterance" name="utterance" autocomplete="off"></textarea>
-        <div class="selector-panel" style="padding:0 1rem; ">
+        <div class="selector-panel">
             <div>
                 <label for="model-select">Ask a model</label>
                 <select id="model-select" name="model_id" style="width:100%; margin-top:0.25rem;">
                     <option value="">None</option>
                 </select>
             </div>
-            <div class="web-search-panel" style="flex: 0; white-space: nowrap;">
+            <div class="web-search-panel">
                 <label style="font-weight:normal; display:block; margin-top:0;">
-                    <input type="checkbox" name="use_web_search" value="true" disabled> Enable web search </label>
+                    <input type="checkbox" name="use_web_search" value="true" disabled> Enable web search
+                </label>
             </div>
             <div>
                 <details id="file-details">
@@ -130,101 +293,145 @@
     </form>
 </dialog>
 
-
 <script type="text/javascript">
     const conversation = document.getElementById( 'conversation' );
     const rendered = new Map();
 
+    // Default collapse height in pixels (approx 4 lines)
+    const COLLAPSE_HEIGHT = 80;
+
     function renderContribution( ack )
     {
-      if ( rendered.has( ack.contribution_record_id )) return;
+        if ( rendered.has( ack.contribution_record_id )) return;
 
-      const card = document.createElement( 'div' );
-      card.className = 'contribution';
-      card.dataset.recordId = ack.contribution_record_id;
+        const row = document.createElement( 'div' );
+        row.className = 'contribution';
+        row.dataset.recordId = ack.contribution_record_id;
 
-      const title = document.createElement( 'div' );
-      title.className = 'contrib-title';
+        // ---- Left column: attribution ----
+        const attr = document.createElement( 'div' );
+        attr.className = 'contrib-attribution';
 
-      const who = document.createElement( 'span' );
-      who.className = 'contrib-who';
-      who.textContent = ack.display_name;
-      title.appendChild( who );
+        const who = document.createElement( 'span' );
+        who.className = 'contrib-who';
+        who.textContent = ack.display_name;
+        attr.appendChild( who );
 
-      if ( ack.model_id )
-      {
-         const modelSpan = document.createElement( 'span' );
-         modelSpan.className = 'contrib-model';
-         modelSpan.textContent = '(including ' + ack.model_id + ')';
-         title.appendChild( modelSpan );
-      }
+        if ( ack.model_id )
+        {
+            const modelSpan = document.createElement( 'span' );
+            modelSpan.className = 'contrib-model';
+            modelSpan.textContent = 'via ' + ack.model_id;
+            attr.appendChild( modelSpan );
+        }
+
         if ( ack.fileNames )
         {
             const fileSpan = document.createElement( 'span' );
             fileSpan.className = 'contrib-file';
-            fileSpan.textContent = 'referencing ' + ack.fileNames;
-            title.appendChild( fileSpan );
+            fileSpan.textContent = '📎 ' + ack.fileNames;
+            attr.appendChild( fileSpan );
         }
-      const time = document.createElement( 'span' );
-      time.className = 'contrib-time';
-      time.textContent = new Date( ack.timestamp ).toLocaleTimeString();
-      title.appendChild( time );
 
-      const body = document.createElement( 'div' );
-      body.className = 'contrib-body';
-      body.innerHTML = ack.full_content;
+        const time = document.createElement( 'span' );
+        time.className = 'contrib-time';
+        time.textContent = new Date( ack.timestamp ).toLocaleTimeString();
+        attr.appendChild( time );
 
-      card.appendChild( title );
-      card.appendChild( body );
+        // Mobile fallback: inline attribution (hidden on desktop, shown on tiny screens)
+        const mobileWho = document.createElement( 'span' );
+        mobileWho.className = 'contrib-who-mobile';
+        mobileWho.textContent = ack.display_name + ' ';
+        row.appendChild( mobileWho );
 
-      const COLLAPSE_HEIGHT = 80; // px, approximately 4 lines
-      body.style.maxHeight = COLLAPSE_HEIGHT + 'px';
-      body.style.overflow = 'hidden';
+        const mobileTime = document.createElement( 'span' );
+        mobileTime.className = 'contrib-time-mobile';
+        mobileTime.textContent = new Date( ack.timestamp ).toLocaleTimeString();
+        row.appendChild( mobileTime );
 
-       // After inserting the card, check actual height
-       requestAnimationFrame( () =>
-       {
-          if ( body.scrollHeight > COLLAPSE_HEIGHT )
-          {
-            const toggle = document.createElement( 'a' );
-            toggle.href = '#';
-            toggle.textContent = 'Show more';
-            toggle.style.fontSize = '0.8em';
-            toggle.addEventListener( 'click', function( e ) {
-                e.preventDefault();
-                openFullContribution( ack.display_name, ack.full_content, ack.model_id );
-            } );
-            card.appendChild( toggle );
-          }
-          else
-          {
-            body.style.maxHeight = '';
-            body.style.overflow = '';
-          }
-       } );
+        row.appendChild( attr );
 
-      insertInOrder( card, ack.contribution_record_id );
-      rendered.set( ack.contribution_record_id, card );
-    }
+        // ---- Right column: content ----
+        const content = document.createElement( 'div' );
+        content.className = 'contrib-content';
 
-    function insertInOrder( card, recordId )
-    {
-      const cards = conversation.children;
-      for ( let i = 0; i < cards.length; i++ )
-      {
-        if ( Number( cards[i].dataset.recordId ) > recordId )
+        const body = document.createElement( 'div' );
+        body.className = 'contrib-body';
+        body.innerHTML = ack.full_content;
+        content.appendChild( body );
+
+        row.appendChild( content );
+
+        // Insert the row
+        insertInOrder( row, ack.contribution_record_id );
+        rendered.set( ack.contribution_record_id, row );
+
+        // Check if content needs a toggle
+        requestAnimationFrame( () =>
         {
-          conversation.insertBefore( card, cards[i] );
-          return;
-        }
-      }
-      conversation.appendChild( card );
+            if ( body.scrollHeight > COLLAPSE_HEIGHT )
+            {
+                body.style.maxHeight = COLLAPSE_HEIGHT + 'px';
+
+                const toggle = document.createElement( 'a' );
+                toggle.className = 'expand-toggle';
+                toggle.textContent = 'Show more';
+                toggle.addEventListener( 'click', function( e ) {
+                    e.preventDefault();
+                    toggleExpansion( body, toggle );
+                } );
+                content.appendChild( toggle );
+            }
+            else
+            {
+                body.style.maxHeight = 'none';
+            }
+        } );
     }
 
+    function toggleExpansion( body, toggle )
+    {
+        if ( body.classList.contains( 'expanded' ) )
+        {
+            body.classList.remove( 'expanded' );
+            body.style.maxHeight = COLLAPSE_HEIGHT + 'px';
+            toggle.textContent = 'Show more';
+        }
+        else
+        {
+            body.classList.add( 'expanded' );
+            const fullHeight = body.scrollHeight;
+            body.style.maxHeight = fullHeight + 'px';
+            const onTransitionEnd = () => {
+                body.removeEventListener( 'transitionend', onTransitionEnd );
+                if ( body.classList.contains( 'expanded' ) ) {
+                    body.style.maxHeight = 'none';
+                }
+            };
+            body.addEventListener( 'transitionend', onTransitionEnd );
+            toggle.textContent = 'Show less';
+        }
+    }
+
+    function insertInOrder( row, recordId )
+    {
+        const rows = conversation.children;
+        for ( let i = 0; i < rows.length; i++ )
+        {
+            if ( Number( rows[i].dataset.recordId ) > recordId )
+            {
+                conversation.insertBefore( row, rows[i] );
+                return;
+            }
+        }
+        conversation.appendChild( row );
+    }
+
+    // ---- SSE ----
     const source = new EventSource( '/salon/%SALON_ENC%/events' );
     source.addEventListener( 'contribution', function( e ) {
-      const acks = JSON.parse( e.data );
-      acks.forEach( renderContribution );
+        const acks = JSON.parse( e.data );
+        acks.forEach( renderContribution );
     } );
 
     source.addEventListener( 'load-state', function( e ) {
@@ -234,75 +441,67 @@
 
     function loadMore()
     {
-      const cards = conversation.children;
-      if ( cards.length === 0 ) return;
-      const oldestId = cards[0].dataset.recordId;
-      fetch( '/salon/%SALON_ENC%/history?before=' + oldestId )
-          .then( r => r.text() )
-          .then( data => {
-              const acks = JSON.parse( data );
-              acks.forEach( renderContribution );
-          } );
+        const rows = conversation.children;
+        if ( rows.length === 0 ) return;
+        const oldestId = rows[0].dataset.recordId;
+        fetch( '/salon/%SALON_ENC%/history?before=' + oldestId )
+            .then( r => {
+                if ( !r.ok ) throw new Error( 'Failed to load history' );
+                return r.json();
+            } )
+            .then( acks => {
+                acks.forEach( renderContribution );
+            } )
+            .catch( err => {
+                console.warn( 'loadMore error:', err );
+            } );
     }
 
-    // Wire up the Contribute button to open the dialog and
-    // lazy-load the model and file lists.
-    function openContributeDialog( modal, preselectedModelId = null )
+    // ---- Contribute dialog ----
+    function openContributeDialog( modal )
     {
         fetch( '/salon/%SALON_ENC%/models' )
             .then( r => r.json() )
-            .then( models =>
-            {
+            .then( models => {
                 const select = document.getElementById( 'model-select' );
                 select.innerHTML = '<option value="">None</option>';
-                models.forEach( modelId =>
-                {
+                models.forEach( modelId => {
                     const option = document.createElement( 'option' );
-                    option.value       = modelId;
+                    option.value = modelId;
                     option.textContent = modelId;
                     select.appendChild( option );
                 } );
-                if ( preselectedModelId )
-                {
-                    const select = document.getElementById( 'model-select' );
-                    select.value = preselectedModelId;
-                    // Enable web search checkbox if a model is selected
-                    const webSearch = document.querySelector( 'input[name="use_web_search"]' );
-                    webSearch.disabled = false;
-                }
-            } );
-        fetch( '/salon/%SALON_ENC%/files' )
-          .then( r => r.json() )
-          .then( files =>
-          {
-              const container = document.getElementById( 'file-list' );
-              container.innerHTML = '';
-              if ( files.length === 0 )
-              {
-                  container.innerHTML = '<em>No files</em>';
-                  return;
-              }
-              files.forEach( fileName =>
-              {
-                  const label = document.createElement( 'label' );
-                  const input = document.createElement( 'input' );
-                  input.type  = 'checkbox';
-                  input.name  = 'file_names';
-                  input.value = fileName;
-                  input.addEventListener( 'change', updateFileSelectionLabel );
-                  label.appendChild( input );
-                  label.appendChild( document.createTextNode( ' ' + fileName ) );
-                  container.appendChild( label );
-              } );
-          } );
+            } )
+            .catch( err => console.warn( 'Failed to load models:', err ) );
 
-            const dlg = document.getElementById( 'contribute-dialog' );
-            document.getElementById( 'contrib-utterance' ).value = '';
-            if ( modal )
-                dlg.showModal();
-            else
-                dlg.show();
-            document.getElementById( 'model-select' ).addEventListener( 'change', function() {
+        fetch( '/salon/%SALON_ENC%/files' )
+            .then( r => r.json() )
+            .then( files => {
+                const container = document.getElementById( 'file-list' );
+                container.innerHTML = '';
+                if ( files.length === 0 ) {
+                    container.innerHTML = '<em>No files</em>';
+                    return;
+                }
+                files.forEach( fileName => {
+                    const label = document.createElement( 'label' );
+                    const input = document.createElement( 'input' );
+                    input.type = 'checkbox';
+                    input.name = 'file_names';
+                    input.value = fileName;
+                    input.addEventListener( 'change', updateFileSelectionLabel );
+                    label.appendChild( input );
+                    label.appendChild( document.createTextNode( ' ' + fileName ) );
+                    container.appendChild( label );
+                } );
+            } )
+            .catch( err => console.warn( 'Failed to load files:', err ) );
+
+        const dlg = document.getElementById( 'contribute-dialog' );
+        if ( modal ) dlg.showModal();
+        else dlg.show();
+
+        document.getElementById( 'model-select' ).addEventListener( 'change', function() {
             const webSearch = document.querySelector( 'input[name="use_web_search"]' );
             webSearch.disabled = !this.value;
             if ( !this.value ) webSearch.checked = false;
@@ -311,29 +510,30 @@
 
     function submitContribution()
     {
-      const form = document.getElementById( 'contribute-form' );
-      const data = new FormData( form );
-      fetch( '/salon/%SALON_ENC%/contribute', {
-          method: 'POST',
-          body: new URLSearchParams( data )
-      } )
-      .then( r => r.json() )
-      .then( json => {
-          if ( json.redirect )
-          {
-              document.querySelectorAll( 'dialog[open]' ).forEach( d => d.close() );
-              window.location.href = json.redirect;
-          }
-          else if ( json.queue_depth !== undefined )
-          {
-              document.getElementById( 'contribute-dialog' ).close();
-          }
-      } );
-      document.getElementById( 'contribute-dialog' ).close();
-      document.getElementById( 'full-contribution-dialog' ).close();
-      setPageInteractive( true );
+        const form = document.getElementById( 'contribute-form' );
+        const data = new FormData( form );
+        fetch( '/salon/%SALON_ENC%/contribute', {
+            method: 'POST',
+            body: new URLSearchParams( data )
+        } )
+        .then( r => r.json() )
+        .then( json => {
+            if ( json.redirect )
+            {
+                document.querySelectorAll( 'dialog[open]' ).forEach( d => d.close() );
+                window.location.href = json.redirect;
+            }
+            else if ( json.queue_depth !== undefined )
+            {
+                document.getElementById( 'contribute-dialog' ).close();
+            }
+        } )
+        .catch( err => {
+            console.warn( 'Submit error:', err );
+        } );
     }
 
+    // ---- Dialog drag ----
     (function()
     {
         const dlg = document.getElementById( 'contribute-dialog' );
@@ -369,15 +569,6 @@
         ).map( cb => cb.value );
         const label = document.getElementById( 'file-selection-label' );
         label.textContent = checked.length > 0 ? '(' + checked.join( ', ' ) + ')' : '(optional)';
-    }
-
-    function openFullContribution( author, content, modelId = null )
-    {
-        document.getElementById( 'full-contrib-author' ).textContent = author;
-        document.getElementById( 'full-contrib-body' ).innerHTML = content;
-        document.getElementById( 'full-contribution-dialog' ).dataset.modelId = modelId || '';
-        document.getElementById( 'full-contribution-dialog' ).show();
-
     }
 </script>
 </body>
