@@ -55,7 +55,7 @@ import static com.passkeysoft.digitalsalon.persistence.ContributionRecord.SYSTEM
 public class ContributionManager
 {
     private final ParticipantManager participantManager;
-    
+
     // -------------------------------------------------------------------------
     // Constants
     // -------------------------------------------------------------------------
@@ -572,7 +572,7 @@ public class ContributionManager
                 exchanges.add( buildTransientLostDataScar() );
             }
 
-            Exchange exchange = compileContribution( contribution );
+            Exchange exchange = compileContribution( contribution, salonId );
             if ( null != exchange )
                 exchanges.add( exchange );
 
@@ -795,7 +795,7 @@ public class ContributionManager
      * @return an Exchange, or null if no Parts were produced
      * @throws IOException if a blob utterance cannot be read
      */
-    private Exchange compileContribution( ContributionRecord contribution )
+    private Exchange compileContribution( ContributionRecord contribution, String salonId )
             throws IOException, SQLException
     {
         Instant    timestamp       = Instant.ofEpochMilli( contribution.timestamp );
@@ -880,7 +880,7 @@ public class ContributionManager
                         participantManager.getParticipantName( contribution.participantId ),
                         timestamp,
                         contributionId,
-                        contribution.localFilePath,
+                        salonId + "/" + contribution.localFilePath,
                         deriveMimeType( contribution.localFilePath )));
             }
 

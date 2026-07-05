@@ -65,21 +65,6 @@ import java.util.List;
  */
 public class ParticipantManager
 {
-    public String getParticipantName( int participantId )
-    {
-        if (0 == participantId)
-            return "mcp";
-        try
-        {
-            ParticipantRecord participant = findParticipant( participantId );
-            if (null != participant)
-                return participant.participantName;
-        }
-        catch (SQLException ignore)
-        { }
-        return "unknown";
-    }
-    
     // =========================================================================
     // Inner record classes — package-private.
     // Fields are public because there is no invariant that requires
@@ -87,247 +72,7 @@ public class ParticipantManager
     // this package, and public fields are clearer and less verbose than
     // getters with no validation logic.
     // =========================================================================
-
-    /**
-     * Data holder and DAO for the {@code participants} table.
-     */
-    public static class ParticipantRecord extends Record<ParticipantRecord>
-    {
-        public int     participantId;   // holds the recordId for this record
-        public String  participantName;
-        public String  password;
-        public String  displayName;
-        public String  email;
-        public String  participantType;
-        public String  credentials;     // free-form professional or academic credential description, may be null
-        public long    createdAt;
-        public boolean isActive;
-
-        final Path programDataDirectory;
-
-        public ParticipantRecord( Path programDataDirectory )
-        {
-            this.programDataDirectory = programDataDirectory;
-        }
-
-        @Override
-        protected Path getDatabasePath()
-        {
-            return programDataDirectory.resolve( "participant.db" );
-        }
-
-        @Override
-        protected String getTableName()
-        {
-            return "participants";
-        }
-
-        @Override
-        protected String getCreateTableSql()
-        {
-            return """
-                    CREATE TABLE IF NOT EXISTS participants (
-                        record_id        INTEGER PRIMARY KEY AUTOINCREMENT,
-                        participant_id   TEXT    NOT NULL UNIQUE,
-                        password         TEXT,
-                        display_name     TEXT    NOT NULL,
-                        email            TEXT    UNIQUE,
-                        participant_type TEXT    NOT NULL,
-                        credentials      TEXT,
-                        created_at       INTEGER NOT NULL,
-                        is_active        INTEGER NOT NULL DEFAULT 1
-                    )
-                    """;
-        }
-
-        @Override
-        protected String getInsertSql()
-        {
-            return """
-                    INSERT INTO participants
-                        (participant_id, password, display_name, email, participant_type,
-                         credentials, created_at, is_active)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """;
-        }
-
-        @Override
-        protected void hydrateInsertStatement( PreparedStatement statement )
-                throws SQLException
-        {
-            statement.setString( 1, participantName );
-            statement.setString( 2, password );
-            statement.setString( 3, displayName );
-            statement.setString( 4, email );
-            statement.setString( 5, participantType );
-            statement.setString( 6, credentials );
-            statement.setLong(   7, createdAt );
-            statement.setLong(   8, isActive ? 1 : 0 );
-        }
-
-        @Override
-        protected String getUpdateSql()
-        {
-            return """
-                    UPDATE participants
-                    SET display_name   = ?,
-                        email          = ?,
-                        credentials    = ?,
-                        is_active      = ?
-                    WHERE record_id    = ?
-                    """;
-        }
-
-        @Override
-        protected void hydrateUpdateStatement( PreparedStatement statement )
-                throws SQLException
-        {
-            statement.setString( 1, displayName );
-            statement.setString( 2, email );
-            statement.setString( 3, credentials );
-            statement.setLong(   4, isActive ? 1 : 0 );
-            statement.setInt(    5, recordId );
-        }
-
-        @Override
-        protected ParticipantRecord mapRow( ResultSet resultSet ) throws SQLException
-        {
-            ParticipantRecord record  = new ParticipantRecord( programDataDirectory );
-            record.recordId           = resultSet.getInt( "record_id" );
-            record.participantId      = resultSet.getInt(    "record_id" );
-            record.password           = resultSet.getString( "password" );
-            record.participantName    = resultSet.getString( "participant_id" );
-            record.displayName        = resultSet.getString( "display_name" );
-            record.email              = resultSet.getString( "email" );
-            record.participantType    = resultSet.getString( "participant_type" );
-            record.credentials        = resultSet.getString( "credentials" );
-            record.createdAt          = resultSet.getLong(   "created_at" );
-            record.isActive           = resultSet.getInt(    "is_active" ) == 1;
-            return record;
-        }
-    }
-
-    public ParticipantRecord findParticipant( int participantId ) throws SQLException
-    {
-        ParticipantRecord dao = new ParticipantRecord( programDataDirectory );
-        return dao.findById( participantId ).orElse( null );
-    }
-
-    //+++++++++++++++++++++++
-
-    /**
-     * Data holder and DAO for the {@code models} table.
-     * Stores the registry of known LLM providers and the AIClient
-     * implementation class name and endpoint URL for each model.
-     */
-    public static class ModelRecord extends Record<ModelRecord>
-    {
-        public int participantId;
-        public String modelId;
-        public String clientClass;     // fully-qualified class name or short token,
-                                       // e.g. "ClaudeClient". String, not enum, so
-                                       // new providers can be added without a code change.
-        public String endpoint;
-        public String filesEndpoint;
-
-        final Path programDataDirectory;
-
-        ModelRecord( Path programDataDirectory )
-        {
-            this.programDataDirectory = programDataDirectory;
-        }
-
-        @Override
-        protected Path getDatabasePath()
-        {
-            return programDataDirectory.resolve( "participant.db" );
-        }
-
-        @Override
-        protected String getTableName()
-        {
-            return "models";
-        }
-
-        @Override
-        protected String getCreateTableSql()
-        {
-            return """
-                    CREATE TABLE IF NOT EXISTS models (
-                        record_id    INTEGER PRIMARY KEY AUTOINCREMENT,
-                        participant_id INTEGER REFERENCES participants( record_id ),
-                        model_id     TEXT    NOT NULL UNIQUE,
-                        client_class TEXT    NOT NULL,
-                        endpoint     TEXT    NOT NULL,
-                        files_endpoint TEXT
-                    )
-                    """;
-        }
-
-        @Override
-        protected String getInsertSql()
-        {
-            return """
-                    INSERT INTO models (participant_id, model_id, client_class, endpoint, files_endpoint)
-                    VALUES (?, ?, ?, ?, ?)
-                    """;
-        }
-
-        @Override
-        protected void hydrateInsertStatement( PreparedStatement statement )
-                throws SQLException
-        {
-            statement.setInt(    1, participantId );
-            statement.setString( 2, modelId );
-            statement.setString( 3, clientClass );
-            statement.setString( 4, endpoint );
-            statement.setString( 5, filesEndpoint );
-        }
-
-        @Override
-        protected String getUpdateSql()
-        {
-            return """
-                    UPDATE models
-                    SET participant_id = ?,
-                        model_id     = ?,
-                        client_class = ?,
-                        endpoint     = ?,
-                        files_endpoint = ?
-                    WHERE model_id   = ?
-                    """;
-        }
-
-        @Override
-        protected void hydrateUpdateStatement( PreparedStatement statement )
-                throws SQLException
-        {
-            // UPDATE is keyed on model_id, not record_id, because updateModel()
-            // is called by model_id. The inherited save() / update() path is
-            // not used for ModelRecord; updateModel() calls executeUpdate()
-            // directly. This implementation satisfies the abstract contract.
-            statement.setInt( 1, participantId );
-            statement.setString( 2, modelId );
-            statement.setString( 3, clientClass );
-            statement.setString( 4, endpoint );
-            statement.setString( 5, filesEndpoint );
-            statement.setString( 6, modelId );
-        }
-
-        @Override
-        protected ModelRecord mapRow( ResultSet resultSet ) throws SQLException
-        {
-            ModelRecord record  = new ModelRecord( programDataDirectory );
-            record.recordId     = resultSet.getInt(    "record_id" );
-            record.participantId = resultSet.getInt( "participant_id" );
-            record.modelId      = resultSet.getString( "model_id" );
-            record.clientClass  = resultSet.getString( "client_class" );
-            record.endpoint     = resultSet.getString( "endpoint" );
-            record.filesEndpoint = resultSet.getString( "files_endpoint" );
-            return record;
-        }
-    }
-
+    
     //============================================
     // Participant/model intersection table
     //============================================
@@ -349,7 +94,7 @@ public class ParticipantManager
      * {@code recordId} but not otherwise used. Updates are performed via
      * {@link #executeUpdate} directly.</p>
      */
-    static class ParticipantModelRecord extends Record<ParticipantModelRecord>
+    private static class ParticipantModelRecord extends Record<ParticipantModelRecord>
     {
         public int  participantId;
         public String  modelId;
@@ -445,8 +190,7 @@ public class ParticipantManager
             return record;
         }
     }
-
-
+    
     /**
      * Inserts a row into {@code participant_models}.
      * Called by {@link #addParticipantModel}.
@@ -492,7 +236,7 @@ public class ParticipantManager
     }
 
     /**
-     * Adds an additional model and API key to an existing participant's
+     * Adds a model reference and API key to an existing participant's
      * authorizations.
      *
      * <p>A participant may hold multiple API keys for the same model
@@ -509,9 +253,8 @@ public class ParticipantManager
      * @param apiKey        the API key for this model (encryption TBD)
      * @param setAsDefault  if {@code true}, this key becomes the default
      *                      for this participant/model combination
-     * @throws SQLException             if any database operation fails
-     * @throws IllegalArgumentException if {@code modelId} is not found in
-     *                                  the models registry
+     * @throws SQLException if any database operation fails or if {@code modelId}
+     *                      is not found in the models registry
      */
     public void addParticipantModel( int participantId, String modelId,
             String apiKey, boolean setAsDefault )
@@ -519,7 +262,7 @@ public class ParticipantManager
     {
         if ( !modelExists( modelId ) )
         {
-            throw new IllegalArgumentException(
+            throw new SQLException(
                     "addParticipantModel: model_id '"
                             + modelId + "' is not registered in the models table" );
         }
@@ -552,7 +295,7 @@ public class ParticipantManager
             modelIds.add( row.modelId );
         return modelIds;
     }
-
+    
     //=================================================
     // salon participants
     //==================================================
@@ -681,18 +424,7 @@ public class ParticipantManager
             return record;
         }
     }
-
-
-    // =========================================================================
-    // Public constants
-    // =========================================================================
-
-    /** Participant type constant for human participants. */
-    public static final String TYPE_HUMAN = "HUMAN";
-
-    /** Participant type constant for AI model participants. */
-    public static final String TYPE_AI    = "AI";
-
+    
     /**
      * Carries everything the MCP needs to dispatch an LLM call: the
      * AIClient class name, the endpoint URL, and the decrypted API key.
@@ -712,26 +444,26 @@ public class ParticipantManager
          * new providers can be registered without a code change.
          */
         public final String clientClass;
-
+        
         /**
          * The provider API endpoint URL. May be the AIClient's hardcoded
          * default, or an override stored in the models table for proxy or
          * routing configurations.
          */
         public final String endpoint;
-
+        
         /**
          * The provider endpoint for remote file storage systems. May be null.
          */
         public final String filesEndpoint;
-
+        
         /**
          * The decrypted API key for this participant and model.
          * Must never be logged or stored beyond the scope of a single
          * {@code send()} call.
          */
         public final String apiKey;
-
+        
         InvocationContext( String clientClass, String endpoint, String filesEndpoint, String apiKey )
         {
             this.clientClass = clientClass;
@@ -740,8 +472,7 @@ public class ParticipantManager
             this.filesEndpoint = filesEndpoint;
         }
     }
-
-
+    
     // =========================================================================
     // Instance fields
     // =========================================================================
@@ -779,40 +510,55 @@ public class ParticipantManager
     // =========================================================================
 
     /**
-     * Adds a new model to the registry.
+     * Adds a new model to the registry. If a model with the given
+     * {@code modelName} already exists, no insert is performed and
+     * the existing model recordId is returned.
      *
-     * <p>If a model with the given {@code modelId} already exists, no
-     * insert is performed and {@code 0} is returned. To update an
-     * existing model's {@code clientClass} or {@code endpoint}, use
-     * {@link #updateModel}.</p>
+     * If an AI participant record with the {@code }modelName} as the
+     * participant_id, that participant is used to create the new model
+     * record, otherwise a new participant record is created for the model
+     * first. The participant_id is the modelName itself (not sanitized).</p>
      *
-     * @param modelId     the provider model identifier, e.g.
-     *                    {@code "claude-sonnet-4-6"}. Never pass a
-     *                    sanitized value — model IDs are stored verbatim.
-     * @param clientClass the AIClient implementation token, e.g.
-     *                    {@code "ClaudeClient"}
-     * @param endpoint    the provider API endpoint URL
-     * @return the new {@code record_id} on success, or {@code 0} if a
-     *         model with that {@code modelId} already exists
-     * @throws SQLException if the insert fails for any reason other than
-     *                      a duplicate {@code modelId}
+     * To update an existing model's {@code clientClass} or {@code endpoint}, use
+     * {@link #updateModel}
+     *
+     * @param modelName       the provider model identifier, e.g. "gpt-4o"
+     * @param clientClass   the AIClient implementation token, e.g. "ChatCompletionsClient"
+     * @param endpoint      the provider API endpoint URL
+     * @param filesEndpoint the provider files endpoint URL (may be null)
+     * @return the new record_id from the models table, or 0 if the model already exists
+     * @throws SQLException if any operation fails
      */
-    public int addModel( int participantId, String modelId, String clientClass, String endpoint, String filesEndpoint )
+    @SuppressWarnings("UnusedReturnValue")
+    public int addModel(String modelName, String clientClass, String endpoint, String filesEndpoint)
             throws SQLException
     {
-        if ( modelExists( modelId ) )
-            return 0;
-
-        ModelRecord record   = new ModelRecord( programDataDirectory );
-        record.participantId = participantId;
-        record.modelId       = modelId;
-        record.clientClass   = clientClass;
-        record.endpoint      = endpoint;
-        record.filesEndpoint = filesEndpoint;
-        record.save();
-        return record.recordId;
+        ModelRecord model = findModelByName( modelName );
+        if (null == model)
+        {
+            int participantId;
+            ParticipantRecord participant = findByLoginId( modelName );
+            if (null == participant)
+            {
+                // First, create the participant record for this model
+                participantId = registerAiParticipant( modelName );
+            }
+            else if (!ParticipantRecord.TYPE_AI.equals( participant.participantType ))
+                throw new SQLException( "Participant is not an AI" );
+            else participantId = participant.recordId;
+            
+            // Then create the model record
+            model = new ModelRecord( programDataDirectory );
+            model.participantId = participantId;
+            model.modelName = modelName;
+            model.clientClass = clientClass;
+            model.endpoint = endpoint;
+            model.filesEndpoint = filesEndpoint;
+            model.save();
+        }
+        return model.recordId;
     }
-
+    
     /**
      * Updates an existing model's {@code clientClass} and {@code endpoint}.
      *
@@ -840,18 +586,26 @@ public class ParticipantManager
      * Returns the {@link ModelRecord} for the given model ID,
      * or {@code null} if no model with that ID is registered.
      *
-     * @param modelId the provider model identifier to look up
+     * @param modelName the name of provider model to look up
      * @return the matching {@link ModelRecord}, or {@code null} if not found
      * @throws SQLException if the query fails
      */
-    public ModelRecord findModel( String modelId ) throws SQLException
+    public ModelRecord findModelByName( String modelName ) throws SQLException
     {
         ModelRecord dao = new ModelRecord( programDataDirectory );
         List<ModelRecord> results = dao.findWhere(
-                "SELECT * FROM models WHERE model_id = ?", modelId );
+                "SELECT * FROM models WHERE model_id = ?", modelName );
         return results.isEmpty() ? null : results.getFirst();
     }
-
+    
+    /**
+     * Returns the {@link ModelRecord} for the given model ID,
+     * or {@code null} if no model with that ID is registered.
+     *
+     * @param modelParticipantId the provider model identifier to look up
+     * @return the matching {@link ModelRecord}, or {@code null} if not found
+     * @throws SQLException if the query fails
+     */
     public ModelRecord findModel( int modelParticipantId ) throws SQLException
     {
         ModelRecord dao = new ModelRecord( programDataDirectory );
@@ -861,17 +615,17 @@ public class ParticipantManager
     }
 
     /**
-     * Returns {@code true} if the given {@code modelId} exists in the
+     * Returns {@code true} if the given {@code modelName} exists in the
      * models registry. Used for application-layer FK enforcement before
      * inserting into {@code participant_models}.
      *
-     * @param modelId the model identifier to check
+     * @param modelName the model identifier to check
      * @return {@code true} if the model is registered
      * @throws SQLException if the query fails
      */
-    public boolean modelExists( String modelId ) throws SQLException
+    public boolean modelExists( String modelName ) throws SQLException
     {
-        return findModel( modelId ) != null;
+        return findModelByName( modelName ) != null;
     }
 
     /**
@@ -887,7 +641,7 @@ public class ParticipantManager
         List<ModelRecord> rows = dao.findAll();
         List<String> ids = new ArrayList<>( rows.size() );
         for ( ModelRecord row : rows )
-            ids.add( row.modelId );
+            ids.add( row.modelName );
         return ids;
     }
 
@@ -895,7 +649,74 @@ public class ParticipantManager
     // =========================================================================
     // Participant registration and management
     // =========================================================================
-
+    
+    /**
+     * Registers a new participant
+     *
+     * <p>Steps performed:</p>
+     * <ol>
+     *   <li>Derives a unique {@code participantId} from {@code displayName}
+     *       via {@link #sanitize(String)}, appending a numeric suffix if
+     *       the candidate is already taken.</li>
+     *   <li>Inserts a new row into {@code participants}.</li>
+     * </ol>
+     *
+     * @param participantName The unique user name for this participant
+     * @param password      The login password for this user, stored unencrypted
+     * @param displayName   the human-readable display name
+     * @param email         the email address used for authentication
+     * @param background    why we should listen to this person
+     * @param type          the type of this participant. If not TYPE_HUMAN or TYPE_AI.
+     *                      this participant is unvalidated.
+     * @return the newly assigned {@code recordId} which is the participantId
+     * @throws SQLException if any database operation fails
+     */
+    private int registerParticipant( String participantName, String password,
+            String displayName, String email, String background, String type )
+            throws SQLException
+    {
+        ParticipantRecord record = new ParticipantRecord( programDataDirectory );
+        record.participantName  = participantName;
+        record.displayName      = displayName;
+        record.password         = password;
+        record.email            = email;
+        record.participantType  = type;
+        record.credentials      = background;
+        record.createdAt        = Instant.now().toEpochMilli();
+        record.isActive         = true;
+        record.save();
+        return record.recordId;
+    }
+    
+    public int registerHumanParticipant( String participantName, String password, String displayName,
+            String email, String background, String loginCode )
+            throws SQLException
+    {
+        String participantId;
+        if (null == participantName || participantName.isBlank())
+            participantId = resolveUniqueParticipantId( sanitize( displayName ) );
+        else
+            participantId = resolveUniqueParticipantId( participantName );
+        
+        return registerParticipant( participantId, password, displayName, email,
+                background, null == loginCode ? ParticipantRecord.TYPE_HUMAN : loginCode);
+    }
+    
+    public int registerAiParticipant( String modelName )
+            throws SQLException
+    {
+        return registerParticipant( modelName, null, modelName, modelName + "@localhost",
+                "Artificial Intelligence",
+                ParticipantRecord.TYPE_AI );
+    }
+    
+    
+    /**
+     * Finds a participant by loginId, which must be unique, or by email address
+     * @param loginInput either the unique login name or the unique email address
+     * @return The participant record, or null if not found
+     * @throws SQLException when anything goes wrong.
+     */
     public ParticipantRecord findByLoginId( String loginInput ) throws SQLException
     {
         ParticipantRecord dao = new ParticipantRecord( programDataDirectory );
@@ -912,58 +733,27 @@ public class ParticipantManager
         return results.isEmpty() ? null : results.getFirst();
     }
 
-    /**
-     * Registers a new human participant
-     *
-     * <p>Steps performed:</p>
-     * <ol>
-     *   <li>Derives a unique {@code participantId} from {@code displayName}
-     *       via {@link #sanitize(String)}, appending a numeric suffix if
-     *       the candidate is already taken.</li>
-     *   <li>Verifies that {@code initialModelId} exists in the models
-     *       registry (application-layer FK enforcement).</li>
-     *   <li>Inserts a new row into {@code participants}.</li>
-     *   <li>Inserts a row into {@code participant_models} linking this
-     *       participant to their initial model, marked as the default.</li>
-     * </ol>
-     *
-     * @param participantName The unique user name for this participant
-     * @param password      The login password for this user, stored unencrypted
-     * @param displayName    the human-readable display name
-     * @param email          the email address used for authentication
-     * @param background    why we should listen to this person
-     * @param type          the type of this participant. If not TYPE_HUMAN or TYPE_AI. this
-     *                      participant is unvalidated.
-     * @return the newly assigned {@code recordId}
-     * @throws SQLException             if any database operation fails
-     * @throws IllegalArgumentException if {@code initialModelId} is not
-     *                                  found in the models registry
-     */
-    public int registerParticipant( String participantName, String password,
-            String displayName, String email, String background, String type )
-            throws SQLException
+    public ParticipantRecord findParticipant( int participantId ) throws SQLException
     {
-        String participantId;
-        if (null == participantName || participantName.isBlank())
-            participantId = resolveUniqueParticipantId( sanitize( displayName ) );
-        else
-            participantId = resolveUniqueParticipantId( participantName );
-        ParticipantRecord record = new ParticipantRecord( programDataDirectory );
-        record.participantName  = participantId;
-        record.displayName      = displayName;
-        record.password         = password;
-        record.email            = email;
-        record.participantType  = type;
-        record.credentials      = background;
-        record.createdAt        = Instant.now().toEpochMilli();
-        record.isActive         = true;
-        record.save();
-
-//        insertParticipantModel( participantId, initialModelId, apiKey, true );
-
-        return record.recordId;
+        ParticipantRecord dao = new ParticipantRecord( programDataDirectory );
+        return dao.findById( participantId ).orElse( null );
     }
-
+    
+    public String getParticipantName( int participantId )
+    {
+        if (0 == participantId)
+            return "mcp";
+        try
+        {
+            ParticipantRecord participant = findParticipant( participantId );
+            if (null != participant)
+                return participant.participantName;
+        }
+        catch (SQLException ignore)
+        { }
+        return "unknown";
+    }
+    
     /**
      * Returns {@code true} if a participant with the given ID exists,
      * regardless of active status.
@@ -1099,55 +889,67 @@ public class ParticipantManager
         ParticipantRecord participant = findParticipant( admins.getFirst().participantId );
         return null == participant ? null : participant.displayName;
     }
+ 
     // =========================================================================
-    // MCP invocation support
+    // Participant model management (for the API Key dialog)
     // =========================================================================
-
-    /**
-     * Collects data the MCP needs to dispatch an LLM call for a
-     * given participant and model: the AIClient class token, the endpoint
-     * URL, and the decrypted API key.
-     *
-     * <p>If the participant has multiple API keys for the given model,
-     * the row marked {@code is_default = 1} is returned. If no row is
-     * marked as default, the first row found is returned.</p>
-     *
-     * <p>Returns null if the participant has no association with the
-     * given model, or if the model is not in the registry.</p>
-     *
-     * @param participantId the participant initiating the LLM call
-     * @param modelId       the model to be invoked
-     * @return the resolved {@link InvocationContext}, or null if no
-     *         matching association exists
-     * @throws SQLException if any query fails
-     */
-    public InvocationContext getInvocationForModel(
-            int participantId, String modelId ) throws SQLException
+    
+    // Inner class for the model key list
+    public static class ModelKeyRecord
     {
-        // Look up the model registry entry.
-        ModelRecord modelDao = findModel( modelId );
-        if ( null == modelDao )
-            return null;
+        public String modelId;
+        public String apiKey;
+        public boolean isDefault;
+    }
+    
+    /**
+     * Returns all models currently linked to a participant, with their API keys.
+     *
+     * @param participantId the participant to query
+     * @return list of maps containing model_id and api_key
+     * @throws SQLException if the query fails
+     */
+    public List<ModelKeyRecord> getParticipantModels(int participantId) throws SQLException
+    {
+        ParticipantModelRecord dao = new ParticipantModelRecord(programDataDirectory);
+        List<ParticipantModelRecord> rows = dao.findWhere(
+                "SELECT pm.participant_id, pm.model_id, pm.api_key, pm.is_default "
+                        + "FROM participant_models pm "
+                        + "WHERE pm.participant_id = ? "
+                        + "ORDER BY pm.is_default DESC, pm.model_id",
+                participantId);
 
-        // Look up the participant's API key for this model. Order by
-        // is_default DESC so the default key sorts first.
-        ParticipantModelRecord pmDao =
-                new ParticipantModelRecord( programDataDirectory );
-        List<ParticipantModelRecord> keys = pmDao.findWhere(
-                "SELECT * FROM participant_models"
-                + " WHERE participant_id = ? AND model_id = ?"
-                + " ORDER BY is_default DESC",
-                participantId, modelId );
-
-        if ( keys.isEmpty() )
-            return null;
-
-        // TODO: decrypt keys.get(0).encryptedApiKey before returning.
-        // Currently stored as plaintext pending encryption design.
-        String apiKey = keys.getFirst().encryptedApiKey;
-        return new InvocationContext( modelDao.clientClass, modelDao.endpoint, modelDao.filesEndpoint, apiKey );
+        List<ModelKeyRecord> result = new ArrayList<>();
+        for (ParticipantModelRecord row : rows)
+        {
+            ModelKeyRecord record = new ModelKeyRecord();
+            record.modelId = row.modelId;
+            record.apiKey = row.encryptedApiKey; // TODO: decrypt
+            record.isDefault = row.isDefault;
+            result.add(record);
+        }
+        return result;
     }
 
+    /**
+     * Returns all models from the models table that are NOT yet linked to the given participant.
+     *
+     * @param participantId the participant to check against
+     * @return list of ModelRecord for available models
+     * @throws SQLException if the query fails
+     */
+    public List<ModelRecord> getAvailableModels(int participantId) throws SQLException
+    {
+        ModelRecord dao = new ModelRecord(programDataDirectory);
+        return dao.findWhere(
+                "SELECT * FROM models "
+                        + "WHERE model_id NOT IN ("
+                        + "  SELECT model_id FROM participant_models WHERE participant_id = ?"
+                        + ") "
+                        + "ORDER BY model_id",
+                participantId);
+    }
+    
     /**
      * Builds the roster system instruction for the given Salon.
      *
@@ -1210,7 +1012,56 @@ public class ParticipantManager
 
         return sb.toString();
     }
-
+    
+    // =========================================================================
+    // MCP invocation support
+    // =========================================================================
+    
+    /**
+     * Collects data the MCP needs to dispatch an LLM call for a
+     * given participant and model: the AIClient class token, the endpoint
+     * URL, and the decrypted API key.
+     *
+     * <p>If the participant has multiple API keys for the given model,
+     * the row marked {@code is_default = 1} is returned. If no row is
+     * marked as default, the first row found is returned.</p>
+     *
+     * <p>Returns null if the participant has no association with the
+     * given model, or if the model is not in the registry.</p>
+     *
+     * @param participantId the participant initiating the LLM call
+     * @param modelName       the model to be invoked
+     * @return the resolved {@link InvocationContext}, or null if no
+     *         matching association exists
+     * @throws SQLException if any query fails
+     */
+    public InvocationContext getInvocationForModel(
+            int participantId, String modelName ) throws SQLException
+    {
+        // Look up the model registry entry.
+        ModelRecord modelDao = findModelByName( modelName );
+        if ( null == modelDao )
+            return null;
+        
+        // Look up the participant's API key for this model. Order by
+        // is_default DESC so the default key sorts first.
+        ParticipantModelRecord pmDao =
+                new ParticipantModelRecord( programDataDirectory );
+        List<ParticipantModelRecord> keys = pmDao.findWhere(
+                "SELECT * FROM participant_models"
+                        + " WHERE participant_id = ? AND model_id = ?"
+                        + " ORDER BY is_default DESC",
+                participantId, modelName );
+        
+        if ( keys.isEmpty() )
+            return null;
+        
+        // TODO: decrypt keys.get(0).encryptedApiKey before returning.
+        // Currently stored as plaintext pending encryption design.
+        String apiKey = keys.getFirst().encryptedApiKey;
+        return new InvocationContext( modelDao.clientClass, modelDao.endpoint, modelDao.filesEndpoint, apiKey );
+    }
+    
     /**
      * Sanitizes a display name into a filesystem-safe participant ID.
      *
