@@ -492,7 +492,7 @@ public abstract class AIClient
         {
             // WARNING: returns null if model name is not found.
             modelParticipantId = new ParticipantManager( programDataDirectory )
-                    .findModel( modelName ).participantId;
+                    .findModelByName( modelName ).participantId;
             String requestBody = buildRequestBody( aiRequest, generationConfig,
                     modelName, modelParticipantId, credentials );
 
