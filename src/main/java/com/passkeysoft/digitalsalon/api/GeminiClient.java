@@ -6,7 +6,6 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.passkeysoft.digitalsalon.dto.*;
-import com.passkeysoft.digitalsalon.svn.FileStore;
 
 import java.net.URI;
 import java.util.*;
@@ -23,6 +22,7 @@ import java.time.Duration;
 
 /**
  * AIClient implementation for the Google Gemini generateContent API.
+ * TODO: refine file upload capabilities for large (> 15mb) files
  *
  * <p>GeminiClient is the most complex of the three provider clients because
  * Gemini is the most demanding and least fault-tolerant provider.</p>
@@ -94,7 +94,7 @@ public class GeminiClient extends AIClient
     // -------------------------------------------------------------------------
 
     private static final String GEMINI_GENERATE_SUFFIX = ":generateContent";
-    
+
     private static final int DEFAULT_MAX_OUTPUT_TOKENS = 8192;
 
     private static int nvl( Integer value )
@@ -180,7 +180,7 @@ public class GeminiClient extends AIClient
 
         @JsonProperty( "file_data" )
         public GeminiFileData fileData;
-        
+
         @JsonProperty( "inline_data" )
         public GeminiInlineData inlineData;
 
@@ -219,23 +219,23 @@ public class GeminiClient extends AIClient
             this.fileUri  = fileUri;
         }
     }
-    
+
     @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiInlineData
     {
         GeminiInlineData() {}   // bad practice, included only for Jackson
-        
+
         @JsonProperty( "mime_type" ) public String mimeType;
         @JsonProperty( "data" )      public String data;     // base64-encoded bytes
-        
+
         GeminiInlineData( String mimeType, String data )
         {
             this.mimeType = mimeType;
             this.data     = data;
         }
     }
-    
+
     @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiFunctionCall
@@ -372,7 +372,7 @@ public class GeminiClient extends AIClient
     static class GeminiGenerateContentResponse
     {
         GeminiGenerateContentResponse() {}
-        
+
         @JsonAlias( "usage_metadata" )
         public GeminiUsageMetadata   usageMetadata;
 
@@ -380,10 +380,10 @@ public class GeminiClient extends AIClient
 
         @JsonAlias( "prompt_feedback" )
         public GeminiPromptFeedback  promptFeedback;
-        
+
         @JsonAlias( "model_version" )
         public String modelVersion; // This will return "gemini-2.5-flash-002" etc.
-        
+
         @JsonAlias( "response_id")
         public String responseId;
     }
@@ -647,7 +647,7 @@ public class GeminiClient extends AIClient
         // Used to determine whether a ToolResultPart should be emitted
         // natively or go into the XML narrative.
         Set<String> nativeToolCallIds = new HashSet<>();
-        
+
         // Turn 0: pre-scan the last exchange for a FileReferencePart and inject
         // file content as the very first message, before all conversation history.
         // This maximises attention-span visibility (selective amnesia pattern).
@@ -661,11 +661,8 @@ public class GeminiClient extends AIClient
                 // don't do anything until we get the file contents
                 if (null != fileBytes)
                 {
-                    String labelText = "What follows is the contents of "
-                            + fileRef.localFilePath;
-                    List<GeminiPart> turn0Parts = new ArrayList<>();
-                    turn0Parts.add( new GeminiPart( labelText ) );
                     
+                    List<GeminiPart> turn0Parts = new ArrayList<>();
                     String mimeType = MimeTypeDetector.getMimeType(
                             fileBytes,
                             Path.of( fileRef.localFilePath ).getFileName().toString() );
@@ -673,14 +670,18 @@ public class GeminiClient extends AIClient
                     dataPart.inlineData = new GeminiInlineData( mimeType,
                             Base64.getEncoder().encodeToString( fileBytes ) );
                     turn0Parts.add( dataPart );
+                    String labelText = "The name of this inline data is "
+                            + fileRef.localFilePath;
+                    turn0Parts.add( new GeminiPart( labelText ) );
+                    
                     contents.add( new GeminiContent( ROLE.user, turn0Parts ) );
                     contents.add( new GeminiContent( ROLE.model,
-                            new ArrayList<>( List.of( new GeminiPart( fileRef.localFilePath + " Read" ) ) ) ) );
+                            new ArrayList<>( List.of( new GeminiPart( fileRef.localFilePath + " Read" )))));
                 }
                 break; // one file per turn 0
             }
         }
-        for (Exchange exchange : aiRequest.exchanges )
+        for ( Exchange exchange : aiRequest.exchanges.subList( 0, aiRequest.exchanges.size() - 1 ) )
         {
             ROLE role  = projectRole( exchange, modelParticipantId );
             if (role == ROLE.model )
@@ -763,10 +764,19 @@ public class GeminiClient extends AIClient
             }
         }
         // Final flush — any remaining cached exchanges after the loop ends.
+        if (0 < flushCache( exchangeCache, geminiPartsCache, contents ))
+        {
+            // we flushed a user turn, so we need a synthetic system turn before the last user message
+            contents.add( new GeminiContent( ROLE.model,
+                    new ArrayList<>( List.of( new GeminiPart(
+                    "[SYSTEM: Context reconstructed. Awaiting next contribution.]"
+             )))));
+        }
+        exchangeCache.add( ultimateExchange );
         flushCache( exchangeCache, geminiPartsCache, contents );
 
         // Step 2: Ensure the first turn is a user turn.
-        if (contents.isEmpty() )
+        if (contents.isEmpty() )    // Should never happen
         {
             contents.add( new GeminiContent( ROLE.user,
                     List.of( new GeminiPart( "[System: empty conversation]" ) ) ) );
@@ -1139,12 +1149,12 @@ code JSON
      * @param geminiPartsCache accumulated file/tool-result GeminiParts; cleared on return
      * @param contents         the contents list to append the flushed turn to
      */
-    private void flushCache( List<Exchange>   exchangeCache,
-                             List<GeminiPart> geminiPartsCache,
-                             List<GeminiContent> contents )
+    private int flushCache( List<Exchange>   exchangeCache,
+                            List<GeminiPart> geminiPartsCache,
+                            List<GeminiContent> contents )
     {
         if (exchangeCache.isEmpty() && geminiPartsCache.isEmpty() )
-            return;
+            return 0;
 
         // File references and tool results first — Gemini must see the
         // actual content before the XML narrative that references it.
@@ -1156,11 +1166,11 @@ code JSON
             String xml = collapseAndBridge( exchangeCache );
             userParts.add( new GeminiPart( xml ) );
         }
-
         contents.add( new GeminiContent( ROLE.user, userParts ) );
-
+//        int count = userParts.size();
         exchangeCache.clear();
         geminiPartsCache.clear();
+        return userParts.size();
     }
 
 
@@ -1426,8 +1436,7 @@ code JSON
 
         return result;
     }
-
-
+    
     /**
      * Builds the {@code tool_config} from {@link GenerationConfig}.
      *
@@ -1678,13 +1687,13 @@ code JSON
 
         return Collections.unmodifiableList( allFiles );
     }
-    
+
     @Override
     public void deleteFile( String fileReference, String apiKey )
     {
-    
+
     }
-    
+
     // -------------------------------------------------------------------------
     // Private helpers
     // -------------------------------------------------------------------------
