@@ -85,11 +85,12 @@ public class ContributionRecord extends Record<ContributionRecord>
      */
     public static final int SYSTEM_PARTICIPANT_ID = 0;
 
-
     // -------------------------------------------------------------------------
     // Instance fields
     // -------------------------------------------------------------------------
 
+    public int contributionId;
+    
     /**
      * The participant who authored this contribution.
      * {@link #SYSTEM_PARTICIPANT_ID} for system-originated tool results
@@ -650,17 +651,18 @@ public class ContributionRecord extends Record<ContributionRecord>
         // record can resolve blob files and the database path correctly.
         ContributionRecord record   = new ContributionRecord( salonPath );
 
-        record.recordId             = resultSet.getInt(    "record_id" );
-        record.participantId        = resultSet.getInt(    "participant_id" );
-        record.utterance            = resultSet.getString( "utterance" );
-        record.blobFileName         = resultSet.getString( "blob_file_name" );
-        record.localFilePath        = resultSet.getString( "local_file_path" );
-        record.toolCallName         = resultSet.getString( "tool_name" );
-        record.toolCallId           = resultSet.getString( "tool_call_id" );
-        record.toolParameters       = resultSet.getString( "tool_parameters" );
-        record.timestamp            = resultSet.getLong(   "timestamp" );
-        record.supersededById       = resultSet.getInt(    "superseded_by_id" );
-        record.modelId              = resultSet.getInt( "model_id" );
+        record.recordId       = resultSet.getInt(    "record_id" );
+        record.contributionId = resultSet.getInt( "record_id" );
+        record.participantId  = resultSet.getInt(    "participant_id" );
+        record.utterance      = resultSet.getString( "utterance" );
+        record.blobFileName   = resultSet.getString( "blob_file_name" );
+        record.localFilePath  = resultSet.getString( "local_file_path" );
+        record.toolCallName   = resultSet.getString( "tool_name" );
+        record.toolCallId     = resultSet.getString( "tool_call_id" );
+        record.toolParameters = resultSet.getString( "tool_parameters" );
+        record.timestamp      = resultSet.getLong(   "timestamp" );
+        record.supersededById = resultSet.getInt(    "superseded_by_id" );
+        record.modelId        = resultSet.getInt( "model_id" );
 
         double tempVal              = resultSet.getDouble( "temperature" );
         record.temperature          = resultSet.wasNull() ? null : tempVal;

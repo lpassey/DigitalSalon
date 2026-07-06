@@ -82,7 +82,7 @@ public abstract class Record<T extends Record<T>>
      * <p>{@link #save()} tests this value to choose between INSERT
      * ({@code -1}) and UPDATE (positive value).</p>
      */
-    public int recordId = -1;
+    protected int recordId = -1;
     
     // -------------------------------------------------------------------------
     // Abstract contract — subclasses must implement all of these

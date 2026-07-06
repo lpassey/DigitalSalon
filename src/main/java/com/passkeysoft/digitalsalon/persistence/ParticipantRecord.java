@@ -21,7 +21,7 @@ public class ParticipantRecord extends Record<ParticipantRecord>
     public static final String TYPE_AI    = "AI";
     
     public int participantId;   // holds the recordId for this record
-    public String participantName;
+    public String participantName;  // holds the unique username for this record
     public String password;
     public String displayName;
     public String email;
@@ -55,9 +55,9 @@ public class ParticipantRecord extends Record<ParticipantRecord>
         return """
                 CREATE TABLE IF NOT EXISTS participants (
                     record_id        INTEGER PRIMARY KEY AUTOINCREMENT,
-                    participant_id   TEXT    NOT NULL UNIQUE,
+                    username         TEXT    NOT NULL UNIQUE,
                     password         TEXT,
-                    display_name     TEXT    NOT NULL,
+                    display_name     TEXT,
                     email            TEXT    UNIQUE,
                     participant_type TEXT    NOT NULL,
                     credentials      TEXT,
@@ -72,7 +72,7 @@ public class ParticipantRecord extends Record<ParticipantRecord>
     {
         return """
                 INSERT INTO participants
-                    (participant_id, password, display_name, email, participant_type,
+                    (username, password, display_name, email, participant_type,
                      credentials, created_at, is_active)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """;
@@ -124,7 +124,7 @@ public class ParticipantRecord extends Record<ParticipantRecord>
         record.recordId = resultSet.getInt( "record_id" );
         record.participantId = resultSet.getInt( "record_id" );
         record.password = resultSet.getString( "password" );
-        record.participantName = resultSet.getString( "participant_id" );
+        record.participantName = resultSet.getString( "username" );
         record.displayName = resultSet.getString( "display_name" );
         record.email = resultSet.getString( "email" );
         record.participantType = resultSet.getString( "participant_type" );

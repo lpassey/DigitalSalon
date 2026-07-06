@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Manages all participant-related persistence for the Digital Salon.
@@ -97,7 +98,8 @@ public class ParticipantManager
     private static class ParticipantModelRecord extends Record<ParticipantModelRecord>
     {
         public int  participantId;
-        public String  modelId;
+        public int  modelId;
+        public String nickname;
         public String  encryptedApiKey;   // TODO: encrypt before store, decrypt after load
         public boolean isDefault;
 
@@ -126,10 +128,11 @@ public class ParticipantManager
             return """
                     CREATE TABLE IF NOT EXISTS participant_models (
                         participant_id INTEGER NOT NULL,
-                        model_id       TEXT    NOT NULL,
+                        model_id       INTEGER NOT NULL,
+                        nickname       TEXT    NOT NULL DEFAULT '',
                         api_key        TEXT    NOT NULL,
                         is_default     INTEGER NOT NULL DEFAULT 0,
-                        PRIMARY KEY ( participant_id, model_id, api_key )
+                        PRIMARY KEY ( participant_id, model_id, nickname )
                     )
                     """;
         }
@@ -139,8 +142,8 @@ public class ParticipantManager
         {
             return """
                     INSERT INTO participant_models
-                        (participant_id, model_id, api_key, is_default)
-                    VALUES (?, ?, ?, ?)
+                        (participant_id, model_id, nickname, api_key, is_default)
+                    VALUES (?, ?, ?, ?, ?)
                     """;
         }
 
@@ -149,33 +152,24 @@ public class ParticipantManager
                 throws SQLException
         {
             statement.setInt(    1, participantId );
-            statement.setString( 2, modelId );
-            statement.setString( 3, encryptedApiKey );
-            statement.setInt(    4, isDefault ? 1 : 0 );
+            statement.setInt(    2, modelId );
+            statement.setString( 3, nickname );
+            statement.setString( 4, encryptedApiKey );
+            statement.setInt(    5, isDefault ? 1 : 0 );
         }
-
+        
         @Override
         protected String getUpdateSql()
         {
-            // The only mutable field is is_default. Identity columns are
-            // part of the primary key and cannot change.
-            return """
-                    UPDATE participant_models
-                    SET is_default       = ?
-                    WHERE participant_id = ?
-                      AND model_id       = ?
-                      AND api_key        = ?
-                    """;
+            // should never be called
+            return "";
         }
 
         @Override
         protected void hydrateUpdateStatement( PreparedStatement statement )
                 throws SQLException
         {
-            statement.setInt(    1, isDefault ? 1 : 0 );
-            statement.setInt(    2, participantId );
-            statement.setString( 3, modelId );
-            statement.setString( 4, encryptedApiKey );
+            // Should never be called
         }
 
         @Override
@@ -183,8 +177,9 @@ public class ParticipantManager
                 throws SQLException
         {
             ParticipantModelRecord record = new ParticipantModelRecord( programDataDirectory );
-            record.participantId   = resultSet.getInt(    "participant_id" );
-            record.modelId         = resultSet.getString( "model_id" );
+            record.participantId   = resultSet.getInt(   "participant_id" );
+            record.modelId         = resultSet.getInt(    "model_id" );
+            record.nickname        = resultSet.getString( "nickname" );
             record.encryptedApiKey = resultSet.getString( "api_key" );
             record.isDefault       = resultSet.getInt(    "is_default" ) == 1;
             return record;
@@ -198,41 +193,19 @@ public class ParticipantManager
      * @param participantId the participant identifier
      * @param modelId       the model identifier
      * @param apiKey        the API key (encryption TBD)
-     * @param isDefault     whether this is the default key for this
-     *                      participant/model combination
      * @throws SQLException if the insert fails
      */
-    private void insertParticipantModel( int participantId, String modelId,
-            String apiKey, boolean isDefault )
+    private void insertParticipantModel( int participantId, int modelId, String nickname,
+            String apiKey )
             throws SQLException
     {
         ParticipantModelRecord record = new ParticipantModelRecord( programDataDirectory );
         record.participantId   = participantId;
         record.modelId         = modelId;
+        record.nickname        = nickname;
         record.encryptedApiKey = apiKey;   // TODO: encrypt before storing
-        record.isDefault       = isDefault;
+        record.isDefault       = false;
         record.save();
-    }
-
-    /**
-     * Clears the {@code is_default} flag on all rows for the given
-     * participant and model. Called before inserting a new default key
-     * to ensure at most one row carries the default flag.
-     *
-     * @param participantId the participant identifier
-     * @param modelId       the model identifier
-     * @throws SQLException if the update fails
-     */
-    private void clearDefaultForParticipantModel( int participantId,
-            String modelId )
-            throws SQLException
-    {
-        ParticipantModelRecord dao =
-                new ParticipantModelRecord( programDataDirectory );
-        dao.executeUpdate(
-                "UPDATE participant_models SET is_default = 0"
-                        + " WHERE participant_id = ? AND model_id = ?",
-                participantId, modelId );
     }
 
     /**
@@ -248,7 +221,7 @@ public class ParticipantManager
      * inserted.</p>
      *
      * @param participantId the stable participant identifier
-     * @param modelId       the model_id to associate; must exist in the
+     * @param modelName     the model name to associate; must exist in the
      *                      models registry
      * @param apiKey        the API key for this model (encryption TBD)
      * @param setAsDefault  if {@code true}, this key becomes the default
@@ -256,23 +229,55 @@ public class ParticipantManager
      * @throws SQLException if any database operation fails or if {@code modelId}
      *                      is not found in the models registry
      */
-    public void addParticipantModel( int participantId, String modelId,
+    public void addParticipantModel( int participantId, String modelName, String nickname,
             String apiKey, boolean setAsDefault )
             throws SQLException
     {
-        if ( !modelExists( modelId ) )
+        ModelRecord model = findModelByName( modelName );
+        if ( null == model )
         {
             throw new SQLException(
-                    "addParticipantModel: model_id '"
-                            + modelId + "' is not registered in the models table" );
+                    "addParticipantModel: model_name '"
+                   + modelName + "' is not registered in the models table" );
         }
-
-        if ( setAsDefault )
-            clearDefaultForParticipantModel( participantId, modelId );
-
-        insertParticipantModel( participantId, modelId, apiKey, setAsDefault );
+        insertParticipantModel( participantId, model.modelId, nickname, apiKey );
+        if (setAsDefault)
+            setParticipantModelDefault( participantId, model.modelId, nickname );
     }
-
+    
+    public boolean renameParticipantModelKey( int participantId, int modelId,
+            String oldNickname, String newNickname )
+            throws SQLException
+    {
+        ParticipantModelRecord dao = new ParticipantModelRecord( programDataDirectory );
+        return dao.executeUpdate(
+                "UPDATE participant_models SET nickname = ?"
+                        + " WHERE participant_id = ? AND model_id = ? AND nickname = ?",
+                newNickname, participantId, modelId, oldNickname ) > 0;
+    }
+    
+    public boolean setParticipantModelDefault( int participantId, int modelId, String nickname )
+            throws SQLException
+    {
+        ParticipantModelRecord dao = new ParticipantModelRecord( programDataDirectory );
+        return dao.executeUpdate(
+                "UPDATE participant_models"
+                        + " SET is_default = CASE WHEN model_id = ? AND nickname = ? THEN 1 ELSE 0 END"
+                        + " WHERE participant_id = ?",
+                modelId, nickname, participantId ) > 0;
+    }
+    
+    public boolean updateParticipantModelApiKey( int participantId, int modelId,
+            String nickname, String newApiKey )
+            throws SQLException
+    {
+        ParticipantModelRecord dao = new ParticipantModelRecord( programDataDirectory );
+        return dao.executeUpdate(
+                "UPDATE participant_models SET api_key = ?"
+                        + " WHERE participant_id = ? AND model_id = ? AND nickname = ?",
+                newApiKey, participantId, modelId, nickname ) > 0;
+    }
+    
     /**
      * Returns the list of model IDs available to the given participant,
      * ordered so the default model appears first.
@@ -286,13 +291,16 @@ public class ParticipantManager
             throws SQLException
     {
         ParticipantModelRecord dao = new ParticipantModelRecord( programDataDirectory );
+        ModelRecord mr = new ModelRecord( programDataDirectory );
         List<ParticipantModelRecord> rows = dao.findWhere(
                 "SELECT * FROM participant_models WHERE participant_id = ?"
                         + " ORDER BY is_default DESC",
                 participantId );
         List<String> modelIds = new ArrayList<>( rows.size() );
         for ( ParticipantModelRecord row : rows )
-            modelIds.add( row.modelId );
+        {
+            modelIds.add( mr.findById( row.modelId ).get().modelName );
+        }
         return modelIds;
     }
     
@@ -555,8 +563,9 @@ public class ParticipantManager
             model.endpoint = endpoint;
             model.filesEndpoint = filesEndpoint;
             model.save();
+            return model.recordId;
         }
-        return model.recordId;
+        return model.modelId;
     }
     
     /**
@@ -572,12 +581,12 @@ public class ParticipantManager
      *         {@code false} if no model with that {@code modelId} exists
      * @throws SQLException if the update statement fails
      */
-    public boolean updateModel( String modelId, String clientClass, String endpoint )
+    public boolean updateModel( int modelId, String clientClass, String endpoint )
             throws SQLException
     {
         ModelRecord dao = new ModelRecord( programDataDirectory );
         int rowsAffected = dao.executeUpdate(
-                "UPDATE models SET client_class = ?, endpoint = ? WHERE model_id = ?",
+                "UPDATE models SET client_class = ?, endpoint = ? WHERE record_id = ?",
                 clientClass, endpoint, modelId );
         return rowsAffected > 0;
     }
@@ -594,7 +603,7 @@ public class ParticipantManager
     {
         ModelRecord dao = new ModelRecord( programDataDirectory );
         List<ModelRecord> results = dao.findWhere(
-                "SELECT * FROM models WHERE model_id = ?", modelName );
+                "SELECT * FROM models WHERE model_name = ?", modelName );
         return results.isEmpty() ? null : results.getFirst();
     }
     
@@ -722,11 +731,11 @@ public class ParticipantManager
         ParticipantRecord dao = new ParticipantRecord( programDataDirectory );
         String orderBy = loginInput.contains( "@" )
                          ? "CASE WHEN email = ? THEN 0 ELSE 1 END"
-                         : "CASE WHEN participant_id = ? THEN 0 ELSE 1 END";
+                         : "CASE WHEN username = ? THEN 0 ELSE 1 END";
 
         List<ParticipantRecord> results = dao.findWhere(
                 "SELECT * FROM participants"
-                        + " WHERE email = ? OR participant_id = ?"
+                        + " WHERE email = ? OR username = ?"
                         + " ORDER BY " + orderBy,
                 loginInput, loginInput, loginInput );
 
@@ -913,17 +922,19 @@ public class ParticipantManager
     {
         ParticipantModelRecord dao = new ParticipantModelRecord(programDataDirectory);
         List<ParticipantModelRecord> rows = dao.findWhere(
-                "SELECT pm.participant_id, pm.model_id, pm.api_key, pm.is_default "
+                "SELECT pm.participant_id, pm.model_id, pm.nickname, pm.api_key, pm.is_default "
                         + "FROM participant_models pm "
                         + "WHERE pm.participant_id = ? "
                         + "ORDER BY pm.is_default DESC, pm.model_id",
                 participantId);
 
         List<ModelKeyRecord> result = new ArrayList<>();
+        ModelRecord mr = new ModelRecord( programDataDirectory );
+        
         for (ParticipantModelRecord row : rows)
         {
             ModelKeyRecord record = new ModelKeyRecord();
-            record.modelId = row.modelId;
+            record.modelId = mr.findById( row.modelId ).get().modelName;
             record.apiKey = row.encryptedApiKey; // TODO: decrypt
             record.isDefault = row.isDefault;
             result.add(record);
@@ -943,10 +954,10 @@ public class ParticipantManager
         ModelRecord dao = new ModelRecord(programDataDirectory);
         return dao.findWhere(
                 "SELECT * FROM models "
-                        + "WHERE model_id NOT IN ("
+                        + "WHERE record_id NOT IN ("
                         + "  SELECT model_id FROM participant_models WHERE participant_id = ?"
                         + ") "
-                        + "ORDER BY model_id",
+                        + "ORDER BY record_id",
                 participantId);
     }
     
@@ -1036,7 +1047,7 @@ public class ParticipantManager
      * @throws SQLException if any query fails
      */
     public InvocationContext getInvocationForModel(
-            int participantId, String modelName ) throws SQLException
+            int participantId, String modelName, String nickname ) throws SQLException
     {
         // Look up the model registry entry.
         ModelRecord modelDao = findModelByName( modelName );
@@ -1051,14 +1062,27 @@ public class ParticipantManager
                 "SELECT * FROM participant_models"
                         + " WHERE participant_id = ? AND model_id = ?"
                         + " ORDER BY is_default DESC",
-                participantId, modelName );
+                participantId, modelDao.modelId );
         
         if ( keys.isEmpty() )
             return null;
         
         // TODO: decrypt keys.get(0).encryptedApiKey before returning.
         // Currently stored as plaintext pending encryption design.
-        String apiKey = keys.getFirst().encryptedApiKey;
+        String apiKey = null;
+        if (null != nickname && !nickname.isBlank())
+        {
+            for ( ParticipantModelRecord row : keys )
+            {
+                if (row.equals( nickname ))
+                {
+                    apiKey = nickname;
+                    break;
+                }
+            }
+        }
+        if (null == apiKey)
+            apiKey = keys.getFirst().encryptedApiKey;
         return new InvocationContext( modelDao.clientClass, modelDao.endpoint, modelDao.filesEndpoint, apiKey );
     }
     
@@ -1133,7 +1157,7 @@ public class ParticipantManager
         int    suffix = 2;
 
         while ( !dao.findWhere(
-                "SELECT * FROM participants WHERE participant_id = ?",
+                "SELECT * FROM participants WHERE username = ?",
                 id ).isEmpty() )
         {
             id = candidate + "-" + suffix;

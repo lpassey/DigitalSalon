@@ -12,9 +12,10 @@ import java.sql.SQLException;
  */
 public class ModelRecord extends Record<ModelRecord>
 {
+    public int modelId;
     public int participantId;
     public String modelName;
-    public String clientClass;     // fully-qualified class name or short token,
+    public String clientClass;     // fully-qualified class name
     // e.g. "ClaudeClient". String, not enum, so
     // new providers can be added without a code change.
     public String endpoint;
@@ -46,7 +47,7 @@ public class ModelRecord extends Record<ModelRecord>
                     CREATE TABLE IF NOT EXISTS models (
                         record_id    INTEGER PRIMARY KEY AUTOINCREMENT,
                         participant_id INTEGER REFERENCES participants( record_id ),
-                        model_id     TEXT    NOT NULL UNIQUE,
+                        model_name   TEXT    NOT NULL UNIQUE,
                         client_class TEXT    NOT NULL,
                         endpoint     TEXT    NOT NULL,
                         files_endpoint TEXT
@@ -58,7 +59,7 @@ public class ModelRecord extends Record<ModelRecord>
     protected String getInsertSql()
     {
         return """
-            INSERT INTO models (participant_id, model_id, client_class, endpoint, files_endpoint)
+            INSERT INTO models (participant_id, model_name, client_class, endpoint, files_endpoint)
             VALUES (?, ?, ?, ?, ?)
             """;
     }
@@ -80,11 +81,11 @@ public class ModelRecord extends Record<ModelRecord>
         return """
                     UPDATE models
                     SET participant_id = ?,
-                        model_id     = ?,
+                        model_name     = ?,
                         client_class = ?,
                         endpoint     = ?,
                         files_endpoint = ?
-                    WHERE model_id   = ?
+                    WHERE record_id   = ?
                     """;
     }
     
@@ -101,16 +102,16 @@ public class ModelRecord extends Record<ModelRecord>
         statement.setString( 3, clientClass );
         statement.setString( 4, endpoint );
         statement.setString( 5, filesEndpoint );
-        statement.setString( 6, modelName );
+        statement.setInt( 6, modelId );
     }
     
     @Override
     protected ModelRecord mapRow( ResultSet resultSet ) throws SQLException
     {
         ModelRecord record  = new ModelRecord( programDataDirectory );
-        record.recordId     = resultSet.getInt(    "record_id" );
+        record.modelId      = resultSet.getInt(    "record_id" );
         record.participantId = resultSet.getInt( "participant_id" );
-        record.modelName = resultSet.getString( "model_id" );
+        record.modelName = resultSet.getString( "model_name" );
         record.clientClass  = resultSet.getString( "client_class" );
         record.endpoint     = resultSet.getString( "endpoint" );
         record.filesEndpoint = resultSet.getString( "files_endpoint" );
