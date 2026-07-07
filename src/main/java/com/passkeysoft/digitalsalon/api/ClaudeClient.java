@@ -17,6 +17,9 @@ import java.time.Duration;
 import java.util.*;
 
 import static com.passkeysoft.digitalsalon.api.ClaudeClient.ClaudeBlock.text;
+import static com.passkeysoft.digitalsalon.api.MimeTypeDetector.isText;
+import static com.passkeysoft.digitalsalon.api.MimeTypeDetector.looksLikeText;
+import static com.passkeysoft.digitalsalon.dto.GenerationConfig.ToolChoice.NONE;
 
 
 /**
@@ -754,13 +757,13 @@ public class ClaudeClient extends AIClient
             {
                 byte[] fileBytes = readFileBytes( fileRef.localFilePath,
                         credentials.vcsUsername, credentials.vcsPassword );
-                if ( null != fileBytes )
+                if (null != fileBytes)
                 {
-                    String filename  = Path.of( fileRef.localFilePath ).getFileName().toString();
+                    String filename = Path.of( fileRef.localFilePath ).getFileName().toString();
                     String labelText = "What follows is the contents of " + fileRef.localFilePath;
                     
-                    ClaudeBlock contentBlock;
-                    if ( "application/pdf".equals( fileRef.mimeType ) )
+                    ClaudeBlock contentBlock = null;
+                    if ("application/pdf".equals( fileRef.mimeType ))
                     {
                         contentBlock = ClaudeBlock.documentBase64(
                                 "application/pdf",
@@ -768,14 +771,27 @@ public class ClaudeClient extends AIClient
                     }
                     else
                     {
-                        contentBlock = text( fileContentAsText( fileBytes, filename ) );
+                        if ((fileRef.mimeType.contains( "octet-stream" )
+                                && looksLikeText( fileBytes ))
+                                || (isText( fileRef.mimeType ).contains( "text" ))
+                        )
+                        {
+                            // TODO: This assumes UTF-8. UTF-16 and other encodings
+                            //  will be misclassified or incorrectly decoded unless
+                            //  encoding detection is added.
+                            {
+                                contentBlock = text( fileContentAsText( fileBytes, filename, fileRef.mimeType ) );
+                            }
+                        }
                     }
-                    
-                    messages.add( new ClaudeMessage( "user",
-                            List.of( text( labelText ), contentBlock ) ) );
-                    messages.add( new ClaudeMessage( "assistant",
-                            List.of( text( filename + " received." ) ) ) );
-                    break;
+                    if (null != contentBlock)
+                    {
+                        messages.add( new ClaudeMessage( "user",
+                                List.of( text( labelText ), contentBlock ) ) );
+                        messages.add( new ClaudeMessage( "assistant",
+                                List.of( text( fileRef.localFilePath + " received." ) ) ) );
+                        break;
+                    }
                 }
             }
         }
@@ -783,7 +799,7 @@ public class ClaudeClient extends AIClient
             messages.addAll( ensureInitExchange(
                     credentials.apiKey, modelId, generationConfig.systemInstructions ) );
         
-        for ( Exchange exchange : aiRequest.exchanges )
+        for ( Exchange exchange : aiRequest.exchanges.subList( 0, aiRequest.exchanges.size() - 1 ) )
         {
             String role = projectRole( exchange, modelParticipantId );
 
@@ -868,8 +884,13 @@ public class ClaudeClient extends AIClient
         }
 
         // Final flush &mdash; remaining cached exchanges after the loop ends.
+        if (0 < flushCache( exchangeCache, docBlockCache, messages ))
+        {
+            messages.add( new ClaudeMessage( "assistant",
+                    List.of( text( "[SYSTEM: Context reconstructed. Awaiting next contribution.]" ) ) ) );
+            exchangeCache.add( ultimateExchange );
+        }
         flushCache( exchangeCache, docBlockCache, messages );
-
         // Step 2: Ensure the first message is user role.
         if ( messages.isEmpty() )
         {
@@ -931,7 +952,7 @@ public class ClaudeClient extends AIClient
                 request.tools = buildClaudeTools( generationConfig.tools );
 
             // Tool choice policy.
-            if (generationConfig.toolChoice != null)
+            if (generationConfig.toolChoice != null && !generationConfig.toolChoice.equals( NONE ) )
                 request.toolChoice = buildToolChoice( generationConfig );
         }
         return toJson( request );
@@ -1392,12 +1413,12 @@ public class ClaudeClient extends AIClient
      *                       cleared on return
      * @param messages       the messages list to append the flushed turn to
      */
-    private void flushCache( List<Exchange>    exchangeCache,
+    private int flushCache( List<Exchange>    exchangeCache,
                              List<ClaudeBlock> docBlockCache,
                              List<ClaudeMessage> messages )
     {
         if ( exchangeCache.isEmpty() && docBlockCache.isEmpty() )
-            return;
+            return 0;
 
         List<ClaudeBlock> userBlocks = new ArrayList<>( docBlockCache );
 
@@ -1407,11 +1428,10 @@ public class ClaudeClient extends AIClient
             String xml = collapseAndBridge( exchangeCache );
             userBlocks.add( text( xml ) );
         }
-
         messages.add( new ClaudeMessage( "user", userBlocks ) );
-
         exchangeCache.clear();
         docBlockCache.clear();
+        return userBlocks.size();
     }
 
 
@@ -1580,8 +1600,9 @@ public class ClaudeClient extends AIClient
         {
             case AUTO     -> new ClaudeToolChoice( "auto", null );
             case ANY      -> new ClaudeToolChoice( "any",  null );
-            case NONE     -> new ClaudeToolChoice( "none", null );
+//            case NONE     -> new ClaudeToolChoice( "none", null );
             case SPECIFIC -> new ClaudeToolChoice( "tool", config.toolChoiceName );
+            default -> null;
         };
     }
 

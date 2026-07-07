@@ -266,7 +266,7 @@ public class MimeTypeDetector
         return null;
     }
 
-    private static boolean looksLikeText( byte[] bytes )
+    public static boolean looksLikeText( byte[] bytes )
     {
         int checkBytes = Math.min( bytes.length, 512 );
         int i = 0;
@@ -327,6 +327,7 @@ public class MimeTypeDetector
             case ".csv"                     -> "text/csv";
             case ".html", ".htm", ".xhtml"  -> "text/html";
             case ".md", ".txt"              -> "text/plain";
+            case ".py"                      -> "text/x-python";
             default -> "application/octet-stream"; // Fallback for unknown extensions
         };
     }

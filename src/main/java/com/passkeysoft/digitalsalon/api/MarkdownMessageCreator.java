@@ -3,7 +3,7 @@ package com.passkeysoft.digitalsalon.api;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.passkeysoft.digitalsalon.dto.*;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
-import com.passkeysoft.digitalsalon.persistence.ParticipantManager.ParticipantRecord;
+import com.passkeysoft.digitalsalon.persistence.ParticipantRecord;
 
 import java.sql.SQLException;
 import java.time.Instant;

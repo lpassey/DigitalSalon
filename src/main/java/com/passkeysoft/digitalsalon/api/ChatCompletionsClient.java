@@ -196,6 +196,7 @@ public class ChatCompletionsClient extends AIClient
      * schema. {@code tool_calls} and {@code tool_call_id} carry
      * {@code @JsonInclude(NON_NULL)} so they are absent when not applicable.</p>
      */
+    @JsonIgnoreProperties(ignoreUnknown = true)
     static class ChatMessage
     {
         public String role;
@@ -218,7 +219,6 @@ public class ChatCompletionsClient extends AIClient
             this.role = role;
             this.content = content;
         }
-
     }
 
     /**
@@ -335,6 +335,8 @@ public class ChatCompletionsClient extends AIClient
         public List<ChatChoice> choices;
 
         public ChatUsage        usage;
+
+        public String           system_fingerprint;
     }
 
     /**
@@ -404,14 +406,6 @@ public class ChatCompletionsClient extends AIClient
     // Constants
     // =========================================================================
 
-    /**
-     * Default Chat Completions endpoint. Overridden at construction time
-     * via the model registry — e.g. to point at OpenRouter instead of
-     * OpenAI directly. Never hardcoded in call sites (§4.20).
-     */
-    static final String DEFAULT_CHAT_COMPLETIONS_ENDPOINT =
-            "https://api.openai.com/v1/chat/completions";
-
     private static final int DEFAULT_MAX_TOKENS = 8192;
 
     /**
@@ -445,24 +439,74 @@ public class ChatCompletionsClient extends AIClient
     {
         super( httpClient, programDataDirectory, endpoint, filesEndpoint );
     }
-
-
-    // =========================================================================
-    // AIClient abstract method implementations
-    // =========================================================================
-
+    
+    public static boolean isText(String mimeType)
+    {
+        if (mimeType == null)
+        {
+            return false;
+        }
+        
+        mimeType = mimeType.toLowerCase(Locale.ROOT).trim();
+        
+        // All standard text types
+        if (mimeType.startsWith("text/"))
+        {
+            return true;
+        }
+        
+        switch (mimeType)
+        {
+            // Structured text
+            case "application/json":
+            case "application/ld+json":
+            case "application/xml":
+            case "application/xhtml+xml":
+            case "application/svg+xml":
+            case "application/mathml+xml":
+            case "application/rss+xml":
+            case "application/atom+xml":
+            
+            // Configuration formats (common, though not all officially registered)
+            case "application/yaml":
+            case "application/x-yaml":
+            case "application/toml":
+            case "application/x-toml":
+                
+                // Rich text
+            case "application/rtf":
+                
+                // SQL
+            case "application/sql":
+                
+                // JavaScript
+            case "application/javascript":
+            case "application/ecmascript":
+                
+                // Miscellaneous text formats occasionally encountered
+            case "application/graphql":
+            case "application/x-sh":
+            case "application/x-httpd-php":
+                return true;
+            default:
+                return false;
+        }
+    }
+    
     private String convertPdfToHtml( byte[] fileContent )
     {
         Properties props = new Properties();
         Path tempFile = null;
         String content = "";
+        String transformer = "";
         try
         {
             props.load( DigitalSalon.class.getClassLoader().getResourceAsStream( "tron.properties" ));
+            transformer = props.getProperty( "tools.kreuzberg" );
             tempFile = Files.createTempFile( "kreuzberg-", ".pdf" );
             Files.write( tempFile, fileContent );
             Process process = new ProcessBuilder(
-                    props.getProperty( "tools.kreuzberg" ), "extract",
+                    transformer, "extract",
                     tempFile.toString(),
                     "--layout",
                     "--include-structure", "true",
@@ -485,9 +529,19 @@ public class ChatCompletionsClient extends AIClient
             }
             catch (IOException ignore ) {}
         }
-        return content;
+        return  new StringBuilder()
+                .append( "<html>\n<head>\n<meta name=\"transformer\" content=\"")
+                .append( transformer )
+                .append( "\" />\n</head>\n<body>\n" )
+                .append( content )
+                .append( "</body>\n</html>")
+                .toString();
     }
-
+    
+    // =========================================================================
+    // AIClient abstract method implementations
+    // =========================================================================
+    
     /**
      * Returns the Chat Completions endpoint URL for this client instance.
      *
@@ -580,7 +634,6 @@ public class ChatCompletionsClient extends AIClient
                         credentials.vcsPassword);
                 if (fileContent != null)
                 {
-//                    // Format the file content using the default format from the design doc.
                     String mimetype = getMimeTypeByMagicNumber( fileContent );
                     if (null == mimetype)
                         mimetype = getMimeTypeByExtension( fileRef.localFilePath );
@@ -606,7 +659,7 @@ public class ChatCompletionsClient extends AIClient
                         else
                         {
                             content = convertPdfToHtml( fileContent );
-                            if (content != null)
+                            if (content != null && !content.isBlank())
                             {
                                 // 3. Cache the .html version back to FileStore (best-effort)
                                 writeFileString( htmlFilePath, content,
@@ -614,16 +667,21 @@ public class ChatCompletionsClient extends AIClient
                             }
                         }
                     }
-                    if ( null == content && !mimetype.contains( "text" ))
+                    if (null == content || content.isBlank())
                     {
-                        content = new String( fileContent, StandardCharsets.UTF_8 );
+                        if (isText( mimetype ) || looksLikeText( fileContent ))
+                        {
+                            // TODO: This assumes UTF-8. UTF-16 and other encodings
+                            //  will be misclassified or incorrectly decoded unless
+                            //  encoding detection is added.
+                            content = new String( fileContent, StandardCharsets.UTF_8 );
+                        }
                     }
                     if (null != content)
                     {
                         String formattedContent = "[FILE_BEGIN]\n" +
-                                "name: " + fileRef.localFilePath + "\n" +
-                                "mime-type: " + mimetype + "\n"
-//                            "        encoding: UTF-8\n"
+                                "original-file-name: " + fileRef.localFilePath + "\n" +
+                                "original-mime-type: " + mimetype + "\n"
                                 + "<<<FILE_CONTENT\n" +
                                 content +
                                 "\nFILE_CONTENT>>>\n" +
@@ -636,7 +694,7 @@ public class ChatCompletionsClient extends AIClient
                         // Synthetic assistant acknowledgment -->
                         ChatMessage assistantAck = new ChatMessage();
                         assistantAck.role = "assistant";
-                        assistantAck.content = "File received. I'll process it.";
+                        assistantAck.content = "Attachment recorded.";
                         messages.add( assistantAck );
                     }
                 }
@@ -682,7 +740,6 @@ public class ChatCompletionsClient extends AIClient
                         addedAsNativeToolResult = true;
                     }
                 }
-
                 if ( !addedAsNativeToolResult )
                     exchangeCache.add( exchange );
             }
@@ -691,14 +748,13 @@ public class ChatCompletionsClient extends AIClient
         // Final flush — remaining cached exchanges after the loop ends.
         if (0 != flushCache( exchangeCache, nativeToolResults, messages ))
         {
-            messages.add( new ChatMessage("assistant",
-                    "[0|TEXT|" + modelParticipantId
-                            + "|"
-                            + TRANSCRIPT_TIME_FORMATTER.format( Instant.now() )
-                            + " UTC" + "]\nHistory acknowledged. Awaiting next contribution."));
-            exchangeCache.add( lastExchange );
-            flushCache( exchangeCache, nativeToolResults, messages );
+            messages.add( new ChatMessage( "assistant",
+                    "Historical transcript complete.\n" +
+                            "Awaiting next contribution." ) );
         }
+        exchangeCache.add( lastExchange );
+        flushCache( exchangeCache, nativeToolResults, messages );
+
         // Ensure the first non-system message is user role.
         ensureFirstNonSystemIsUser( messages );
 

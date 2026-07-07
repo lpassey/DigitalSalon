@@ -492,7 +492,7 @@ public abstract class AIClient
         {
             // WARNING: returns null if model name is not found.
             modelParticipantId = new ParticipantManager( programDataDirectory )
-                    .findModelByName( modelName ).participantId;
+                    .findModelByName( modelName ).modelId;
             String requestBody = buildRequestBody( aiRequest, generationConfig,
                     modelName, modelParticipantId, credentials );
 
@@ -626,10 +626,11 @@ public abstract class AIClient
      *                 attribute value
      * @return a {@code <filedata>} XML string; never null
      */
-    protected String fileContentAsText( byte[] bytes, String filename )
+    protected String fileContentAsText( byte[] bytes, String filename, String mimeType )
     {
         String content = new String( bytes, StandardCharsets.UTF_8 );
-        return "<filedata filename=\"" + filename + "\">"
+        return "<filedata filename=\"" + filename + "\" mime-type=\""
+                + mimeType + "\">"
                 + "<![CDATA[" + content + "]]>"
                 + "</filedata>";
     }

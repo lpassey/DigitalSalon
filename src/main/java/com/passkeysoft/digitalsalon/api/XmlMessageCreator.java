@@ -3,7 +3,7 @@ package com.passkeysoft.digitalsalon.api;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.passkeysoft.digitalsalon.dto.*;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
-import com.passkeysoft.digitalsalon.persistence.ParticipantManager.ParticipantRecord;
+import com.passkeysoft.digitalsalon.persistence.ParticipantRecord;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -172,6 +172,8 @@ public class XmlMessageCreator
             ParticipantRecord participant = participantManager.findParticipant( part.participantId );
             if ( null != participant )
                 displayName = participant.participantName;
+            else
+                displayName = "unknown";
         }
         return displayName;
     }
@@ -326,7 +328,7 @@ public class XmlMessageCreator
                 args = (Map<String, Object>) inner;
             for ( Map.Entry<String, Object> entry : args.entrySet() )
             {
-                xml.append( "        <argument name=\"" )
+                xml.append( "<argument name=\"" )
                         .append( entry.getKey() )
                         .append( "\">" )
                         .append( entry.getValue() )

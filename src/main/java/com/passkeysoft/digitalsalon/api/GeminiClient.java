@@ -661,7 +661,6 @@ public class GeminiClient extends AIClient
                 // don't do anything until we get the file contents
                 if (null != fileBytes)
                 {
-                    
                     List<GeminiPart> turn0Parts = new ArrayList<>();
                     String mimeType = MimeTypeDetector.getMimeType(
                             fileBytes,
