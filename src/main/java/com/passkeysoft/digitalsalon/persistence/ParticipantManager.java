@@ -557,13 +557,12 @@ public class ParticipantManager
             
             // Then create the model record
             model = new ModelRecord( programDataDirectory );
-            model.participantId = participantId;
+            model.modelId = participantId;
             model.modelName = modelName;
             model.clientClass = clientClass;
             model.endpoint = endpoint;
             model.filesEndpoint = filesEndpoint;
             model.save();
-            return model.recordId;
         }
         return model.modelId;
     }
@@ -586,7 +585,7 @@ public class ParticipantManager
     {
         ModelRecord dao = new ModelRecord( programDataDirectory );
         int rowsAffected = dao.executeUpdate(
-                "UPDATE models SET client_class = ?, endpoint = ? WHERE record_id = ?",
+                "UPDATE models SET client_class = ?, endpoint = ? WHERE participant_id = ?",
                 clientClass, endpoint, modelId );
         return rowsAffected > 0;
     }
@@ -954,10 +953,11 @@ public class ParticipantManager
         ModelRecord dao = new ModelRecord(programDataDirectory);
         return dao.findWhere(
                 "SELECT * FROM models "
-                        + "WHERE record_id NOT IN ("
-                        + "  SELECT model_id FROM participant_models WHERE participant_id = ?"
+                        + "WHERE models.participant_id NOT IN ("
+                        + "SELECT model_id FROM participant_models WHERE participant_id = ?"
                         + ") "
-                        + "ORDER BY record_id",
+//                        + "ORDER BY participant_id"
+                ,
                 participantId);
     }
     

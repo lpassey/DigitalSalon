@@ -191,6 +191,11 @@ public abstract class Record<T extends Record<T>>
      */
     protected abstract T mapRow( ResultSet resultSet ) throws SQLException;
     
+    protected String getPrimaryKeyColumn()
+    {
+        return "record_id";
+    }
+    
     // -------------------------------------------------------------------------
     // Connection management
     // -------------------------------------------------------------------------
@@ -367,16 +372,14 @@ public abstract class Record<T extends Record<T>>
     
     /**
      * Retrieves all rows from this record type's table, mapped to instances
-     * of the concrete subclass. Rows are returned in {@code record_id}
-     * order, which corresponds to insertion order.
+     * of the concrete subclass.
      *
      * @return a List of all records in the table; empty if none exist
      * @throws SQLException if the query fails
      */
     public List<T> findAll() throws SQLException
     {
-        String sql = "SELECT * FROM " + getTableName()
-                + " ORDER BY record_id";
+        String sql = "SELECT * FROM " + getTableName();
         List<T> results = new ArrayList<>();
         
         try ( Connection connection = openConnection();
@@ -404,7 +407,7 @@ public abstract class Record<T extends Record<T>>
     public Optional<T> findById( int recordId ) throws SQLException
     {
         String sql = "SELECT * FROM " + getTableName()
-                + " WHERE record_id = ?";
+                + " WHERE "+ getPrimaryKeyColumn() + " = ?";
         
         try ( Connection connection = openConnection();
               PreparedStatement statement = connection.prepareStatement( sql ) )

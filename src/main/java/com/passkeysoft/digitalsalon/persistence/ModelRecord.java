@@ -12,8 +12,7 @@ import java.sql.SQLException;
  */
 public class ModelRecord extends Record<ModelRecord>
 {
-    public int modelId;
-    public int participantId;
+    public int modelId;     // defined to be identical to the record_id of the corresponding participant
     public String modelName;
     public String clientClass;     // fully-qualified class name
     // e.g. "ClaudeClient". String, not enum, so
@@ -40,13 +39,17 @@ public class ModelRecord extends Record<ModelRecord>
         return "models";
     }
     
+    protected String getPrimaryKeyColumn()
+    {
+        return "participant_id";
+    }
+    
     @Override
     protected String getCreateTableSql()
     {
         return """
                     CREATE TABLE IF NOT EXISTS models (
-                        record_id    INTEGER PRIMARY KEY AUTOINCREMENT,
-                        participant_id INTEGER REFERENCES participants( record_id ),
+                        participant_id INTEGER PRIMARY KEY REFERENCES participants( record_id ),
                         model_name   TEXT    NOT NULL UNIQUE,
                         client_class TEXT    NOT NULL,
                         endpoint     TEXT    NOT NULL,
@@ -68,7 +71,7 @@ public class ModelRecord extends Record<ModelRecord>
     protected void hydrateInsertStatement( PreparedStatement statement )
             throws SQLException
     {
-        statement.setInt(    1, participantId );
+        statement.setInt(    1, modelId );
         statement.setString( 2, modelName );
         statement.setString( 3, clientClass );
         statement.setString( 4, endpoint );
@@ -85,7 +88,7 @@ public class ModelRecord extends Record<ModelRecord>
                         client_class = ?,
                         endpoint     = ?,
                         files_endpoint = ?
-                    WHERE record_id   = ?
+                    WHERE participant_id   = ?
                     """;
     }
     
@@ -97,7 +100,7 @@ public class ModelRecord extends Record<ModelRecord>
         // is called by model_id. The inherited save() / update() path is
         // not used for ModelRecord; updateModel() calls executeUpdate()
         // directly. This implementation satisfies the abstract contract.
-        statement.setInt( 1, participantId );
+        statement.setInt( 1, modelId );
         statement.setString( 2, modelName );
         statement.setString( 3, clientClass );
         statement.setString( 4, endpoint );
@@ -109,9 +112,8 @@ public class ModelRecord extends Record<ModelRecord>
     protected ModelRecord mapRow( ResultSet resultSet ) throws SQLException
     {
         ModelRecord record  = new ModelRecord( programDataDirectory );
-        record.modelId      = resultSet.getInt(    "record_id" );
-        record.participantId = resultSet.getInt( "participant_id" );
-        record.modelName = resultSet.getString( "model_name" );
+        record.modelId      = resultSet.getInt( "participant_id" );
+        record.modelName    = resultSet.getString( "model_name" );
         record.clientClass  = resultSet.getString( "client_class" );
         record.endpoint     = resultSet.getString( "endpoint" );
         record.filesEndpoint = resultSet.getString( "files_endpoint" );

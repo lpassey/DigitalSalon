@@ -926,7 +926,7 @@ public class ContributionManager
         if ( lower.endsWith( ".json" )) return "application/json";
         if ( lower.endsWith( ".csv" ))  return "text/csv";
         if ( lower.endsWith( ".html" )) return "text/html";
-
+        if (lower.endsWith( ".py" )) return "text/x-python";
         return "application/octet-stream";
     }
 }
