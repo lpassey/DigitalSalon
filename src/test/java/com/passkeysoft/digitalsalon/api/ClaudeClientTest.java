@@ -1079,7 +1079,7 @@ public class ClaudeClientTest
         ContributionRecord r = contributionManager.forHumanStatement(
                 SALON_ID, ALICE_PID,
                 "Please look at this data.",
-                CLAUDE_PID, Path.of( SALON_ID + "/data.csv" ) );
+                CLAUDE_PID, Path.of("data.csv" ) );
         contributionManager.add( r );
         
         AIRequest request = TestSalonFixtures.buildWindowedRequest( 2 );
@@ -1115,8 +1115,8 @@ public class ClaudeClientTest
     {
         ContributionRecord r = contributionManager.forHumanStatement(
                 SALON_ID, ALICE_PID,
-                "What is the main claim?",
-                CLAUDE_PID, UPLOADED_FILE_PATH );
+                "What does the attached script to?",
+                CLAUDE_PID, Path.of("test.py" ));
         contributionManager.add( r );
         
         AIRequest request = TestSalonFixtures.buildWindowedRequest( 2 );
@@ -1185,17 +1185,17 @@ public class ClaudeClientTest
                 .maxOutputTokens( 2048 )
                 .build();
 
-// First call -- populates init cache (consumes response 1).
+        // First call -- populates init cache (consumes response 1).
         AIRequest r1 = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( r1 );
         client.buildRequestBody( r1, config, MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS );
 
-// Second call -- uses cache (consumes response 2).
+        // Second call -- uses cache (consumes response 2).
         AIRequest r2 = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( r2 );
         client.buildRequestBody( r2, config, MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS );
 
-// Third call -- queue is now empty. Init must use cache, not re-fire.
+        // Third call -- queue is now empty. Init must use cache, not re-fire.
         AIRequest r3 = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( r3 );
         String json = assertDoesNotThrow(

@@ -8,6 +8,7 @@ import com.passkeysoft.digitalsalon.dto.AIRequest;
 import com.passkeysoft.digitalsalon.dto.FileReferencePart;  // for javadocs
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
+import com.passkeysoft.digitalsalon.persistence.ParticipantRecord;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -101,7 +102,7 @@ public class TestSalonFixtures
 
     /** The simulated uploaded paper. */
     public static final Path UPLOADED_FILE_PATH =
-            Path.of( "./yaddatest.pdf" );
+            Path.of( "yaddatest.pdf" );
 
 
     // =========================================================================
@@ -110,10 +111,10 @@ public class TestSalonFixtures
 
     public static final int ALICE_PID = 4;
     public static final int BOB_PID = 6;
-    public static final int GEMINI_FLASH_PID = 2;
-    public static final int GEMINI_PRO_PID = 12;
-    public static final int CLAUDE_PID = 1;
-    public static final int OPENAI_PID = 3;
+    public static int GEMINI_FLASH_PID = 2;
+    public static int GEMINI_PRO_PID = 12;
+    public static int CLAUDE_PID = 1;
+    public static int OPENAI_PID = 3;
 
 
     // =========================================================================
@@ -167,7 +168,6 @@ public class TestSalonFixtures
     private static boolean             initialized = false;
     static String targetModel;
     static int targetPid;
-    static String targetDisplayName;
 
     static String getResponseId()
     {
@@ -192,30 +192,30 @@ public class TestSalonFixtures
         
         // Participants — record_id values match the PIDs used throughout
         // TestSalonFixtures and this test class.
-        insertParticipant( CLAUDE_PID,       "claude-sonnet", "Claude Sonnet", ParticipantManager.TYPE_AI );
-        insertParticipant( GEMINI_FLASH_PID, "gemini-flash",  "Gemini Flash",  ParticipantManager.TYPE_AI );
-        insertParticipant( OPENAI_PID,       "gpt-4o",        "GPT-4o",        ParticipantManager.TYPE_AI );
-        insertParticipant( ALICE_PID,        "alice-ashford", "Alice Ashford", ParticipantManager.TYPE_HUMAN );
-        insertParticipant( BOB_PID,          "bob-bergman",   "Bob Bergman",   ParticipantManager.TYPE_HUMAN );
-        insertParticipant( GEMINI_PRO_PID,   "gemini-pro",    "Gemini Pro",    ParticipantManager.TYPE_AI );
+        insertParticipant( CLAUDE_PID,       MODEL_CLAUDE, MODEL_CLAUDE, ParticipantRecord.TYPE_AI );
+        insertParticipant( GEMINI_FLASH_PID, MODEL_GEMINI_FLASH,  MODEL_GEMINI_FLASH, ParticipantRecord.TYPE_AI );
+        insertParticipant( OPENAI_PID,       MODEL_OPENAI,  MODEL_OPENAI, ParticipantRecord.TYPE_AI );
+        insertParticipant( ALICE_PID,        "alice-ashford", "Alice Ashford", ParticipantRecord.TYPE_HUMAN );
+        insertParticipant( BOB_PID,          "bob-bergman",   "Bob Bergman",   ParticipantRecord.TYPE_HUMAN );
+        insertParticipant( GEMINI_PRO_PID, MODEL_GEMINI_PRO, MODEL_GEMINI_PRO, ParticipantRecord.TYPE_AI );
         
         // Models — required for findModel(modelName) used by AIClient.send().
-        pm.addModel( GEMINI_FLASH_PID, MODEL_GEMINI_FLASH, "GeminiClient",
+        /* GEMINI_FLASH_PID = */ pm.addModel( MODEL_GEMINI_FLASH, "GeminiClient",
                 GEMINI_BASE_URL, GEMINI_FILE_BASE_URL );
-        pm.addModel( GEMINI_PRO_PID, MODEL_GEMINI_PRO, "GeminiClient",
+        /* GEMINI_PRO_PID = */ pm.addModel( MODEL_GEMINI_PRO, "GeminiClient",
                 GEMINI_BASE_URL, GEMINI_FILE_BASE_URL );
-        pm.addModel( CLAUDE_PID, MODEL_CLAUDE, "ClaudeClient",
+        /* CLAUDE_PID = */ pm.addModel( MODEL_CLAUDE, "ClaudeClient",
                 "https://api.anthropic.com/v1/messages", "https://api.anthropic.com/v1/files" );
-        pm.addModel( OPENAI_PID, MODEL_OPENAI, "OpenAiClient",
+        /* OPENAI_PID = */ pm.addModel( MODEL_OPENAI, "OpenAiClient",
                 "https://api.openai.com/v1/chat/completions", "https://api.openai.com/v1/files" );
         
         // participant_models — links callers to models with API keys.
         // Assumption: ALICE_PID and BOB_PID are the callers in these tests
         // (the humans invoking the AI models), each getting one default key
         // per model used in GeminiClientTest.
-        pm.addParticipantModel( ALICE_PID, targetModel, "test-api-key", true );
-        pm.addParticipantModel( ALICE_PID, MODEL_GEMINI_PRO,  "test-api-key", true );
-        pm.addParticipantModel( BOB_PID,   targetModel,"test-api-key", true );
+        pm.addParticipantModel( ALICE_PID, targetModel, "","test-api-key", true );
+        pm.addParticipantModel( ALICE_PID, MODEL_GEMINI_PRO, "","test-api-key", false );
+        pm.addParticipantModel( BOB_PID,   targetModel, "","test-api-key", true );
 
         // salon_participants — links participants to SALON_ID with roles.
         // Assumption: Alice is admin (human owner), everyone else is a
@@ -228,19 +228,19 @@ public class TestSalonFixtures
     
     /**
      * Inserts a participant row with an explicit {@code record_id}, bypassing
-     * {@link ParticipantManager#registerParticipant} (which assigns
+     * {@code ParticipantManager#registerParticipant} (which assigns
      * AUTOINCREMENT ids sequentially and cannot produce the fixed, non-
      * contiguous PIDs that TestSalonFixtures relies on).
      */
     private static void insertParticipant( int recordId, String participantId,
             String displayName, String type ) throws Exception
     {
-        ParticipantManager.ParticipantRecord dao =
-                new ParticipantManager.ParticipantRecord( TEST_DATA_DIR );
+        ParticipantRecord dao =
+                new ParticipantRecord( TEST_DATA_DIR );
         dao.ensureTableExists();
         dao.executeUpdate(
                 "INSERT INTO participants "
-                        + "(record_id, participant_id, display_name, participant_type, created_at, is_active) "
+                        + "(record_id, username, display_name, participant_type, created_at, is_active) "
                         + "VALUES (?, ?, ?, ?, ?, 1)",
                 recordId, participantId, displayName, type, System.currentTimeMillis() );
     }
@@ -277,19 +277,16 @@ public class TestSalonFixtures
         {
             targetModel       = MODEL_GEMINI_FLASH;
             targetPid         = GEMINI_FLASH_PID;
-            targetDisplayName = "Gemini Flash";
         }
         else if ( PROVIDER.CLAUDE == provider )
         {
             targetModel       = MODEL_CLAUDE;
             targetPid         = CLAUDE_PID;
-            targetDisplayName = "Claude Sonnet";
         }
         else  // OPENAI
         {
             targetModel       = MODEL_OPENAI;
             targetPid         = OPENAI_PID;
-            targetDisplayName = "GPT-4o";
         }
         
         
@@ -323,7 +320,6 @@ public class TestSalonFixtures
             Files.write( UPLOADED_FILE_PATH, minimalPdf );
         }
 
-        // ContributionManager is now constructed with the salons root directory.
         // All per-salon operations take a salonId parameter.
         contributionManager = new ContributionManager( pm, SALONS_ROOT );
 
@@ -352,7 +348,7 @@ public class TestSalonFixtures
 
     /**
      * Builds a fresh, unhydrated AIRequest covering the full conversation
-     * history (all 14 contributions). The {@link FileReferencePart} in this
+     * history (all 18 contributions). The {@link FileReferencePart} in this
      * request will have {@code fileKey} set to the local file path.
      *
      * @return a fresh AIRequest; never null

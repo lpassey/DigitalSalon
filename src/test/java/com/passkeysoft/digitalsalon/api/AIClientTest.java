@@ -13,7 +13,6 @@ import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
-import java.util.Set;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -21,6 +20,9 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * Unit tests for {@link AIClient#collapseAndBridge(List)} and the
  * provider-neutral XML conversation history schema.
+ *
+ * NOTE: these tests rely on database build by ParticipantManagerTest.java
+ * and ContributionManagerTest.java
  *
  * <p>{@code collapseAndBridge()} is {@code protected} so tests live in
  * the same package. A minimal {@link TestableAIClient} subclass exposes
@@ -139,13 +141,13 @@ public class AIClientTest
 
     /** Participant IDs used in tests. */
     static final String ALICE = "alice-ashford";
-    static final int ALICE_PID = 4;
+    static final int ALICE_PID = 1;
     static final String BOB   = "bob-bergman";
-    static final int BOB_PID = 6;
+    static final int BOB_PID = 3;
     static final String MCP   = "mcp";
     static final int MCP_PID = 0;
     static final String MODEL = "gemini-2.5-flash";
-    static final int MODEL_PID = 2;
+    static final int MODEL_PID = 5;
 
 
     @BeforeAll

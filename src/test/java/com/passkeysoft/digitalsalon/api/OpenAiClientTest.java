@@ -401,7 +401,7 @@ public class OpenAiClientTest
                 MODEL_GPT, 3, FAKE_CREDENTIALS );
 
         Path output = Path.of( "src", "test", "resources", "testdata",
-                "request-openai-chat-full.json" );
+                "salons", "openai-client", "request-openai-chat-full.json" );
         Files.writeString(
                 output,
                 json );
@@ -561,7 +561,8 @@ public class OpenAiClientTest
                         .build(), MODEL_O3, 3, FAKE_CREDENTIALS );
 
         Files.writeString(
-                Path.of( "src", "test", "resources", "testdata", "gemini-client", "request-openai-responses-full.json" ),
+                Path.of( "src", "test", "resources", "testdata",
+                        "salons", "openai-client", "request-openai-responses-full.json" ),
                 json );
 
         assertNotNull( json );

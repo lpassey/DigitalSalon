@@ -89,6 +89,15 @@ public class ChatCompletionsClientTest
     static final UserCredentials TEST_OPENAI_KEY_CREDENTIALS =
             new UserCredentials( "test-openai-key-xyz", null, null );
 
+    /**
+     * Default Chat Completions endpoint. Overridden at construction time
+     * via the model registry — e.g. to point at OpenRouter instead of
+     * OpenAI directly. Never hardcoded in call sites (§4.20).
+     */
+    static final String DEFAULT_CHAT_COMPLETIONS_ENDPOINT =
+            "https://api.openai.com/v1/chat/completions";
+
+
 
     // =========================================================================
     // Simulated Chat Completions API responses
@@ -306,7 +315,7 @@ public class ChatCompletionsClientTest
         client = new ChatCompletionsClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
                 datapath,
-                ChatCompletionsClient.DEFAULT_CHAT_COMPLETIONS_ENDPOINT, null );
+                DEFAULT_CHAT_COMPLETIONS_ENDPOINT, null );
 
     }
 
@@ -319,11 +328,11 @@ public class ChatCompletionsClientTest
     {
         ChatCompletionsClient client = new ChatCompletionsClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ), datapath,
-                ChatCompletionsClient.DEFAULT_CHAT_COMPLETIONS_ENDPOINT, null );
+                DEFAULT_CHAT_COMPLETIONS_ENDPOINT, null );
 
         String url = client.getEndpointUrl( MODEL_ID, "fake-key" );
 
-        assertEquals( ChatCompletionsClient.DEFAULT_CHAT_COMPLETIONS_ENDPOINT, url,
+        assertEquals( DEFAULT_CHAT_COMPLETIONS_ENDPOINT, url,
                 "Default constructor must use the Chat Completions endpoint" );
     }
 
@@ -357,7 +366,7 @@ public class ChatCompletionsClientTest
         ChatCompletionsClient client = new ChatCompletionsClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
                 datapath,
-                ChatCompletionsClient.DEFAULT_CHAT_COMPLETIONS_ENDPOINT, null );
+                DEFAULT_CHAT_COMPLETIONS_ENDPOINT, null );
 
         String urlA = client.getEndpointUrl( "gpt-4o", "key" );
         String urlB = client.getEndpointUrl( "gpt-4.1-turbo", "key" );
@@ -383,13 +392,13 @@ public class ChatCompletionsClientTest
             throws Exception
     {
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
         String json = client.buildRequestBody( request,
                 GenerationConfig.builder().maxOutputTokens( 2048 )
                         .build(), MODEL_ID, 3, FAKE_CREDENTIALS );
 
         writeJsonToFile( json, "request-chat-completions-full.json" );
-        
+
         assertNotNull( json );
         assertTrue( json.contains( "\"model\"" ) );
         assertTrue( json.contains( "\"max_tokens\"" ) );
@@ -409,7 +418,7 @@ public class ChatCompletionsClientTest
             throws Exception
     {
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
         String json = client.buildRequestBody( request,
                 config, MODEL_ID, 3, FAKE_CREDENTIALS );
 
@@ -434,7 +443,7 @@ public class ChatCompletionsClientTest
             throws Exception
     {
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
 
         String json = client.buildRequestBody( request,
                 config, MODEL_ID, 3, FAKE_CREDENTIALS );
@@ -458,7 +467,7 @@ public class ChatCompletionsClientTest
             throws Exception
     {
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
 
         String json = client.buildRequestBody( request,
                 config, MODEL_ID, 3, FAKE_CREDENTIALS );
@@ -483,7 +492,7 @@ public class ChatCompletionsClientTest
             throws Exception
     {
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
 
         String json = client.buildRequestBody( request,
                 config, MODEL_ID, 3, FAKE_CREDENTIALS );
@@ -506,7 +515,7 @@ public class ChatCompletionsClientTest
             throws Exception
     {
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
 
         String json = client.buildRequestBody( request,
                 config, MODEL_ID, 3, FAKE_CREDENTIALS );
@@ -533,7 +542,7 @@ public class ChatCompletionsClientTest
             throws Exception
     {
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
 
         String json = client.buildRequestBody( request,
                 config, MODEL_ID, 3, FAKE_CREDENTIALS );
@@ -562,10 +571,10 @@ public class ChatCompletionsClientTest
             throws Exception
     {
         MockHttpClient mock = MockHttpClient.returning( 200, TEXT_RESPONSE_JSON );
-        ChatCompletionsClient client = new ChatCompletionsClient( mock, datapath, ChatCompletionsClient.DEFAULT_CHAT_COMPLETIONS_ENDPOINT, null );
+        ChatCompletionsClient client = new ChatCompletionsClient( mock, datapath, DEFAULT_CHAT_COMPLETIONS_ENDPOINT, null );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
 
         client.send( request,
                 config,
@@ -589,10 +598,10 @@ public class ChatCompletionsClientTest
     {
         MockHttpClient mock = MockHttpClient.returning( 200, TEXT_RESPONSE_JSON );
         ChatCompletionsClient client = new ChatCompletionsClient( mock, datapath,
-                ChatCompletionsClient.DEFAULT_CHAT_COMPLETIONS_ENDPOINT, null );
+                DEFAULT_CHAT_COMPLETIONS_ENDPOINT, null );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
 
         client.send( request,
                 config,
@@ -733,7 +742,7 @@ public class ChatCompletionsClientTest
             throws Exception
     {
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
 
         AIResponse response = client.send( request,
                 config,
@@ -754,10 +763,10 @@ public class ChatCompletionsClientTest
     {
         ChatCompletionsClient client = new ChatCompletionsClient(
                 MockHttpClient.returning( 401, AUTH_ERROR_JSON ),
-                datapath, ChatCompletionsClient.DEFAULT_CHAT_COMPLETIONS_ENDPOINT, null );
+                datapath, DEFAULT_CHAT_COMPLETIONS_ENDPOINT, null );
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
 
         AIResponse response = client.send( request,
                 config,
@@ -786,8 +795,8 @@ public class ChatCompletionsClientTest
     void uploadFile_chatCompletionsBase_returnsNull()
             throws ProviderFileException
     {
-         String result = client.uploadFile( "Test contents".getBytes( StandardCharsets.UTF_8 ), "paper.pdf" , "fake-key" );
-
+         String result = client.uploadFile( "Test contents".getBytes( StandardCharsets.UTF_8 ),
+                 "paper.pdf" , "fake-key" );
         assertNull( result,
                 "ChatCompletionsClient.uploadFile() must return null — "
                         + "no file storage API at this level" );
@@ -866,7 +875,7 @@ public class ChatCompletionsClientTest
         assertNull( file.expiryTime,
                 "OpenAI files have no expiry — expiryTime must be null" );
     }
-   
+
     // =========================================================================
     // Tests 23-29: Turn-0 file injection
     //
@@ -876,7 +885,7 @@ public class ChatCompletionsClientTest
     //
     // Uses UPLOADED_FILE_PATH from TestSalonFixtures.
     // =========================================================================
-    
+
     /**
      * Verifies that when the ultimate exchange has no FileReferencePart,
      * no turn-0 injection occurs and no [FILE_BEGIN] label appears.
@@ -890,17 +899,17 @@ public class ChatCompletionsClientTest
         // with no file attached.
         AIRequest request = TestSalonFixtures.buildWindowedRequest(1);
         assertNotNull(request);
-        
+
         String json = client.buildRequestBody(request,
                 GenerationConfig.builder().build(),
                 MODEL_ID, OPENAI_PID, FAKE_CREDENTIALS);
-        
+
         assertFalse(json.contains("[FILE_BEGIN]"),
                 "Turn-0 label must not appear when ultimate exchange has no file");
         assertFalse(json.contains("[FILE_END]"),
                 "Turn-0 label must not appear when ultimate exchange has no file");
     }
-    
+
     /**
      * Verifies that when the ultimate exchange contains a FileReferencePart
      * for a PDF, the first message in the output is a user message containing
@@ -917,28 +926,28 @@ public class ChatCompletionsClientTest
                 "Please analyse the methodology in this paper.",
                 OPENAI_PID, UPLOADED_FILE_PATH);
         contributionManager.add(r);
-        
+
         AIRequest request = TestSalonFixtures.buildWindowedRequest(2);
         assertNotNull(request);
-        
+
         String json = client.buildRequestBody(request,
                 GenerationConfig.builder().build(),
                 MODEL_ID, OPENAI_PID, FAKE_CREDENTIALS);
-        
+
         writeJsonToFile(json, "request-chat-completions-turn0-pdf.json");
-        
+
         // Must contain the [FILE_BEGIN] and [FILE_END] delimiters.
         assertTrue(json.contains("[FILE_BEGIN]"),
                 "Turn-0 must contain [FILE_BEGIN] delimiter");
         assertTrue(json.contains("[FILE_END]"),
                 "Turn-0 must contain [FILE_END] delimiter");
-        
+
         // Must contain the metadata headers.
         assertTrue(json.contains("name:"),
                 "Turn-0 must contain name metadata");
         assertTrue(json.contains("mime-type: application/pdf"),
                 "Turn-0 must contain mime metadata");
-        
+
         // The file content must appear between the delimiters.
         // We can't assert on specific extracted text, but we can assert that
         // the <<<FILE_CONTENT and FILE_CONTENT>>> markers are present.
@@ -947,7 +956,7 @@ public class ChatCompletionsClientTest
         assertTrue(json.contains("FILE_CONTENT>>>"),
                 "Turn-0 must contain FILE_CONTENT closing marker");
     }
-    
+
     /**
      * Verifies that when the ultimate exchange contains a FileReferencePart
      * for a non-PDF file, turn 0 uses the same [FILE_BEGIN]/[FILE_END] wrapper
@@ -961,33 +970,33 @@ public class ChatCompletionsClientTest
         // Create a stub CSV file that readFileBytes() can read.
         Path csvPath = SALONS_ROOT.resolve(SALON_ID).resolve("data.csv");
         Files.writeString(csvPath, "col1,col2\nval1,val2\n", StandardCharsets.UTF_8);
-        
+
         ContributionRecord r = contributionManager.forHumanStatement(
                 SALON_ID, ALICE_PID,
                 "Please look at this data.",
-                OPENAI_PID, Path.of(SALON_ID + "/data.csv"));
+                OPENAI_PID, Path.of("data.csv"));
         contributionManager.add(r);
-        
+
         AIRequest request = TestSalonFixtures.buildWindowedRequest(2);
         assertNotNull(request);
-        
+
         String json = client.buildRequestBody(request,
                 GenerationConfig.builder().build(),
                 MODEL_ID, OPENAI_PID, FAKE_CREDENTIALS);
-        
+
         writeJsonToFile(json, "request-chat-completions-turn0-csv.json");
-        
+
         // Must contain the [FILE_BEGIN] and [FILE_END] delimiters.
         assertTrue(json.contains("[FILE_BEGIN]"),
                 "Turn-0 must contain [FILE_BEGIN] delimiter");
         assertTrue(json.contains("[FILE_END]"),
                 "Turn-0 must contain [FILE_END] delimiter");
-        
+
         // The file content must appear.
         assertTrue(json.contains("col1,col2"),
                 "CSV file content must appear in the turn-0 message");
     }
-    
+
     /**
      * Verifies that when a file is injected at turn 0, the annotation
      * "The following text references the file" appears in the ultimate exchange
@@ -1001,23 +1010,23 @@ public class ChatCompletionsClientTest
     {
         ContributionRecord r = contributionManager.forHumanStatement(
                 SALON_ID, ALICE_PID,
-                "What is the main claim?",
-                OPENAI_PID, Path.of( "./paper.txt" ));
+                "What does this script do?",
+                OPENAI_PID, Path.of( "test.py" ));
         contributionManager.add(r);
-        
+
         AIRequest request = TestSalonFixtures.buildWindowedRequest(2);
         assertNotNull(request);
-        
+
         String json = client.buildRequestBody(request,
                 GenerationConfig.builder()
                         .instruction( DEFAULT_SYSTEM_INSTRUCTION )
                         .build(),
                 MODEL_ID, OPENAI_PID, FAKE_CREDENTIALS);
-        
+
         assertTrue(json.contains("referenced-files: "),
                 "Ultimate exchange must carry 'The following text references the file' annotation");
     }
-    
+
     /**
      * Verifies that turn-0 file injection appears before the system instruction
      * in the messages array.
@@ -1032,14 +1041,14 @@ public class ChatCompletionsClientTest
                 "Review section 2.",
                 OPENAI_PID, UPLOADED_FILE_PATH );
         contributionManager.add(r);
-        
+
         AIRequest request = TestSalonFixtures.buildFullRequest();
         assertNotNull(request);
-        
+
         String json = client.buildRequestBody(request,
                 GenerationConfig.builder()
                         .instruction( OpenAI_INSTRUCTION )
-                        .instruction( "## SALON INSTRUCTIONS\n'n" + DEFAULT_SYSTEM_INSTRUCTION )
+                        .instruction( "## SALON INSTRUCTIONS\n" + DEFAULT_SYSTEM_INSTRUCTION )
                         .instruction( new ParticipantManager( TEST_DATA_DIR )
                                 .buildRosterInstruction( SALON_ID ) )
                         .seed( 55 )
@@ -1048,14 +1057,14 @@ public class ChatCompletionsClientTest
                         .reasoningEffort( GenerationConfig.ReasoningEffort.MEDIUM )
                         .build(),
                 MODEL_ID, OPENAI_PID, FAKE_CREDENTIALS);
-        
+
         writeJsonToFile( json, "request-openai-full.json" );
-        
+
         // Find the positions of [FILE_BEGIN] and "system" role.
         int fileBeginIdx = json.indexOf("[FILE_BEGIN]");
         int systemIdx = json.indexOf("\"role\":\"system\"");
         int userIdx = json.indexOf("<<<");
-        
+
         // systemIdx may be -1 if there's no system message; handle that case.
         if (systemIdx > 0)
         {
@@ -1073,12 +1082,12 @@ public class ChatCompletionsClientTest
                     "[FILE_BEGIN] must be present");
         }
     }
-    
-    
+
+
     // -------------------------------------------------------------------------
     // Helper — pretty-print JSON to file
     // -------------------------------------------------------------------------
-    
+
     private static void writeJsonToFile( String rawJson, String filename )
             throws Exception
     {

@@ -518,8 +518,6 @@ public class GeminiClientTest
 
         GeminiClient mockClient = new GeminiClient( mock, TEST_DATA_DIR, GEMINI_BASE_URL, GEMINI_FILE_BASE_URL );
 
-//        AIRequest request = TestSalonFixtures.buildFullRequest();
-
         AIResponse response = assertDoesNotThrow(
                 () -> mockClient.send( request, defaultConfig,
                         MODEL_GEMINI_FLASH, FAKE_CREDENTIALS ) );
@@ -557,9 +555,6 @@ public class GeminiClientTest
         };
 
         GeminiClient mockClient = new GeminiClient( mock, TEST_DATA_DIR, GEMINI_BASE_URL, GEMINI_FILE_BASE_URL );
-
-//        AIRequest request = TestSalonFixtures.buildFullRequest();
-
         AIResponse response = assertDoesNotThrow(
                 () -> mockClient.send( request, defaultConfig,
                         MODEL_GEMINI_FLASH, FAKE_CREDENTIALS ) );
@@ -685,8 +680,6 @@ public class GeminiClientTest
         // When the ultimate exchange contains a FileReferencePart the mandatory
         // annotation "The following text references" must appear in the
         // corresponding target-exchange user-role turn (not turn 0).
-//        AIRequest request = TestSalonFixtures.buildFullRequest();
-        
         String json = client.buildRequestBody( request, defaultConfig,
                 MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, TEST_API_KEY_CREDENTIALS );
         
