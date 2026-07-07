@@ -86,7 +86,7 @@ public class Acknowledgement
         this.originalFileName = contribution.localFilePath;
         content.append( contribution.getUtterance() );
         this.fullContent = content.toString();
-        this.contributionRecordId = contribution.recordId;
+        this.contributionRecordId = contribution.contributionId;
         this.participantId        = contribution.participantId;
         this.displayName          = displayName;
         this.timestamp            = contribution.timestamp;
