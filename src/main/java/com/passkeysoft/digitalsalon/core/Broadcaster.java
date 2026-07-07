@@ -31,4 +31,6 @@ public interface Broadcaster
      *                         may be empty
      */
     void broadcast( List<Acknowledgement> acknowledgements );
+
+    void sendError( String salonId, int participantId, String message );
 }

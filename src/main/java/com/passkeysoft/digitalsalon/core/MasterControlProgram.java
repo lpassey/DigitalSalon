@@ -4,7 +4,7 @@ import com.passkeysoft.digitalsalon.api.AIClient;
 import com.passkeysoft.digitalsalon.api.ClientInstantiationException;
 import com.passkeysoft.digitalsalon.dto.*;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager.SalonParticipantRecord;
-import com.passkeysoft.digitalsalon.persistence.ParticipantManager.ModelRecord;
+import com.passkeysoft.digitalsalon.persistence.ModelRecord;
 import com.passkeysoft.digitalsalon.persistence.ContributionManager;
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
@@ -136,36 +136,28 @@ public class MasterControlProgram
      * are added in a subsequent iteration.</p>
      *
      * @param submission the pending submission to persist
-     * @return the assigned {@code record_id}, or {@code -1} on failure
+     * @return the assigned {@code record_id
      */
     public int contribute( Submission submission )
+            throws SQLException, IOException
     {
-        try
-        {
-            Path filePath = ( submission.fileNames != null )
-                    ? Path.of( submission.fileNames.getFirst() )
-                    : null;
+        Path filePath = (submission.fileNames != null)
+                ? Path.of( submission.fileNames.getFirst() )
+                : null;
 
-            ModelRecord model = participantManager.findModel( submission.modelId );
-            ContributionRecord record = contributionManager.forHumanStatement(
-                    submission.salonId,
-                    submission.participantId,
-                    submission.utterance,
-                    null == model ? 0 : model.participantId,
-                    filePath );
+        ModelRecord model = participantManager.findModelByName( submission.modelId );
+        ContributionRecord record = contributionManager.forHumanStatement(
+                submission.salonId,
+                submission.participantId,
+                submission.utterance,
+                null == model ? 0 : model.modelId,
+                filePath );
 
-            if ( submission.customInstruction != null )
-                record.customInstruction = submission.customInstruction;
+        if (null != submission.customInstruction)
+            record.customInstruction = submission.customInstruction;
 
-            contributionManager.add( record );
-            return record.recordId;
-        }
-        catch ( SQLException | IOException ex )
-        {
-            System.err.println( "MasterControlProgram.contribute: failed to persist contribution: "
-                    + ex.getMessage() );
-            return -1;
-        }
+        contributionManager.add( record );
+        return record.contributionId;
     }
 
     /**
@@ -178,13 +170,12 @@ public class MasterControlProgram
     void processSubmission( Submission submission )
             throws SQLException, IOException
     {
-        int recordId = contribute( submission );
-        if ( recordId < 0 )
-            return;   //TODO: contribute() already logged the failure, but did it record the scar?
-
         try
         {
-            List<Acknowledgement> acks =
+            // Save the user contribution and broadcast the acknowledgement.
+            int recordId = contribute( submission );
+
+             List<Acknowledgement> acks =
                     contributionManager.acknowledge( submission.salonId, -1, 0 );
             queuer.broadcast( acks );
         }
@@ -193,7 +184,11 @@ public class MasterControlProgram
             System.err.println(
                     "MasterControlProgram.processSubmission: acknowledge failed: "
                             + ex.getMessage() );
+            queuer.sendError( submission.salonId, submission.participantId,
+                    ex.getMessage() );
+            return;
         }
+        // If the submission also has a modelId send a new context to the selected mode.
         if ( null != submission.modelId ) try
         {
             prompt( submission );
@@ -296,10 +291,10 @@ public class MasterControlProgram
             throws SQLException, IOException, ClientInstantiationException
     {
         InvocationContext invocation = participantManager.getInvocationForModel(
-                submission.participantId, submission.modelId );
-        int modelParticipantId = null == participantManager.findModel( submission.modelId )
+                submission.participantId, submission.modelId, null );
+        int modelParticipantId = null == participantManager.findModelByName( submission.modelId )
                              ? 0
-                             : participantManager.findModel( submission.modelId ).participantId;
+                             : participantManager.findModelByName( submission.modelId ).modelId;
         AIResponse response;
         if (null == invocation)
         {
@@ -315,7 +310,7 @@ public class MasterControlProgram
             return;
         }
         AIClient llm = clientCache.get( submission.modelId );
-        if ( null == llm )
+        if (null == llm)
         {
             llm = AIClient.forModel( submission.modelId,
                     "com.passkeysoft.digitalsalon.api." + invocation.clientClass,
@@ -357,7 +352,7 @@ public class MasterControlProgram
          */
         ContributionRecord aiContribution = contributionManager.forAiResponse(
                 submission.salonId,
-                participantManager.findModel( response.modelId ).participantId,
+                participantManager.findModelByName( response.modelId ).modelId,
                 response );
         contributionManager.add( aiContribution );
         List<Acknowledgement> acks =

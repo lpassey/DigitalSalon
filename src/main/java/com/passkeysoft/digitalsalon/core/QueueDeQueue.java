@@ -75,6 +75,9 @@ public class QueueDeQueue implements Broadcaster
         tron.broadcast( acks );
     }
 
+    @Override
+    public void sendError( String salonId, int participantId, String message ) { tron.sendError( salonId, participantId, message );}
+
     // -------------------------------------------------------------------------
     // Submit
     // -------------------------------------------------------------------------
