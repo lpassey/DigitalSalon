@@ -2,10 +2,7 @@ package com.passkeysoft.digitalsalon.core;
 
 import com.passkeysoft.digitalsalon.api.MockAIClient;
 import com.passkeysoft.digitalsalon.dto.*;
-import com.passkeysoft.digitalsalon.persistence.ContributionManager;
-import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
-import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
-import com.passkeysoft.digitalsalon.persistence.ToolDefinitionManager;
+import com.passkeysoft.digitalsalon.persistence.*;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -91,13 +88,19 @@ public class MasterControlProgramTest
 
     private static List<Acknowledgement> lastBroadcast;
     static private ParticipantManager pm;
-    
+
     static class MockTron implements TronFacade
     {
         @Override
         public void broadcast( List<Acknowledgement> acknowledgements )
         {
             lastBroadcast = acknowledgements;
+        }
+
+        @Override
+        public void sendError( String salonId, int participantId, String message )
+        {
+
         }
 
         @Override
@@ -131,13 +134,13 @@ public class MasterControlProgramTest
         }
         // Add model as participant
         ParticipantManager pm = new ParticipantManager( PROGRAM_DATA_DIR );
-        MODEL_ID = pm.registerParticipant( MODEL_CLAUDE, null,
-                MODEL_CLAUDE, null, null, ParticipantManager.TYPE_AI );
+//        MODEL_ID = pm.registerAiParticipant( MODEL_CLAUDE );
+        
         // and model type and participantId.
-        pm.addModel( MODEL_ID, MODEL_CLAUDE, "MockAIClient", ENDPOINT, ANTHROPIC_FILES_ENDPOINT );
-        PARTICIPANT_ID = pm.registerParticipant( "alice-ashford", "password",
+        MODEL_ID = pm.addModel(  MODEL_CLAUDE, "MockAIClient", ENDPOINT, ANTHROPIC_FILES_ENDPOINT );
+        PARTICIPANT_ID = pm.registerHumanParticipant( "alice-ashford", "password",
                 "Alice Ashford", "alice@example.com", null, "HUMAN" );
-        pm.addParticipantModel( PARTICIPANT_ID, MODEL_CLAUDE, API_KEY, true );
+        pm.addParticipantModel( PARTICIPANT_ID, MODEL_CLAUDE, "", API_KEY, true );
         pm.addSalonParticipant( SALON_ID, PARTICIPANT_ID, null, null,
                 ParticipantManager.SalonParticipantRecord.ROLE_PARTICIPANT );
     }
@@ -155,9 +158,9 @@ public class MasterControlProgramTest
         mcp = new MasterControlProgram(
                 PROGRAM_DATA_DIR,
                 "salons");
-        
+
         pm = new ParticipantManager( PROGRAM_DATA_DIR );
-        
+
         assertNotNull( mcp,
                 "MasterControlProgram must be non-null after construction" );
         QueueDeQueue qdq = new QueueDeQueue( new MockTron(), mcp );
@@ -171,6 +174,7 @@ public class MasterControlProgramTest
     @Test
     @Order( 2 )
     void contribute_textOnlySubmission_returnsPositiveRecordId()
+            throws SQLException, IOException
     {
         Submission submission = new Submission(
                 SALON_ID,
@@ -195,6 +199,7 @@ public class MasterControlProgramTest
     @Test
     @Order( 3 )
     void contribute_secondSubmission_returnsHigherRecordId()
+            throws SQLException, IOException
     {
         Submission submission = new Submission(
                 SALON_ID,
@@ -219,6 +224,7 @@ public class MasterControlProgramTest
     @Test
     @Order( 4 )
     void contribute_submissionWithModelId_persistsModelId()
+            throws SQLException, IOException
     {
         Submission submission = new Submission(
                 SALON_ID,
@@ -332,7 +338,7 @@ public class MasterControlProgramTest
         ContributionManager cm = new ContributionManager( pm, SALONS_ROOT );
         List<ContributionRecord> contribution = cm.findMostRecentCurrent(
                 SALON_ID, 1 );
-        assertEquals( contribution.getFirst().recordId, recordId );
+        assertEquals( contribution.getFirst().contributionId, recordId );
         assertNotNull( contribution.getFirst().responseId);
     }
 
@@ -416,7 +422,7 @@ public class MasterControlProgramTest
         lastBroadcast = null;
         MockAIClient.lastConfig = null;
         ParticipantManager pm = new ParticipantManager( PROGRAM_DATA_DIR );
-        pm.addParticipantModel( PARTICIPANT_ID, MODEL_CLAUDE, "phony key", true );
+        pm.addParticipantModel( PARTICIPANT_ID, MODEL_CLAUDE, "backup", "phony key", true );
         mcp.processSubmission( new Submission(
                 SALON_ID,
                 PARTICIPANT_ID,
