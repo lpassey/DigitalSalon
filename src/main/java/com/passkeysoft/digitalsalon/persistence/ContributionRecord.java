@@ -90,7 +90,7 @@ public class ContributionRecord extends Record<ContributionRecord>
     // -------------------------------------------------------------------------
 
     public int contributionId;
-    
+
     /**
      * The participant who authored this contribution.
      * {@link #SYSTEM_PARTICIPANT_ID} for system-originated tool results
@@ -312,7 +312,9 @@ public class ContributionRecord extends Record<ContributionRecord>
      */
     public boolean isToolResult()
     {
-        return toolCallName != null && 0 == participantId && null == responseId;
+        return toolCallName != null
+//                && 0 == participantId
+                && null == responseId;
     }
 
     /**
@@ -443,7 +445,7 @@ public class ContributionRecord extends Record<ContributionRecord>
         if ( groundingMetadata == null )
             return;
 
-        String blobName = participantId + "_" + timestamp + ".grounding.json";
+        String blobName = participantId + "_" + timestamp + ".grounding.txt";
         try
         {
             Files.writeString(

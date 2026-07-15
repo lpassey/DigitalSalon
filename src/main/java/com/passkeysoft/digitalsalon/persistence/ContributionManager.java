@@ -3,6 +3,7 @@ package com.passkeysoft.digitalsalon.persistence;
 import com.passkeysoft.digitalsalon.dto.*;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
@@ -12,6 +13,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 
+import static com.passkeysoft.digitalsalon.persistence.ContributionRecord.INLINE_CONTENT_THRESHOLD_BYTES;
 import static com.passkeysoft.digitalsalon.persistence.ContributionRecord.SYSTEM_PARTICIPANT_ID;
 
 /**
@@ -263,7 +265,7 @@ public class ContributionManager
      * @throws IOException  if the utterance blob file cannot be written
      * @throws SQLException if the database cannot be initialized
      */
-    public ContributionRecord forAiResponse( String salonId, int modelParticipant,
+    public ContributionRecord forAiResponse( String salonId, int modelParticipant,  // modelParticipant is probably unnecessary.
             AIResponse response )
             throws SQLException, IOException
     {
@@ -300,14 +302,16 @@ public class ContributionManager
             String toolCallName,
             String toolCallId,
             String toolParameters,
+            String utterance,
             String responseId )
-            throws SQLException
+            throws SQLException, IOException
     {
         ContributionRecord record = new ContributionRecord( salonsRootDirectory.resolve( salonId ) );
         record.participantId  = participantId;
         record.toolCallName   = toolCallName;
         record.toolCallId     = toolCallId;
         record.toolParameters = toolParameters;
+        record.setUtterance( utterance );
         record.modelId        = SYSTEM_PARTICIPANT_ID;
         record.responseId     = responseId;
         return record;
@@ -345,14 +349,22 @@ public class ContributionManager
         record.participantId  = participantId;
         record.toolCallName   = toolName;
         record.toolCallId     = toolCallId;
-        record.toolParameters = toolResultJson;
+        if (null != toolResultJson && toolResultJson.getBytes( StandardCharsets.UTF_8 ).length
+                <= INLINE_CONTENT_THRESHOLD_BYTES )
+        {
+            record.toolParameters    = toolResultJson;
+        }
+        else
+        {
+            record.setGroundingMetadata( toolResultJson );
+            record.toolParameters = "";
+        }
         record.setUtterance( utteranceText );
 
         if ( filePath != null )
         {
             record.localFilePath    = filePath.toString();
         }
-
         return record;
     }
 
@@ -403,14 +415,15 @@ public class ContributionManager
      * @return true if the contribution was successfully persisted
      * @throws SQLException if the database insert fails
      */
-    public boolean add( ContributionRecord contribution )
+    public int add( ContributionRecord contribution )
             throws SQLException
     {
         if ( contribution.recordId != -1 )
-            return false;
+            return contribution.contributionId;
 
         contribution.save();
-        return contribution.recordId > 0;
+        contribution.contributionId = contribution.recordId;
+        return contribution.recordId;
     }
 
 
@@ -801,17 +814,23 @@ public class ContributionManager
         Instant    timestamp       = Instant.ofEpochMilli( contribution.timestamp );
         int        contributionId  = contribution.recordId;
         List<Part> parts           = new ArrayList<>();
-
+        String text = contribution.getUtterance();
+        String name = participantManager.getParticipantName( contribution.participantId );
         if ( contribution.isToolCall() )
         {
+            if (null != text && !text.isBlank())
+            {
+                parts.add( new TextPart( contribution.participantId, name, timestamp, contributionId, text  ));
+            }
             parts.add( new ToolCallPart(
                     contribution.participantId,
-                    participantManager.getParticipantName( contribution.participantId ),
+                    name,
                     timestamp,
                     contributionId,
                     contribution.toolCallId,
                     contribution.toolCallName,
-                    contribution.toolParameters ) );
+                    contribution.toolParameters,
+                    contribution.getUtterance()) );
         }
         else if ( contribution.isToolResult() )
         {
@@ -848,6 +867,22 @@ public class ContributionManager
                         InstructionPart.Scope.CUSTOM ) );
             }
 
+            if (contribution.hasGrounding())
+            {
+                AiResponsePart part =
+                    new AiResponsePart(
+                        contribution.participantId,
+                        participantManager.getParticipantName( contribution.participantId ),
+                        timestamp,
+                        contributionId,
+                        contribution.getGroundingMetadata(),
+                        contribution.modelId,
+                        contribution.thoughtSignature,
+                        contribution.responseId,
+                        contribution.failureReason);
+                part.setGrounding();
+                parts.add( part );
+            }
             StringBuilder utterance = new StringBuilder();
             if (null != contribution.failureReason
                     && !contribution.failureReason.isBlank())
