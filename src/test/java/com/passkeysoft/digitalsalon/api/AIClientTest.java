@@ -2,6 +2,7 @@ package com.passkeysoft.digitalsalon.api;
 
 import com.passkeysoft.digitalsalon.dto.*;
 import com.passkeysoft.digitalsalon.svn.FileStore;
+import java.io.File;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -53,8 +54,6 @@ public class AIClientTest
 {
     static final Path datapath =  Path.of( "src", "test", "resources", "testdata");
 
-    static FileStore reader = FileStore.build( datapath, null, null );
-
     // -------------------------------------------------------------------------
     // Minimal concrete AIClient subclass for testing protected methods
     // -------------------------------------------------------------------------
@@ -88,26 +87,27 @@ public class AIClientTest
         {
             throw new UnsupportedOperationException( "stub" );
         }
-        
+
         @Override
         public void deleteFile( String fileReference, String apiKey )
         {
-        
+
         }
-        
+
         @Override
         protected String buildRequestBody( AIRequest        aiRequest,
                                            GenerationConfig generationConfig,
                                            String           modelId,
                                            int  modelParticipantId,
-                                           UserCredentials  credentials )
+                                           String apiKey,
+                                            FileStore fileStore )
         {
             throw new UnsupportedOperationException( "stub" );
         }
 
         @Override
-        protected AIResponse parseResponse( HttpResponse<String> httpResponse,
-                                            int participantModelId, String modelId )
+        protected List<AIResponsePair> parseResponse( HttpResponse<String> httpResponse,
+                                            int participantModelId, String modelId, FileStore fileStore )
         {
             throw new UnsupportedOperationException( "stub" );
         }
@@ -312,7 +312,7 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange( List.of( new ToolCallPart( MODEL_PID, MODEL, timestamp, 5, "tc-001", "ReadFile",
-                        "{\"path\":\"appendix.pdf\"}"  ))));
+                        "{\"path\":\"appendix.pdf\"}", ""  ))));
 
         String xmlString = client.collapse( exchanges );
 
@@ -356,7 +356,7 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange( new ToolCallPart( MODEL_PID, MODEL, timestamp, 5, "ReadFile", "tc-001",
-                        "{\"path\":\"appendix.pdf\"}"  )),
+                        "{\"path\":\"appendix.pdf\"}", ""  )),
                 new Exchange( new ToolResultPart( MCP_PID, MCP, timestamp, 6, "ReadFile", "tc-001",
                         "Appendix A content...", false )));
 
@@ -422,7 +422,7 @@ public class AIClientTest
                         new FileReferencePart( ALICE_PID, ALICE, timestamp, 2, "/salon/paper.pdf", "application/pdf" ),
                         new TextPart( ALICE_PID, ALICE, timestamp, 2, "Here is the paper." ))),
                 new Exchange( new ToolCallPart( MODEL_PID, MODEL, timestamp, 3, "ReadFile", "tc-002",
-                        "{\"path\":\"paper.pdf\"}" )),
+                        "{\"path\":\"paper.pdf\"}", "" )),
                 new Exchange( new ToolResultPart( MCP_PID, MCP, timestamp, 4, "ReadFile", "tc-002",
                         "File contents...", false )));
 
@@ -453,17 +453,20 @@ public class AIClientTest
         @Override protected String getEndpointUrl( String m, String k ) { return ""; }
         @Override public String uploadFile( byte[] b, String p, String k ) { return null; }
         @Override public List<ProviderFile> getFileList( String k ) { return List.of(); }
-        
+
         @Override
         public void deleteFile( String fileReference, String apiKey )
         {
-        
+
         }
-        
+
         @Override protected String buildRequestBody( AIRequest r, GenerationConfig c,
-                String m, int p, UserCredentials k ) { return ""; }
-        @Override protected AIResponse parseResponse( HttpResponse<String> b, int participantModelId, String m )
+                String m, int p, String k, FileStore f ) { return ""; }
+
+        @Override protected List<AIResponsePair> parseResponse( HttpResponse<String> b,
+                int participantModelId, String m, FileStore f )
         { return null; }
+
         @Override protected java.net.http.HttpRequest buildHttpRequest(
                 String b, String m, String k ) { return null; }
     }
@@ -487,16 +490,18 @@ public class AIClientTest
         { return receivedEndpoint != null ? receivedEndpoint : ""; }
         @Override public String uploadFile( byte[] b, String p, String k ) { return null; }
         @Override public List<ProviderFile> getFileList( String k ) { return List.of(); }
-        
+
         @Override
         public void deleteFile( String fileReference, String apiKey )
         {
-        
+
         }
-        
+
         @Override protected String buildRequestBody( AIRequest r, GenerationConfig c,
-                String m, int p, UserCredentials k ) { return ""; }
-        @Override protected AIResponse parseResponse( HttpResponse<String> b, int participantModelId, String m ) { return null; }
+                String m, int p, String k, FileStore f ) { return ""; }
+
+        @Override protected List<AIResponsePair> parseResponse( HttpResponse<String> b,
+                int participantModelId, String m, FileStore f ) { return null; }
         @Override protected java.net.http.HttpRequest buildHttpRequest(
                 String b, String m, String k ) { return null; }
     }
