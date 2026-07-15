@@ -8,8 +8,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 import com.passkeysoft.digitalsalon.svn.FileStore;
-import java.io.IOException;
-import java.sql.SQLException;
 import java.util.List;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -278,7 +276,7 @@ public class ClaudeClientTest
 
     private static final String SALON_ID = "claude-client";
 
-    /**
+    /* *
      * GenerationConfig with NO system instructions -- used in tests that
      * exercise buildRequestBody() directly. Passing empty instructions
      * suppresses ensureInitExchange() without needing a subclass override,
@@ -878,9 +876,10 @@ public class ClaudeClientTest
         GenerationConfig multiConfig = GenerationConfig.builder()
                 .instruction( DEFAULT_SYSTEM_INSTRUCTION )
                 .instruction( "Focus exclusively on falsifiability." )
-                .instruction( "Participants in this Salon:\n"
-                        + "- alice-ashford (Alice Ashford, MD, infectious disease, Salon admin)\n"
-                        + "- bob-bergman (Bob Bergman, A really friendly guy)" )
+                .instruction( """
+                        Participants in this Salon:
+                        - alice-ashford (Alice Ashford, MD, infectious disease, Salon admin)
+                        - bob-bergman (Bob Bergman, A really friendly guy)""" )
                 .maxOutputTokens( 2048 )
                 .build();
 
@@ -1405,9 +1404,8 @@ public class ClaudeClientTest
                     MODEL_ID, fileReader );
 
             ContributionRecord r;
-            for (int i = 0; i < responses.size(); i++)
+            for (AIResponsePair pair : responses)
             {
-                AIResponsePair pair = responses.get( i );
                 AIResponse response = pair.assistantTurn;
                 if (null != response.toolCallId && !response.toolCallId.isBlank())
                 {
