@@ -31,7 +31,7 @@ public class XmlMessageCreator
     // -------------------------------------------------------------------------
     // Public API
     // -------------------------------------------------------------------------
-    
+
     /**
      * Produces a provider-neutral XML representation of a sequence of
      * Exchanges that cannot be passed directly to the target model as
@@ -65,14 +65,14 @@ public class XmlMessageCreator
     {
         StringBuilder xml = new StringBuilder();
         xml.append( "<conversation>\n" );
-        
+
         for ( Exchange exchange : exchanges )
         {
             // --- Collect parts by type within this Exchange ---
             List<FileReferencePart> fileRefs   = new ArrayList<>();
-            TextPart                textPart   = null;
+            List<TextPart>          textParts   = new ArrayList<>();
             List<Part>              otherParts = new ArrayList<>();
-            
+
             for ( Part part : exchange.parts )
             {
                 if ( part instanceof FileReferencePart frp )
@@ -82,30 +82,30 @@ public class XmlMessageCreator
                     otherParts.add( rp );
                 }
                 else if ( part instanceof TextPart tp )
-                    textPart = tp;
+                    textParts.add( tp );
                 else
                     otherParts.add( part );
             }
-            
+
             // --- Emit non FILE+TEXT parts ---
             for ( Part part : otherParts ) try
             {
                 appendMessageElement( xml, part, participantManager );
             }
             catch ( SQLException ignore ) {}
-            
+
             // --- Emit combined FILE+TEXT message if any file refs present ---
             if ( !fileRefs.isEmpty() )
             {
                 // Use existing text if present; synthesize if not.
-                String text = (textPart != null)
-                              ? textPart.text
+                String text = (!textParts.isEmpty() )
+                              ? textParts.getFirst().text
                               : "A file was uploaded.";
-                
+
                 // Attribution comes from the text part if present,
                 // otherwise from the first file ref part.
-                Part attribution = (textPart != null)
-                                   ? textPart
+                Part attribution = (!textParts.isEmpty())
+                                   ? textParts.getFirst()
                                    : fileRefs.getFirst();
                 try
                 {
@@ -113,17 +113,18 @@ public class XmlMessageCreator
                 }
                 catch ( SQLException ignore ) {}
             }
-            else if ( textPart != null ) try
+            else if ( !textParts.isEmpty()) try
             {
-                // Plain text message — no file references in this Exchange.
-                appendMessageElement( xml, textPart, participantManager );
+                for (TextPart textPart : textParts )
+                    // Plain text message — no file references in this Exchange.
+                    appendMessageElement( xml, textPart, participantManager );
             }
             catch ( SQLException ignore ) {}
         }
         xml.append( "</conversation>" );
         return xml.toString();
     }
-    
+
     /**
      * Formats a Part as a complete XML {@code <message>} element.
      *
@@ -152,11 +153,11 @@ public class XmlMessageCreator
         catch ( SQLException ignore ) {}
         return sb.toString();
     }
-    
+
     // -------------------------------------------------------------------------
     // Private helpers
     // -------------------------------------------------------------------------
-    
+
     /**
      * Resolves a participantId to a display name via the ParticipantManager.
      * Returns {@code "mcp"} for participantId <= 0 or if the participant
@@ -177,7 +178,7 @@ public class XmlMessageCreator
         }
         return displayName;
     }
-    
+
     /**
      * Appends a combined file-and-text {@code <message>} element.
      * {@code <file-name>} children appear first (in encounter order),
@@ -203,7 +204,7 @@ public class XmlMessageCreator
                 .append( " participant=\"" ).append( getParticipantName( attribution, participantManager ) ).append( "\"" )
                 .append( " timestamp=\"" ).append( attribution.timestamp ).append( "\"" )
                 .append( ">\n" );
-        
+
         // File references first, text last.
         for ( FileReferencePart fileRef : fileRefs )
         {
@@ -212,11 +213,11 @@ public class XmlMessageCreator
                     .append( fileRef.localFilePath )
                     .append( "</file-name></file-reference>\n" );
         }
-        
+
         xml.append( "<![CDATA[" ).append( text ).append( "]]>\n" );
         xml.append( "</message>\n" );
     }
-    
+
     /**
      * Appends a single {@code <message>} element to the XML buffer for the
      * given Part. The element type and child elements are determined by the
@@ -238,7 +239,7 @@ public class XmlMessageCreator
                 .append( " participant=\"" ).append( getParticipantName( part, participantManager ) ).append( "\"" )
                 .append( " timestamp=\"" ).append( part.timestamp.toString() ).append( "\"" )
                 .append( ">\n" );
-        
+
         switch ( part )
         {
         case FileReferencePart fp ->
@@ -293,7 +294,7 @@ public class XmlMessageCreator
         }
         xml.append( "</message>\n" );
     }
-    
+
     /**
      * Returns the XML message type string for the given Part.
      */
@@ -303,11 +304,17 @@ public class XmlMessageCreator
         if ( part instanceof InlineDataPart )    return "DATA";
         if ( part instanceof ToolCallPart )      return "TOOL_CALL";
         if ( part instanceof ToolResultPart )    return "TOOL_RESULT";
-        if ( part instanceof AiResponsePart )    return "AI_RESPONSE";
+        if ( part instanceof AiResponsePart tp )
+        {
+            if (tp.isGrounding())
+                return "SEARCH_GROUNDING";
+            return "AI_RESPONSE";
+        }
+        if ( part instanceof TextPart tp && tp.isGrounding()) return "SEARCH_GROUNDING";
         // default
         return "TEXT";
     }
-    
+
     /**
      * Parses {@code argumentsJson} and appends individual
      * {@code <argument name="...">value</argument>} elements.
@@ -341,7 +348,7 @@ public class XmlMessageCreator
                     .append( "</argument>\n" );
         }
     }
-    
+
     /**
      * Parses {@code argumentsJson} and appends individual
      * {@code <argument name="...">value</argument>} elements.
@@ -376,5 +383,5 @@ public class XmlMessageCreator
      }
      }
      */
-    
+
 }
