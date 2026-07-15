@@ -6,6 +6,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.passkeysoft.digitalsalon.core.DigitalSalon;
 import com.passkeysoft.digitalsalon.dto.*;
+import com.passkeysoft.digitalsalon.svn.FileStore;
 
 import java.io.IOException;
 import java.net.http.HttpClient;
@@ -14,7 +15,6 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -439,22 +439,22 @@ public class ChatCompletionsClient extends AIClient
     {
         super( httpClient, programDataDirectory, endpoint, filesEndpoint );
     }
-    
+
     public static boolean isText(String mimeType)
     {
         if (mimeType == null)
         {
             return false;
         }
-        
+
         mimeType = mimeType.toLowerCase(Locale.ROOT).trim();
-        
+
         // All standard text types
         if (mimeType.startsWith("text/"))
         {
             return true;
         }
-        
+
         switch (mimeType)
         {
             // Structured text
@@ -466,23 +466,23 @@ public class ChatCompletionsClient extends AIClient
             case "application/mathml+xml":
             case "application/rss+xml":
             case "application/atom+xml":
-            
+
             // Configuration formats (common, though not all officially registered)
             case "application/yaml":
             case "application/x-yaml":
             case "application/toml":
             case "application/x-toml":
-                
+
                 // Rich text
             case "application/rtf":
-                
+
                 // SQL
             case "application/sql":
-                
+
                 // JavaScript
             case "application/javascript":
             case "application/ecmascript":
-                
+
                 // Miscellaneous text formats occasionally encountered
             case "application/graphql":
             case "application/x-sh":
@@ -492,7 +492,7 @@ public class ChatCompletionsClient extends AIClient
                 return false;
         }
     }
-    
+
     private String convertPdfToHtml( byte[] fileContent )
     {
         Properties props = new Properties();
@@ -537,11 +537,11 @@ public class ChatCompletionsClient extends AIClient
                 .append( "</body>\n</html>")
                 .toString();
     }
-    
+
     // =========================================================================
     // AIClient abstract method implementations
     // =========================================================================
-    
+
     /**
      * Returns the Chat Completions endpoint URL for this client instance.
      *
@@ -586,7 +586,7 @@ public class ChatCompletionsClient extends AIClient
      * @param aiRequest        the canonical, fully hydrated request
      * @param generationConfig the generation parameters for this invocation
      * @param modelId          the model to invoke
-     * @param credentials           unused here — key travels in the header
+     * @param apiKey           unused here — key travels in the header
      * @return the JSON request body string
      */
     @Override
@@ -594,7 +594,8 @@ public class ChatCompletionsClient extends AIClient
             GenerationConfig generationConfig,
             String           modelId,
             int              modelParticipantId,
-            UserCredentials  credentials )
+            String           apiKey,
+            FileStore        fileStore )
     {
         List<ChatMessage> messages          = new ArrayList<>();
         List<Exchange>    exchangeCache     = new ArrayList<>();
@@ -628,10 +629,11 @@ public class ChatCompletionsClient extends AIClient
             if (part instanceof FileReferencePart fileRef)
             {
                 // Read the file bytes from the Salon's FileStore.
-                byte[] fileContent = readFileBytes(
-                        fileRef.localFilePath,
-                        credentials.vcsUsername,
-                        credentials.vcsPassword);
+                byte[] fileContent = fileStore.readBytes( fileRef.localFilePath );
+//                        readFileBytes(
+//                        fileRef.localFilePath,
+//                        credentials.vcsUsername,
+//                        credentials.vcsPassword);
                 if (fileContent != null)
                 {
                     String mimetype = getMimeTypeByMagicNumber( fileContent );
@@ -649,8 +651,8 @@ public class ChatCompletionsClient extends AIClient
                                 baseName + ".html" ).toString();
 
                         // 2. Try to load a cached .html version from FileStore
-                        byte[] htmlBytes = readFileBytes( htmlFilePath,
-                                credentials.vcsUsername, credentials.vcsPassword );
+                        byte[] htmlBytes = fileStore.readBytes( htmlFilePath );
+//                                credentials.vcsUsername, credentials.vcsPassword );
 
                         if (htmlBytes != null)
                         {
@@ -662,8 +664,9 @@ public class ChatCompletionsClient extends AIClient
                             if (content != null && !content.isBlank())
                             {
                                 // 3. Cache the .html version back to FileStore (best-effort)
-                                writeFileString( htmlFilePath, content,
-                                        credentials.vcsUsername, credentials.vcsPassword );
+                                fileStore.write( Path.of( htmlFilePath ), content );
+//                                writeFileString( htmlFilePath, content,
+//                                        credentials.vcsUsername, credentials.vcsPassword );
                             }
                         }
                     }
@@ -815,8 +818,8 @@ public class ChatCompletionsClient extends AIClient
      * @return a canonical AIResponse; never null
      */
     @Override
-    protected AIResponse parseResponse( HttpResponse<String> httpResponse,
-            int modelParticipantId, String modelId )
+    protected List<AIResponsePair> parseResponse( HttpResponse<String> httpResponse,
+            int modelParticipantId, String modelId, FileStore fileStore )
     {
         int statusCode = httpResponse.statusCode();
         String rawBody = httpResponse.body();
@@ -831,8 +834,9 @@ public class ChatCompletionsClient extends AIClient
                 String reason = mapProviderError( errorCheck.error.code, errorCheck.error.type, statusCode );
                 String message = buildProviderErrorMessage(
                         statusCode, reason, errorCheck.error.message, errorCheck.error.code );
-                return AIResponse.forFailure( modelParticipantId, modelId,
-                        reason, message, responseId() );
+                return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId,
+                        reason, message, responseId() ),
+                        null ));
             }
 
             // No structured error body — still a provider error, not a scar.
@@ -840,8 +844,9 @@ public class ChatCompletionsClient extends AIClient
             String reason = "PROVIDER_ERROR_" + statusCode;
             String message = "The provider returned HTTP " + statusCode
                     + " with no structured error body: " + truncate( rawBody, 300 );
-            return AIResponse.forFailure( modelParticipantId, modelId,
-                    reason, message, responseId() );
+            return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId,
+                    reason, message, responseId() ),
+                    null ));
         }
 
         // --- Step 2: Deserialize the successful response ---
@@ -854,16 +859,18 @@ public class ChatCompletionsClient extends AIClient
         {
             String message = "The provider returned a 200 status but the response could not be parsed as valid JSON. "
                     + "Raw response (truncated): " + truncate( rawBody, 500 );
-            return AIResponse.forFailure( modelParticipantId, modelId,
-                    "PARSE_ERROR", message, responseId() );
+            return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId,
+                    "PARSE_ERROR", message, responseId() ),
+                    null ));
         }
 
         if ( response == null )
         {
             String message = "The provider returned a 200 status but the response body was null or empty. "
                     + "Raw response: " + ( rawBody != null ? truncate( rawBody, 200 ) : "(empty)" );
-            return AIResponse.forFailure( modelParticipantId, modelId,
-                    "PARSE_ERROR", message, responseId() );
+            return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId,
+                    "PARSE_ERROR", message, responseId() ),
+                    null ));
         }
 
         if ( response.choices == null || response.choices.isEmpty() )
@@ -871,8 +878,9 @@ public class ChatCompletionsClient extends AIClient
             String message = "The provider returned a 200 status but the response contained no choices. "
                     + "This typically means the model produced no output. Raw response: "
                     + truncate( rawBody, 300 );
-            return AIResponse.forFailure( modelParticipantId, modelId,
-                    "INVALID_RESPONSE", message, responseId() );
+            return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId,
+                    "INVALID_RESPONSE", message, responseId() ),
+                    null ));
         }
 
         ChatChoice choice = response.choices.getFirst();
@@ -882,16 +890,18 @@ public class ChatCompletionsClient extends AIClient
         {
             String message = "The model's response was blocked by the provider's content safety filter. "
                     + "No output was generated. If you believe this was in error, consider rephrasing your request.";
-            return AIResponse.forFailure( modelParticipantId, modelId,
-                    "SAFETY_BLOCK", message, responseId() );
+            return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId,
+                    "SAFETY_BLOCK", message, responseId() ),
+                    null ));
         }
 
         if ( "length".equals( choice.finishReason ) )
         {
             String message = "The model stopped generating because it reached the maximum token limit. "
                     + "Consider increasing max_tokens in the generation configuration or shortening the input context.";
-            return AIResponse.forFailure( modelParticipantId, modelId,
-                    "TRUNCATED", message, responseId() );
+            return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId,
+                    "TRUNCATED", message, responseId() ),
+                    null ));
         }
 
         // --- Step 4: Extract the message object ---
@@ -901,8 +911,9 @@ public class ChatCompletionsClient extends AIClient
             String errorMsg = "The provider returned a 200 status but the 'message' field was null. "
                     + "This may indicate a provider API change or a malformed response. "
                     + "Raw response preview: " + truncate( rawBody, 300 );
-            return AIResponse.forFailure( modelParticipantId, modelId,
-                    "INVALID_RESPONSE", errorMsg, responseId() );
+            return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId,
+                    "INVALID_RESPONSE", errorMsg, responseId() ),
+                    null ));
         }
 
         // --- Step 5: Extract text and token usage ---
@@ -926,22 +937,25 @@ public class ChatCompletionsClient extends AIClient
             {
                 String errorMsg = "The provider returned a tool_calls array but the first entry was malformed. "
                         + "Raw response preview: " + truncate( rawBody, 300 );
-                return AIResponse.forFailure( modelParticipantId, modelId,
-                        "INVALID_RESPONSE", errorMsg, responseId() );
+                return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId,
+                        "INVALID_RESPONSE", errorMsg, responseId() ),
+                null ));
             }
-            return AIResponse.forToolCalls( modelParticipantId, modelId, toolCall.id,
+            return List.of( new AIResponsePair( AIResponse.forToolCalls( modelParticipantId, modelId, toolCall.id,
                     toolCall.function.name,
                     toolCall.function.arguments,
                     responseText, null,
                     response.id != null ? response.id : responseId(),
-                    inputTokens, outputTokens, 0 );
+                    inputTokens, outputTokens, 0 ),
+                    null ));
         }
 
         // Plain text response
-        return AIResponse.forText( modelParticipantId, modelId, responseText,
+        return List.of( new AIResponsePair( AIResponse.forText( modelParticipantId, modelId, responseText,
                 null,
                 response.id != null ? response.id : responseId(),
-                inputTokens, outputTokens, 0 );
+                inputTokens, outputTokens, 0 ),
+                null ));
     }
 
 // -------------------------------------------------------------------------
