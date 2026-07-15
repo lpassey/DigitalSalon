@@ -7,6 +7,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.passkeysoft.digitalsalon.dto.*;
 
+import com.passkeysoft.digitalsalon.svn.FileStore;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -814,7 +815,8 @@ public class OpenAiClient extends AIClient
             GenerationConfig generationConfig,
             String modelId,
             int modelParticipantId,
-            UserCredentials credentials )
+            String           apiKey,
+            FileStore fileStore  )
     {
         // Compute which tool call IDs are owned by the target model.
         // Owned tool calls are emitted as structured tool_calls / tool
@@ -885,8 +887,8 @@ public class OpenAiClient extends AIClient
      * @return a canonical AIResponse; never null
      */
     @Override
-    protected AIResponse parseResponse( HttpResponse<String> httpResponse,
-            int modelParticipantId, String modelId )
+    protected List<AIResponsePair> parseResponse( HttpResponse<String> httpResponse,
+            int modelParticipantId, String modelId, FileStore fileStore )
     {
         String rawResponseBody = httpResponse.body();   // the raw JSON string from OpenAI
         try
@@ -899,10 +901,11 @@ public class OpenAiClient extends AIClient
                     && errorCheck.error != null
                     && errorCheck.error.message != null)
             {
-                return AIResponse.forFailure( modelParticipantId, modelId,
+                return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId,
                         mapErrorCode( errorCheck.error.code,
                                 errorCheck.error.type ),
-                        errorCheck.error.message, responseId() );
+                        errorCheck.error.message, responseId() ),
+                null ));
             }
 
             ChatCompletionsResponse response =
@@ -910,29 +913,34 @@ public class OpenAiClient extends AIClient
 
             if ( response == null )
             {
-                return AIResponse.forFailure( modelParticipantId, modelId, "PARSE_ERROR",
-                        "Failed to deserialize Chat Completions response", responseId() );
+                return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId, "PARSE_ERROR",
+                        "Failed to deserialize Chat Completions response", responseId() ),
+                null ));
             }
 
             if (response.choices == null || response.choices.isEmpty())
             {
-                return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
-                        "Response contained no choices: " + rawResponseBody, responseId() );
+                return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
+                        "Response contained no choices: " + rawResponseBody, responseId() ),
+                null ));
             }
 
             ChatChoice choice = response.choices.getFirst();
 
             if ("content_filter".equals( choice.finishReason ))
             {
-                return AIResponse.forFailure( modelParticipantId, modelId, "SAFETY_BLOCK",
-                        "Response blocked by content filter.", responseId() );
+                return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId, "SAFETY_BLOCK",
+                        "Response blocked by content filter.", responseId() ),
+                null ));
             }
 
             ChatMessage message = choice.message;
             if (message == null)
             {
-                return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
-                        "Choice contained no message.", responseId() );
+                return List.of( new AIResponsePair(
+                        AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
+                        "Choice contained no message.", responseId() ),
+                null ));
             }
 
             String toolCallId   = null;
@@ -971,24 +979,27 @@ public class OpenAiClient extends AIClient
 
             if ( null != toolName )
             {
-                return AIResponse.forToolCalls( modelParticipantId, modelId,
+                return List.of( new AIResponsePair( AIResponse.forToolCalls( modelParticipantId, modelId,
                         toolCallId, toolName, argumentsJson, responseText,
                         null,        /* thoughtSignature — not applicable */
                         response.id,
-                        inputTokens, outputTokens, 0 );
+                        inputTokens, outputTokens, 0 ),
+                null ));
             }
 
-            return AIResponse.forText( modelParticipantId, modelId, responseText,
+            return List.of( new AIResponsePair( AIResponse.forText( modelParticipantId, modelId, responseText,
                     null,        /* thoughtSignature — not applicable */
                     response.id,
-                    inputTokens, outputTokens, 0 );
+                    inputTokens, outputTokens, 0 ),
+            null ));
 
         }
         catch (Exception exception)
         {
-            return AIResponse.forFailure( modelParticipantId, modelId, "PARSE_ERROR",
+            return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId, "PARSE_ERROR",
                     "Exception parsing Chat Completions response: "
-                            + exception.getMessage(), responseId() );
+                            + exception.getMessage(), responseId() ),
+            null ));
         }
     }
 
@@ -1229,13 +1240,13 @@ public class OpenAiClient extends AIClient
                             + e.getMessage(), e );
         }
     }
-    
+
     @Override
     public void deleteFile( String fileReference, String apiKey )
     {
-    
+
     }
-    
+
     // =========================================================================
     // Private — API selection predicate
     // =========================================================================
