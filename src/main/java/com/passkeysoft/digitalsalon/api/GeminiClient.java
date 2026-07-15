@@ -7,6 +7,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.passkeysoft.digitalsalon.dto.*;
 
+import com.passkeysoft.digitalsalon.svn.FileStore;
 import java.net.URI;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -622,7 +623,7 @@ public class GeminiClient extends AIClient
      * @param aiRequest        the canonical, fully hydrated request
      * @param generationConfig the generation parameters for this turn
      * @param modelId          the Gemini model to invoke
-     * @param credentials      API key is in the URL. only used for FileStore access
+     * @param apiKey      API key is in the URL. only used for FileStore access
      * @return the JSON request body string
      */
     @Override
@@ -630,7 +631,8 @@ public class GeminiClient extends AIClient
                                        GenerationConfig generationConfig,
                                        String           modelId,
                                        int              modelParticipantId,
-                                       UserCredentials  credentials )
+            String           apiKey,
+            FileStore fileStore  )
     {
         boolean gemini3 = isGemini3( modelId );
 
@@ -656,8 +658,10 @@ public class GeminiClient extends AIClient
         {
             if (part instanceof FileReferencePart fileRef )
             {
-                byte[] fileBytes = readFileBytes( fileRef.localFilePath,
-                        credentials.vcsUsername, credentials.vcsPassword );
+                byte[] fileBytes =
+                        fileStore.readBytes( fileRef.localFilePath );
+//                        readFileBytes( fileRef.localFilePath,
+//                        credentials.vcsUsername, credentials.vcsPassword );
                 // don't do anything until we get the file contents
                 if (null != fileBytes)
                 {
@@ -672,7 +676,7 @@ public class GeminiClient extends AIClient
                     String labelText = "The name of this inline data is "
                             + fileRef.localFilePath;
                     turn0Parts.add( new GeminiPart( labelText ) );
-                    
+
                     contents.add( new GeminiContent( ROLE.user, turn0Parts ) );
                     contents.add( new GeminiContent( ROLE.model,
                             new ArrayList<>( List.of( new GeminiPart( fileRef.localFilePath + " Read" )))));
@@ -890,8 +894,8 @@ public class GeminiClient extends AIClient
      * @return a canonical AIResponse; never null
      */
     @Override
-    protected AIResponse parseResponse( HttpResponse<String> httpResponse,
-            int modelParticipantId, String modelId )
+    protected List<AIResponsePair> parseResponse( HttpResponse<String> httpResponse,
+            int modelParticipantId, String modelId, FileStore fileStore )
     {
         String rawResponseBody = httpResponse.body();
         if (httpResponse.statusCode() != 200)
@@ -900,13 +904,15 @@ public class GeminiClient extends AIClient
             String missing = getMissingFileReference( httpResponse );
             if (null != missing)
             {
-                return AIResponse.forFailure( modelParticipantId, modelId,
-                        "FILE_NOT_FOUND", missing, null );
+                return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId,
+                        "FILE_NOT_FOUND", missing, null ),
+                        null ));
             }
-            return AIResponse.forFailure( modelParticipantId, modelId,
+            return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId,
                     "TBD", // failureReason,
                     httpResponse.body(),    // failureExplanation,
-                    responseId() );
+                    responseId() ),
+                    null ));
         }
         else try
         {
@@ -923,23 +929,26 @@ public class GeminiClient extends AIClient
                                    ? rawResponseBody.substring( 0, 500 ) + "... [truncated]"
                                    : rawResponseBody;
 
-                return AIResponse.forFailure( modelParticipantId, modelId,
+                return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId,
                         "PARSE_ERROR",
                         "Jackson returned null deserializing response. "
-                                + "Raw body (truncated): " + truncated, responseId() );
+                                + "Raw body (truncated): " + truncated, responseId() ),
+                        null ));
             }
 
             if (  response.promptFeedback != null
                 && response.promptFeedback.blockReason != null )
             {
-                return AIResponse.forFailure( modelParticipantId, modelId, "SAFETY_BLOCK",
-                        "Blocked: " + response.promptFeedback.blockReason, responseId() );
+                return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId, "SAFETY_BLOCK",
+                        "Blocked: " + response.promptFeedback.blockReason, responseId() ),
+                        null ));
             }
 
             if (response.candidates == null || response.candidates.isEmpty() )
             {
-                return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
-                        "Response contained no candidates: " + rawResponseBody, responseId() );
+                return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
+                        "Response contained no candidates: " + rawResponseBody, responseId() ),
+                        null ));
             }
 
             GeminiCandidate candidate = response.candidates.getFirst();
@@ -950,21 +959,25 @@ public class GeminiClient extends AIClient
                 switch ( candidate.finishReason )
                 {
                     case "SAFETY":
-                        return AIResponse.forFailure( modelParticipantId, modelId, "SAFETY_BLOCK",
-                                "Candidate blocked by safety filters.", responseId() );
+                        return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId, "SAFETY_BLOCK",
+                                "Candidate blocked by safety filters.", responseId() ),
+                                null ));
                     case "RECITATION":
-                        return AIResponse.forFailure( modelParticipantId, modelId, "MODEL_REFUSAL",
-                                "Candidate stopped due to recitation policy.", responseId() );
+                        return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId, "MODEL_REFUSAL",
+                                "Candidate stopped due to recitation policy.", responseId() ),
+                                null ));
                     case "OTHER":
-                        return AIResponse.forFailure( modelParticipantId, modelId, "MODEL_REFUSAL",
-                                "Candidate stopped for unspecified reason.", responseId() );
+                        return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId, "MODEL_REFUSAL",
+                                "Candidate stopped for unspecified reason.", responseId() ),
+                                null ));
                 }
             }
 
             if (candidate.content == null || candidate.content.parts == null )
             {
-                return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
-                        "Candidate has no content parts.", responseId() );
+                return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
+                        "Candidate has no content parts.", responseId() ),
+                        null ));
             }
 
             StringBuilder   textBuilder      = new StringBuilder();
@@ -1045,10 +1058,11 @@ code JSON
 
             if (null != toolName && !toolName.isEmpty() )
             {
-                return AIResponse.forToolCalls( modelParticipantId, modelId, toolId,
+                return List.of( new AIResponsePair( AIResponse.forToolCalls( modelParticipantId, modelId, toolId,
                         toolName, toolArgs, responseText,
                         thoughtSignature, response.responseId,
-                        inputTokens, outputTokens, cachedTokens );
+                        inputTokens, outputTokens, cachedTokens ),
+                        null ));
              }
 
             AIResponse aiResponse =  AIResponse.forText( modelParticipantId, modelId, responseText,
@@ -1056,15 +1070,17 @@ code JSON
                     inputTokens, outputTokens, cachedTokens );
             if (null != groundingJson)
                 aiResponse.groundingMetadata = groundingJson;
-            return aiResponse;
+            return List.of( new AIResponsePair( aiResponse,
+                    null ));
 
         }
         catch ( Exception exception )
         {
-            return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
+            return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
                     "Failed to parse Gemini response: "
                     + exception.getMessage()
-                    + " | Raw: " + rawResponseBody, responseId() );
+                    + " | Raw: " + rawResponseBody, responseId() ),
+                    null ));
         }
     }
 
@@ -1435,7 +1451,7 @@ code JSON
 
         return result;
     }
-    
+
     /**
      * Builds the {@code tool_config} from {@link GenerationConfig}.
      *
