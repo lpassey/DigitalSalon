@@ -3,6 +3,9 @@ package com.passkeysoft.digitalsalon.core;
 import com.passkeysoft.digitalsalon.api.MockAIClient;
 import com.passkeysoft.digitalsalon.dto.*;
 import com.passkeysoft.digitalsalon.persistence.*;
+import java.util.ArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -86,8 +89,11 @@ public class MasterControlProgramTest
 
     static MasterControlProgram mcp;
 
-    private static List<Acknowledgement> lastBroadcast;
-    static private ParticipantManager pm;
+    private static List<Acknowledgement>  lastBroadcast;
+    private static volatile CountDownLatch broadcastLatch;
+    private static String       lastErrorMessage;
+    private static List<Integer> broadcastRecordIds;
+    private static ParticipantManager pm;
 
     static class MockTron implements TronFacade
     {
@@ -95,12 +101,16 @@ public class MasterControlProgramTest
         public void broadcast( List<Acknowledgement> acknowledgements )
         {
             lastBroadcast = acknowledgements;
+            if ( null != broadcastLatch )
+                broadcastLatch.countDown();
+            if ( null != broadcastRecordIds )
+                acknowledgements.forEach( a -> broadcastRecordIds.add( a.contributionRecordId ) );
         }
 
         @Override
         public void sendError( String salonId, int participantId, String message )
         {
-
+            lastErrorMessage = message;
         }
 
         @Override
@@ -108,6 +118,7 @@ public class MasterControlProgramTest
         {
         }
     }
+
 
     // -------------------------------------------------------------------------
     // Setup — delete db and blob files before each run; leave for inspection
@@ -134,8 +145,7 @@ public class MasterControlProgramTest
         }
         // Add model as participant
         ParticipantManager pm = new ParticipantManager( PROGRAM_DATA_DIR );
-//        MODEL_ID = pm.registerAiParticipant( MODEL_CLAUDE );
-        
+
         // and model type and participantId.
         MODEL_ID = pm.addModel(  MODEL_CLAUDE, "MockAIClient", ENDPOINT, ANTHROPIC_FILES_ENDPOINT );
         PARTICIPANT_ID = pm.registerHumanParticipant( "alice-ashford", "password",
@@ -163,7 +173,7 @@ public class MasterControlProgramTest
 
         assertNotNull( mcp,
                 "MasterControlProgram must be non-null after construction" );
-        QueueDeQueue qdq = new QueueDeQueue( new MockTron(), mcp );
+        new QueueDeQueue( 10, new MockTron(), mcp );    // The constructor inserts the new object into tron and mcp.
     }
 
 
@@ -480,5 +490,167 @@ public class MasterControlProgramTest
         assertTrue( MockAIClient.lastConfig.tools.stream()
                         .anyMatch( t -> "read_file".equals( t.name ) ),
                 "read_file tool must appear in GenerationConfig.tools" );
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 12: submit() — queued submission is processed on MCP thread
+    // -------------------------------------------------------------------------
+
+    @Test
+    @Order( 12 )
+    void submit_queuedSubmission_isProcessedOnMcpThread()
+            throws InterruptedException
+    {
+        broadcastLatch = new CountDownLatch( 1 );
+        lastBroadcast  = null;
+
+        QueueDeQueue qdq = new QueueDeQueue( 10, new MockTron(), mcp );
+
+        Thread mcpThread = new Thread( mcp, "test-mcp-12" );
+        mcpThread.setDaemon( true );
+        mcpThread.start();
+
+        int depth = qdq.submit( new Submission(
+                SALON_ID,
+                PARTICIPANT_ID,
+                "A submission dispatched via the queue.",
+                null,
+                null,
+                false,
+                null ) );
+
+        assertTrue( depth > 0,
+                "submit() must return a positive queue depth on success" );
+        assertTrue( broadcastLatch.await( 5, TimeUnit.SECONDS ),
+                "broadcast() must be called within 5 seconds of submit()" );
+        assertNotNull( lastBroadcast,
+                "lastBroadcast must be set after MCP processes the submission" );
+        assertEquals( 1, lastBroadcast.size(),
+                "broadcast() must receive exactly one Acknowledgement" );
+        assertEquals( PARTICIPANT_ID, lastBroadcast.getFirst().participantId,
+                "Acknowledgement must carry the correct participantId" );
+
+        mcpThread.interrupt();
+        mcpThread.join( 2000 );
+        assertFalse( mcpThread.isAlive(),
+                "MCP thread must exit within 2 seconds of interrupt" );
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 13: submit() — queue full returns -1 and calls sendError
+    // -------------------------------------------------------------------------
+
+    @Test
+    @Order( 13 )
+    void submit_queueFull_returnsMinus1AndCallsSendError()
+    {
+        lastErrorMessage = null;
+
+        QueueDeQueue qdq = new QueueDeQueue( 1, new MockTron(), mcp );
+
+        int firstDepth = qdq.submit( new Submission(
+                SALON_ID, PARTICIPANT_ID, "First — fills the queue.",
+                null, null, false, null ) );
+
+        assertEquals( 1, firstDepth,
+                "First submit must return queue depth of 1" );
+
+        int secondDepth = qdq.submit( new Submission(
+                SALON_ID, PARTICIPANT_ID, "Second — queue already full.",
+                null, null, false, null ) );
+
+        assertEquals( -1, secondDepth,
+                "submit() must return -1 when the queue is full" );
+        assertNotNull( lastErrorMessage,
+                "sendError() must be called when the queue is full" );
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Test 14: submit() — return value tracks queue depth
+    // -------------------------------------------------------------------------
+
+    @Test
+    @Order( 14 )
+    void submit_returnsQueueDepthOnSuccess()
+    {
+        QueueDeQueue qdq = new QueueDeQueue( 3, new MockTron(), mcp );
+
+        Submission submission = new Submission(
+                SALON_ID, PARTICIPANT_ID, "Depth test.",
+                null, null, false, null );
+
+        assertEquals( 1, qdq.submit( submission ),
+                "First submit must return depth 1" );
+        assertEquals( 2, qdq.submit( submission ),
+                "Second submit must return depth 2" );
+        assertEquals( 3, qdq.submit( submission ),
+                "Third submit must return depth 3" );
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Test 15: MCP thread exits cleanly on interrupt
+    // -------------------------------------------------------------------------
+
+    @Test
+    @Order( 15 )
+    void mcpThread_interrupted_exitsCleanly()
+            throws InterruptedException
+    {
+        new QueueDeQueue( 10, new MockTron(), mcp );    // The constructor inserts the new object into tron and mcp.
+
+        Thread mcpThread = new Thread( mcp, "test-mcp-15" );
+        mcpThread.setDaemon( true );
+        mcpThread.start();
+
+        // Allow the thread to reach queue.take() before interrupting.
+        Thread.sleep( 100 );
+
+        mcpThread.interrupt();
+        mcpThread.join( 2000 );
+
+        assertFalse( mcpThread.isAlive(),
+                "MCP thread must exit within 2 seconds of interrupt" );
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Test 16: submit() — multiple submissions processed in FIFO order
+    // -------------------------------------------------------------------------
+
+    @Test
+    @Order( 16 )
+    void submit_multipleSubmissions_processedInFifoOrder()
+            throws InterruptedException
+    {
+        broadcastLatch     = new CountDownLatch( 3 );
+        broadcastRecordIds = new ArrayList<>();
+        lastBroadcast      = null;
+
+        QueueDeQueue qdq = new QueueDeQueue( 10, new MockTron(), mcp );
+
+        Thread mcpThread = new Thread( mcp, "test-mcp-16" );
+        mcpThread.setDaemon( true );
+        mcpThread.start();
+
+        qdq.submit( new Submission( SALON_ID, PARTICIPANT_ID, "First.",  null, null, false, null ) );
+        qdq.submit( new Submission( SALON_ID, PARTICIPANT_ID, "Second.", null, null, false, null ) );
+        qdq.submit( new Submission( SALON_ID, PARTICIPANT_ID, "Third.",  null, null, false, null ) );
+
+        assertTrue( broadcastLatch.await( 10, TimeUnit.SECONDS ),
+                "All three broadcasts must complete within 10 seconds" );
+
+        assertEquals( 3, broadcastRecordIds.size(),
+                "broadcast() must be called exactly three times" );
+        assertTrue( broadcastRecordIds.get( 0 ) < broadcastRecordIds.get( 1 ),
+                "Second record ID must be greater than first" );
+        assertTrue( broadcastRecordIds.get( 1 ) < broadcastRecordIds.get( 2 ),
+                "Third record ID must be greater than second" );
+
+        mcpThread.interrupt();
+        mcpThread.join( 2000 );
+        assertFalse( mcpThread.isAlive(),
+                "MCP thread must exit within 2 seconds of interrupt" );
     }
 }
