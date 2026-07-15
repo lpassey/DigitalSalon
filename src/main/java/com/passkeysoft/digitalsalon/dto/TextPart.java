@@ -19,12 +19,15 @@ import java.time.Instant;
  */
 public class TextPart extends Part
 {
+    enum TextType { text, grounding }
     /**
      * The raw text content of this contribution. Does not include the
      * attribution prefix — that is injected by the AIClient subclass
      * during serialization.
      */
     public final String text;
+
+    private TextType type;
 
     /**
      * Constructs a TextPart with the given attribution, timestamp,
@@ -40,6 +43,17 @@ public class TextPart extends Part
     {
         super( participantId, participantName, timestamp, contributionId );
         this.text = text;
+        this.type = TextType.text;
+    }
+
+    public void setGrounding()
+    {
+        this.type = TextType.grounding;
+    }
+
+    public boolean isGrounding()
+    {
+        return TextType.grounding.equals( type );
     }
 
     @Override
