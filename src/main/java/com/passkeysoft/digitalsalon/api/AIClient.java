@@ -53,10 +53,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * <ul>
  *   <li>{@link #getEndpointUrl(String, String)} — returns the full provider
  *       endpoint URL for the given model ID.</li>
- *   <li>{@link #buildRequestBody(AIRequest, GenerationConfig, String, int, UserCredentials)}
+ *   <li>{@link #buildRequestBody(AIRequest, GenerationConfig, String, int, String, FileStore)}
  *       — translates the canonical AIRequest and GenerationConfig into the
  *       provider's JSON wire format.</li>
- *   <li>{@link #parseResponse(HttpResponse, int, String)} — parses the provider's response
+ *   <li>{@link #parseResponse(HttpResponse, int, String, FileStore )} — parses the provider's response
  *      into a canonical {@link AIResponse}, which may include a failure message.</li>
  *   <li>{@link #uploadFile(byte[], String, String )} — uploads a file to the provider's
  *       file storage and returns the provider file URI or ID.</li>
@@ -435,7 +435,7 @@ public abstract class AIClient
      * @param generationConfig the generation parameters for this invocation
      * @param modelName        the name of the targeted model
      * @param modelParticipantId the participantId associated with this model
-     * @param credentials           the provider API key
+     * @param apiKey           the provider API key
      * @return the provider-specific JSON request body string
      */
     protected abstract String
@@ -443,7 +443,8 @@ public abstract class AIClient
             GenerationConfig generationConfig,
             String           modelName,
             int              modelParticipantId,
-            UserCredentials  credentials );
+            String           apiKey,
+            FileStore        fileStore );
 
     /**
      * Builds the provider HTTP request from a serialized request body.
@@ -478,14 +479,15 @@ public abstract class AIClient
      * @param aiRequest        the generic request from ContributionManager
      * @param generationConfig the generation parameters for this invocation
      * @param modelName        the model to invoke
-     * @param credentials      a data object containing the provider API key to use
-     *                         and required file access credentials, if required
+     * @param apiKey           the provider API key to use
      * @return a canonical AIResponse; never null
      */
-    public AIResponse send( AIRequest        aiRequest,
+    public List<AIResponsePair> send(
+            AIRequest        aiRequest,
             GenerationConfig generationConfig,
             String           modelName,
-            UserCredentials  credentials )
+            String           apiKey,
+            FileStore        fileStore )
     {
         int modelParticipantId = 0;
         try
@@ -494,9 +496,9 @@ public abstract class AIClient
             modelParticipantId = new ParticipantManager( programDataDirectory )
                     .findModelByName( modelName ).modelId;
             String requestBody = buildRequestBody( aiRequest, generationConfig,
-                    modelName, modelParticipantId, credentials );
+                    modelName, modelParticipantId, apiKey, fileStore );
 
-            HttpRequest httpRequest = buildHttpRequest( requestBody, modelName, credentials.apiKey );
+            HttpRequest httpRequest = buildHttpRequest( requestBody, modelName,  apiKey );
 
             HttpResponse<String> httpResponse = httpClient.send(
                     httpRequest, HttpResponse.BodyHandlers.ofString() );
@@ -506,23 +508,25 @@ public abstract class AIClient
             // response. If the error is a network error (e.g. timeout, 404-not found,
             // authentication failure etc.) the subclass must create the appropriate
             // "scar" AIResponse. parseResponse must not throw any exception.
-            return parseResponse( httpResponse, modelParticipantId, modelName );
+            return parseResponse( httpResponse, modelParticipantId, modelName, fileStore );
         }
         catch ( InterruptedException interruptedException )
         {
             Thread.currentThread().interrupt();     // required to reset the interrupted flag
-            return AIResponse.forFailure(
+            return List.of( new AIResponsePair( AIResponse.forFailure(
                     modelParticipantId, modelName,
                     "NETWORK_ERROR",
                     "Request interrupted: "
-                            + interruptedException.getMessage(), "parseResponse(  )" );
+                            + interruptedException.getMessage(), "parseResponse(  )" ),
+                    null ));
         }
         catch ( Exception exception )
         {
-            return AIResponse.forFailure(
+            return List.of( new AIResponsePair( AIResponse.forFailure(
                     modelParticipantId, modelName,
                     "NETWORK_ERROR",
-                    exception.getMessage(), "response3" );
+                    exception.getMessage(), "response3" ),
+                    null ));
         }
     }
 
@@ -535,8 +539,8 @@ public abstract class AIClient
      * @param modelName          the model that produced this response
      * @return a canonical AIResponse; never null
      */
-    protected abstract AIResponse parseResponse( HttpResponse<String> httpResponse,
-            int modelParticipantId, String modelName );
+    protected abstract List<AIResponsePair> parseResponse( HttpResponse<String> httpResponse,
+            int modelParticipantId, String modelName, FileStore fileStore );
 
     // -------------------------------------------------------------------------
     // Protected helpers
@@ -552,15 +556,10 @@ public abstract class AIClient
      *
      * @param localFilePath  the salon-relative path; must contain at least two
      *                       components (salonId and filename)
-     * @param vcsUsername    SVN username for this participant; may be null for
-     *                       filesystem-backed salons
-     * @param vcsPassword    SVN password for this participant; may be null for
-     *                       filesystem-backed salons
      * @return the file bytes, or null on any failure
      */
     protected byte[] readFileBytes( String localFilePath,
-            String vcsUsername,
-            String vcsPassword )
+            FileStore fileStore )
     {
         try
         {
@@ -568,7 +567,7 @@ public abstract class AIClient
             Path   salonDir  = programDataDirectory.resolve( "salons" )
                     .resolve( localPath.getName( 0 ).toString() );
             String filePath  = localPath.subpath( 1, localPath.getNameCount() ).toString();
-            try ( FileStore fileStore = FileStore.build( salonDir, vcsUsername, vcsPassword ) )
+//            try ( FileStore fileStore = FileStore.build( salonDir, vcsUsername, vcsPassword ) )
             {
                 return fileStore.readBytes( filePath );
             }
