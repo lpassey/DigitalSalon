@@ -33,6 +33,14 @@ import java.time.Instant;
 public class ToolCallPart extends Part
 {
     /**
+     * The raw text content of this contribution. Does not include the
+     * attribution prefix — that is injected by the AIClient subclass
+     * during serialization.
+     */
+    public final String text;
+
+
+    /**
      * Unique identifier for this tool call. Must be matched by the
      * {@link ToolResultPart} that returns the result of this invocation.
      * Persisted in the contributions table.
@@ -47,7 +55,7 @@ public class ToolCallPart extends Part
      * Must conform to the tool's declared input schema.
      */
     public final String argumentsJson;
- 
+
     /**
      * Constructs a ToolCallPart with the given attribution, timestamp,
      * contribution ID, tool call ID, tool name, arguments, and model ID.
@@ -65,12 +73,14 @@ public class ToolCallPart extends Part
                          int     contributionId,
                          String toolCallId,
                          String toolName,
-                         String argumentsJson )
+                         String argumentsJson,
+                         String utterance )
     {
         super( modelParticipandId, modelName, timestamp, contributionId );
         this.toolCallId     = toolCallId;
         this.toolName       = toolName;
         this.argumentsJson  = argumentsJson;
+        this.text           = utterance;
     }
 
     @Override
