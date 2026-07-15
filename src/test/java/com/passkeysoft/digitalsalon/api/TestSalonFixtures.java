@@ -83,7 +83,7 @@ public class TestSalonFixtures
             throws SQLException
     {
     }
-    
+
     public enum PROVIDER { GEMINI, CLAUDE, OPENAI }
 
     // =========================================================================
@@ -161,9 +161,9 @@ public class TestSalonFixtures
     // =========================================================================
     // Internal state
     // =========================================================================
-    
+
     public static ParticipantManager pm;
-    
+
     public static ContributionManager contributionManager;
     private static boolean             initialized = false;
     static String targetModel;
@@ -178,18 +178,18 @@ public class TestSalonFixtures
     // =========================================================================
     // Initialization
     // =========================================================================
-    
+
     // -------------------------------------------------------------------------
     // participant.db setup — required so AIClient.send() can resolve
     // findModel(modelName).participantId without throwing NPE, and so
     // collapseAndBridge()/formatAsMessage() resolve real display names.
     // -------------------------------------------------------------------------
-    
+
     private static void seedParticipantDb() throws Exception
     {
         Files.deleteIfExists( TEST_DATA_DIR.resolve( "participant.db" ) );
         pm = new ParticipantManager( TEST_DATA_DIR );
-        
+
         // Participants — record_id values match the PIDs used throughout
         // TestSalonFixtures and this test class.
         insertParticipant( CLAUDE_PID,       MODEL_CLAUDE, MODEL_CLAUDE, ParticipantRecord.TYPE_AI );
@@ -198,7 +198,7 @@ public class TestSalonFixtures
         insertParticipant( ALICE_PID,        "alice-ashford", "Alice Ashford", ParticipantRecord.TYPE_HUMAN );
         insertParticipant( BOB_PID,          "bob-bergman",   "Bob Bergman",   ParticipantRecord.TYPE_HUMAN );
         insertParticipant( GEMINI_PRO_PID, MODEL_GEMINI_PRO, MODEL_GEMINI_PRO, ParticipantRecord.TYPE_AI );
-        
+
         // Models — required for findModel(modelName) used by AIClient.send().
         /* GEMINI_FLASH_PID = */ pm.addModel( MODEL_GEMINI_FLASH, "GeminiClient",
                 GEMINI_BASE_URL, GEMINI_FILE_BASE_URL );
@@ -208,7 +208,7 @@ public class TestSalonFixtures
                 "https://api.anthropic.com/v1/messages", "https://api.anthropic.com/v1/files" );
         /* OPENAI_PID = */ pm.addModel( MODEL_OPENAI, "OpenAiClient",
                 "https://api.openai.com/v1/chat/completions", "https://api.openai.com/v1/files" );
-        
+
         // participant_models — links callers to models with API keys.
         // Assumption: ALICE_PID and BOB_PID are the callers in these tests
         // (the humans invoking the AI models), each getting one default key
@@ -225,7 +225,7 @@ public class TestSalonFixtures
         pm.addSalonParticipant( SALON_ID, BOB_PID, null, null,
                 ParticipantManager.SalonParticipantRecord.ROLE_PARTICIPANT );
     }
-    
+
     /**
      * Inserts a participant row with an explicit {@code record_id}, bypassing
      * {@code ParticipantManager#registerParticipant} (which assigns
@@ -244,7 +244,7 @@ public class TestSalonFixtures
                         + "VALUES (?, ?, ?, ?, ?, 1)",
                 recordId, participantId, displayName, type, System.currentTimeMillis() );
     }
-    
+
     /**
      * Initializes the shared test salon. Idempotent — safe to call from
      * multiple test class {@code @BeforeAll} methods. The salon database is
@@ -270,7 +270,7 @@ public class TestSalonFixtures
         {
             SALON_ID = salonId;
         }
-        
+
         // Resolve provider-specific constants once.
         // All subsequent code is identical regardless of provider.
         if ( PROVIDER.GEMINI == provider )
@@ -288,12 +288,12 @@ public class TestSalonFixtures
             targetModel       = MODEL_OPENAI;
             targetPid         = OPENAI_PID;
         }
-        
-        
+
+
         Files.createDirectories( SALONS_ROOT.resolve( SALON_ID ));
         Files.deleteIfExists( SALONS_ROOT.resolve( SALON_ID ).resolve( "contribution.db" ) );
         seedParticipantDb();
-        
+
         // Clean up blob and grounding files from previous runs
         try ( var paths = Files.list( SALONS_ROOT.resolve( SALON_ID ) ) )
         {
@@ -461,7 +461,7 @@ public class TestSalonFixtures
         r = contributionManager.forToolCall(
                 SALON_ID, targetPid,
                 "ReadFile", TOOL_CALL_ID,
-                "{\"args\":{\"filename\":\"appendix-a.pdf\"}}",
+                "{\"args\":{\"filename\":\"appendix-a.pdf\"}}", "",
                  getResponseId() );
         contributionManager.add( r );
 
@@ -499,7 +499,6 @@ public class TestSalonFixtures
 
 The JSON response would look like this:
 code JSON
-
 {
   "promptFeedback": {
     "blockReason": "SAFETY",
@@ -568,7 +567,7 @@ code JSON
                 SALON_ID, 8,
                 "WebSearch", "foreign-test-001",
                 "{\"args\":{\"query\":\"morphogenesis emergence algorithms\"}}",
-                getResponseId() );
+                "", getResponseId() );
         contributionManager.add( r );
 
         // 16. MCP tool result for Grok's WebSearch.
@@ -580,13 +579,16 @@ code JSON
                 null, null );
         contributionManager.add( r );
 
+        String grounding = Files.readString(
+                Path.of( "src/test/resources/testdata/0_1780470416992.grounding.json" ));
+
         // 17. Grok text response after the WebSearch.
         r = contributionManager.forAiResponse(
                 SALON_ID, 8,
                 "Based on the search results, recent literature supports the view "
                         + "that emergence requires explicit measurement criteria beyond convergence.",
                 8, getResponseId(),
-                0.7, 0.95, 400, 80, 0, null );
+                0.7, 0.95, 400, 80, 0, grounding );
         contributionManager.add( r );
 
         // 18. Alice final question
