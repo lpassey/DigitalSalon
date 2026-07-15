@@ -4,9 +4,12 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.passkeysoft.digitalsalon.dto.*;
 
+import com.passkeysoft.digitalsalon.svn.FileStore;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -14,7 +17,9 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.*;
+import java.util.logging.Logger;
 
 import static com.passkeysoft.digitalsalon.api.ClaudeClient.ClaudeBlock.text;
 import static com.passkeysoft.digitalsalon.api.MimeTypeDetector.isText;
@@ -140,8 +145,10 @@ import static com.passkeysoft.digitalsalon.dto.GenerationConfig.ToolChoice.NONE;
  * explicitly deleted (no expiry, unlike Gemini's 48-hour limit). Empirical
  * validation against the real API is pending per §4.14.</p>
  */
+@SuppressWarnings("StringBufferReplaceableByString")
 public class ClaudeClient extends AIClient
 {
+    private Logger log;
     // =========================================================================
     // Wire-format inner classes &mdash; declared before fields per §4.19
     // =========================================================================
@@ -195,18 +202,29 @@ public class ClaudeClient extends AIClient
         }
     }
 
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    @JsonInclude( JsonInclude.Include.NON_NULL )
+    static class Caller
+    {
+        public String type;
+        public String tool_id;
+
+        Caller() {}
+    }
+
     /**
      * A content block within a message. The {@code type} field determines
      * which other fields are populated. Unused fields are null and omitted
      * by Jackson.
      */
+    @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     @JsonPropertyOrder({ "type", "text", "signature", "tool_use_id", "content" })
     static class ClaudeBlock
     {
         ClaudeBlock() {}
 
-        /** Block type: text, thinking, tool_use, tool_result, document. */
+        /** Block type: text, thinking, tool_use, tool_result, document. others */
         public String              type;
 
         /** For type=text: the text content. */
@@ -230,6 +248,8 @@ public class ClaudeClient extends AIClient
         /** For type=tool_use: the tool arguments map. */
         public Map<String, Object> input;
 
+        public Caller caller;
+
         /**
          * For type=tool_result: the ID of the tool_use block this corresponds to.
          */
@@ -248,6 +268,13 @@ public class ClaudeClient extends AIClient
          * or a Files API file reference &mdash; see {@link ClaudeDocumentSource}.
          */
         public ClaudeDocumentSource source;
+
+        /**
+         * For type=text: inline citations supporting this text block, if any.
+         * Each citation identifies the web-search result that provided evidence
+         * for the passage. Null for text blocks produced without web search.
+         */
+        public List<ClaudeCitation> citations;
 
         // Static factory helpers for clean block construction
 
@@ -312,6 +339,59 @@ public class ClaudeClient extends AIClient
         }
     }
 
+    /*
+          "type": "web_search_result",
+          "title": "Web search tool - Claude Platform Docs",
+          "url": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool",
+          "encrypted_content": "ErEa==",
+          "page_age": null
+
+     */
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    static class WebSearchResult
+    {
+        public String title;
+        public String url;
+        public String page_age;
+    }
+
+
+    /**
+     * A single citation attached to a text response block, indicating which
+     * web-search result was drawn upon to produce that specific passage.
+     *
+     * <p>{@code citedText} is the verbatim excerpt from the source page
+     * (≤ 150 characters per API spec). It is the raw evidence, and may differ
+     * substantially from the Claude-authored text in the enclosing block.
+     * {@code encryptedIndex} is an opaque multi-turn conversation-state token;
+     * it must be passed back verbatim in subsequent turns and is not resolvable
+     * via any external HTTP endpoint.</p>
+     */
+    @SuppressWarnings("unused")
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    static class ClaudeCitation
+    {
+        /** Verbatim excerpt from the cited source page (≤ 150 chars). */
+        @JsonProperty( "cited_text" )
+        public String citedText;
+
+        /** URL of the cited source page. */
+        public String url;
+
+        /** Title of the cited source page. */
+        public String title;
+
+        /**
+         * Opaque multi-turn state token. Must be passed back verbatim in
+         * subsequent turns; not resolvable via any external HTTP endpoint.
+         */
+        @JsonProperty( "encrypted_index" )
+        public String encryptedIndex;
+
+        public String text;
+    }
+
+
     /**
      * The source of a document content block. Supports two variants:
      * <ul>
@@ -372,13 +452,14 @@ public class ClaudeClient extends AIClient
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class ClaudeTool
     {
-        ClaudeTool() {}
-
-        public String              name;
-        public String              description;
+        public String   type;
+        public String   name;
+        public String   description;
 
         @JsonProperty( "input_schema" )
         public ToolDefinition.InputSchema inputSchema;
+
+        ClaudeTool() {}
     }
 
     @JsonInclude( JsonInclude.Include.NON_NULL )
@@ -510,19 +591,19 @@ public class ClaudeClient extends AIClient
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class ClaudeUsage
     {
-        ClaudeUsage() {}
-
         @JsonProperty( "input_tokens" )
-        public Integer inputTokens;
+        public Integer inputTokens = 0;
 
         @JsonProperty( "output_tokens" )
-        public Integer outputTokens;
+        public Integer outputTokens = 0;
 
         @JsonProperty( "cache_creation_input_tokens" )
-        public Integer cacheCreationInputTokens;
+        public Integer cacheCreationInputTokens = 0;
 
         @JsonProperty( "cache_read_input_tokens" )
-        public Integer cacheReadInputTokens;
+        public Integer cacheReadInputTokens = 0;
+
+        ClaudeUsage() {}
     }
 
     @JsonIgnoreProperties( ignoreUnknown = true )
@@ -721,15 +802,16 @@ public class ClaudeClient extends AIClient
      * @param aiRequest        the canonical request
      * @param generationConfig the generation parameters
      * @param modelId          the Claude model to invoke
-     * @param credentials           unused here (key is in the request header)
+     * @param apiKey           unused here (key is in the request header)
      * @return the JSON request body string
      */
     @Override
     protected String buildRequestBody( AIRequest        aiRequest,
-                                       GenerationConfig generationConfig,
-                                       String           modelId,
-                                       int              modelParticipantId,
-                                       UserCredentials  credentials )
+           GenerationConfig generationConfig,
+           String           modelId,
+           int              modelParticipantId,
+           String           apiKey,
+           FileStore        fileStore  )
     {
         boolean thinking = supportsThinking( modelId );
 
@@ -740,13 +822,13 @@ public class ClaudeClient extends AIClient
         List<Exchange>          exchangeCache = new ArrayList<>();
         List<ClaudeBlock>       docBlockCache = new ArrayList<>();
         List<ClaudeMessage> messages = new ArrayList<>();
-        
+
         // Tracks tool call IDs issued by the target model in this request.
         // Used to determine whether a ToolResultPart should be emitted
         // natively (matching call was by this model) or in the XML narrative
         // (matching call was by another model).
         Set<String> nativeToolCallIds = new HashSet<>();
-        
+
         // Turn 0: pre-scan the last exchange for a FileReferencePart and inject
         // file content as the very first message, before all conversation history.
         // This maximises attention-span visibility (selective amnesia pattern).
@@ -755,13 +837,14 @@ public class ClaudeClient extends AIClient
         {
             if ( part instanceof FileReferencePart fileRef )
             {
-                byte[] fileBytes = readFileBytes( fileRef.localFilePath,
-                        credentials.vcsUsername, credentials.vcsPassword );
+                byte[] fileBytes = fileStore.readBytes( fileRef.localFilePath );
+//                byte[] fileBytes = readFileBytes( fileRef.localFilePath,
+//                        credentials.vcsUsername, credentials.vcsPassword );
                 if (null != fileBytes)
                 {
                     String filename = Path.of( fileRef.localFilePath ).getFileName().toString();
                     String labelText = "What follows is the contents of " + fileRef.localFilePath;
-                    
+
                     ClaudeBlock contentBlock = null;
                     if ("application/pdf".equals( fileRef.mimeType ))
                     {
@@ -776,7 +859,7 @@ public class ClaudeClient extends AIClient
                                 || (isText( fileRef.mimeType ).contains( "text" ))
                         )
                         {
-                            // TODO: This assumes UTF-8. UTF-16 and other encodings
+                            // This assumes UTF-8. UTF-16 and other encodings
                             //  will be misclassified or incorrectly decoded unless
                             //  encoding detection is added.
                             {
@@ -797,8 +880,8 @@ public class ClaudeClient extends AIClient
         }
         if ( null != generationConfig && !generationConfig.systemInstructions.isEmpty() )
             messages.addAll( ensureInitExchange(
-                    credentials.apiKey, modelId, generationConfig.systemInstructions ) );
-        
+                    apiKey, modelId, generationConfig.systemInstructions ) );
+
         for ( Exchange exchange : aiRequest.exchanges.subList( 0, aiRequest.exchanges.size() - 1 ) )
         {
             String role = projectRole( exchange, modelParticipantId );
@@ -831,40 +914,6 @@ public class ClaudeClient extends AIClient
                 // twice as a document block in one request.
                 for ( Part part : exchange.parts )
                 {
-                    /*
-                    if ( part instanceof FileReferencePart fileRef )
-                    {
-                        String fileName = Path.of( fileRef.localFilePath )
-                                .getFileName().toString();
-                        boolean isUltimate = (exchange == aiRequest.exchanges.getLast());
-
-                        if ( isUltimate )
-                        {
-                            // Ultimate exchange — emit the document block and anchor text.
-                            if (null != fileRef.remoteKey && fileRef.remoteKey.startsWith( "file_" ))
-                            {
-                                docBlockCache.add( buildDocumentBlock( fileRef ) );
-                                docBlockCache.add( text(
-                                        "ATTACHMENT_METADATA: The preceding file is identified as '"
-                                      + fileName + "' (path: " + fileRef.localFilePath + ")." ) );
-                            }
-                            else
-                            {
-                                // Not hydrated — note unavailability in the exchange narrative.
-                                exchangeCache.add( exchange );
-                                addToExchangeCache = false;
-                            }
-                        }
-                        else
-                        {
-                            // Earlier exchange -- emit reinforcement text into exchange cache
-                            // so it appears in the XML narrative. Do not emit document block.
-                            docBlockCache.add( text(
-                                    "CONTEXT_REINFORCEMENT: This prompt references the file '"
-                                            + fileName + "' (path: " + fileRef.localFilePath + ")." ) );
-                        }
-                    }
-                    else */
                     if (   part instanceof ToolResultPart tr
                         && nativeToolCallIds.contains( tr.toolCallId ) )
                     {
@@ -886,10 +935,11 @@ public class ClaudeClient extends AIClient
         // Final flush &mdash; remaining cached exchanges after the loop ends.
         if (0 < flushCache( exchangeCache, docBlockCache, messages ))
         {
+            // we flushed a user turn, so we need a synthetic system turn before the last user message
             messages.add( new ClaudeMessage( "assistant",
                     List.of( text( "[SYSTEM: Context reconstructed. Awaiting next contribution.]" ) ) ) );
-            exchangeCache.add( ultimateExchange );
         }
+        exchangeCache.add( ultimateExchange );
         flushCache( exchangeCache, docBlockCache, messages );
         // Step 2: Ensure the first message is user role.
         if ( messages.isEmpty() )
@@ -950,12 +1000,363 @@ public class ClaudeClient extends AIClient
             // Tools &mdash; currently active tools only (no history re-declaration needed).
             if (generationConfig.tools != null && !generationConfig.tools.isEmpty())
                 request.tools = buildClaudeTools( generationConfig.tools );
-
+            if (generationConfig.useWebSearch)
+            {
+                if (null == request.tools)
+                    request.tools = new ArrayList<>();
+                ClaudeTool webSearch = new ClaudeTool();
+                webSearch.type = "web_search_20250305";
+                webSearch.name = "web_search";
+                request.tools.add( webSearch );
+                ClaudeTool webFetch = new ClaudeTool();
+                webFetch.type = "web_fetch_20260318";
+                webFetch.name = "web_fetch";
+                request.tools.add( webFetch );
+                generationConfig.systemInstructions.add( "When fetching a specific URL with "
+                        + "web_fetch, if the result is url_not_accessible, use web_search to find "
+                        + "an alternative source for the same content." );
+            }
             // Tool choice policy.
             if (generationConfig.toolChoice != null && !generationConfig.toolChoice.equals( NONE ) )
                 request.toolChoice = buildToolChoice( generationConfig );
         }
         return toJson( request );
+    }
+
+    // Replaces the existing block-iteration loop in parseResponse().
+    // Called after fromJson() succeeds and response.content is confirmed non-null.
+    private List<AIResponsePair> parseBlocks( List<ClaudeBlock> blocks,
+            int modelParticipantId,
+            String modelId,
+            String responseId,
+            ClaudeUsage usage,
+            FileStore fileStore )
+            throws JsonProcessingException
+    {
+        String thoughtSignature = null;
+        List<AIResponsePair> pairs    = new ArrayList<>();
+        StringBuilder        preamble = new StringBuilder();
+        List<ClaudeCitation> allCitations = new ArrayList<>();
+
+        int i = 0;
+
+        while ( i < blocks.size() )
+        {
+            ClaudeBlock block = blocks.get( i );
+            if ( null == block.type )
+            {
+                i++;
+                continue;
+            }
+
+            switch ( block.type )
+            {
+                case "text" ->
+                {
+                    if ( null != block.citations )
+                    {
+                        block.citations.getFirst().text = block.text;
+                        allCitations.addAll( block.citations );
+                    }
+                    if ( null != block.text )
+                    {
+                        if ( !preamble.isEmpty() )
+                            preamble.append( "\n" );
+                        preamble.append( block.text );
+                    }
+                    i++;
+                }
+                case "thinking" ->
+                {
+                    // Capture the signature for round-tripping.
+                    // The thinking text itself is not included in responseText.
+                    if ( block.signature != null )
+                        thoughtSignature = block.signature;
+                    i++;
+                }
+                case "server_tool_use" ->
+                {
+                    i = handleServerTool( blocks, i, preamble,
+                            modelParticipantId, modelId, pairs, fileStore );
+                    preamble.setLength( 0 );
+                }
+                case "tool_use" ->
+                {
+                    if ( block.name != null )
+                    {
+                        String toolName = block.name;
+                        String toolId =   block.id;
+                        String toolArgs = toJson( block.input );
+
+                        if  (!toolName.isBlank())
+                        {
+                            pairs.add( new AIResponsePair(
+                                    AIResponse.forToolCalls( modelParticipantId, modelId, toolId,
+                                            toolName, toolArgs, preamble.toString(),
+                                            thoughtSignature, responseId,
+                                            usage.inputTokens, usage.outputTokens, usage.cacheReadInputTokens ),
+                                    null ) );
+                            return pairs;       // tool use must be last.
+                        }
+                    }
+                    i++;
+                }
+                default -> i++;   // skip tool_result and code_execution_tool_result
+                // at top level — consumed inside handleServerTool
+            }
+        }
+
+        // Whatever text accumulated after the last tool exchange is the final response.
+        String finalText = preamble.isEmpty() ? null : preamble.toString();
+
+        // token counts from usage go on this final response only, no user Turn.
+        AIResponse finalResponse = AIResponse.forText( modelParticipantId, modelId, finalText,
+                thoughtSignature, responseId, usage.inputTokens, usage.outputTokens, usage.cacheReadInputTokens );
+        pairs.add( new AIResponsePair( finalResponse, null ));
+        pairs = collapseWebSearch( pairs );     // This removes the web_search tool pair, and adds the sources to the grounding data.
+
+        // Build supported-claims section from citations collected across all text blocks.
+        if ( !allCitations.isEmpty() )
+        {
+            StringBuilder claims = new StringBuilder( finalResponse.groundingMetadata )
+                    .append( "\n**Supported claims:**\n" );
+            for ( ClaudeCitation c : allCitations )
+            {
+                // TODO: When we want advanced summaries of search results, this is
+                //  where to put them.
+                claims.append( "- \"" ).append( c.text ).append( "\" \u2014 [" )
+                        .append( c.title ).append( "](" ).append( c.url ).append( ")\n" );
+            }
+            finalResponse.groundingMetadata = claims.toString();
+        }
+        return pairs;
+     }
+
+    /**
+     * Parses a {@code web_fetch_tool_result} block, writes the fetched content
+     * to the salon's FileStore, and returns a ToolResultPart carrying the file
+     * metadata.
+     *
+     * <p>The raw content is written to {@code fetch/{filename}} relative to the
+     * FileStore root, where {@code filename} is derived from the URL's last path
+     * segment. The returned ToolResultPart carries url, retrieved_at, title,
+     * media_type, and local_path in its resultJson — never the raw content.</p>
+     *
+     * <p>If the FileStore write fails, the failure is logged and the
+     * ToolResultPart is still returned with metadata intact; local_path will
+     * reference a file that was not successfully written.</p>
+     *
+     * @param resultBlock the {@code web_fetch_tool_result} block; block.content
+     *                    is a LinkedHashMap from Jackson deserialization
+     * @param fileStore   the open FileStore for the current salon
+     * @return a ToolResultPart with contributionId=0 (not yet persisted)
+     */
+    @SuppressWarnings("unchecked")
+    private ToolResultPart buildWebFetchResultPart( ClaudeBlock resultBlock,
+            int modelParticipantId,
+            String modelId,
+            FileStore fileStore )
+    {
+        Map<String, Object> outerContent = (Map<String, Object>) resultBlock.content;
+        String url         = (String) outerContent.get( "url" );
+        String retrievedAt = (String) outerContent.get( "retrieved_at" );
+
+        Map<String, Object> innerContent = (Map<String, Object>) outerContent.get( "content" );
+        String title = (String) innerContent.get( "title" );
+
+        Map<String, Object> source    = (Map<String, Object>) innerContent.get( "source" );
+        String              mediaType = (String) source.get( "media_type" );
+        String              data      = (String) source.get( "data" );
+
+        // Derive file extension from media type.
+        String ext = switch ( null != mediaType ? mediaType : "" )
+        {
+            case "text/html"        -> "html";
+            case "text/markdown"    -> "md";
+            case "application/json" -> "json";
+            default                 -> "txt";
+        };
+
+        // Derive base name from the last non-empty segment of the URL path.
+        String baseName = "fetch";
+        if ( null != url )
+        {
+            try
+            {
+                String urlPath = new java.net.URI( url ).getPath();
+                if ( null != urlPath )
+                {
+                    String[] segments = urlPath.split( "/" );
+                    for ( int j = segments.length - 1; j >= 0; j-- )
+                    {
+                        if ( !segments[j].isBlank() )
+                        {
+                            int dot = segments[j].lastIndexOf( '.' );
+                            String candidate = dot > 0
+                                    ? segments[j].substring( 0, dot )
+                                    : segments[j];
+                            if ( !candidate.isBlank() )
+                            {
+                                baseName = candidate;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            catch ( Exception ignore ) {}
+        }
+
+        // Use forward slashes in the stored path for cross-platform consistency.
+        String localPath = "fetch/" + baseName + "." + ext;
+
+             fileStore.write( Path.of( localPath ), data );
+
+        // Metadata only — raw content is in the FileStore, not in the database record.
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put( "url",          url );
+        meta.put( "retrieved_at", retrievedAt );
+        meta.put( "title",        title );
+        meta.put( "media_type",   mediaType );
+        meta.put( "local_path",   localPath );
+
+        return new ToolResultPart(
+                modelParticipantId, modelId,
+                Instant.now(),
+                0,
+                "web_fetch",
+                resultBlock.toolUseId,
+                toJson( meta ),
+                false );
+    }
+
+    /**
+     * Parses a {@code code_execution_tool_result} block and returns a
+     * ToolResultPart carrying the execution outcome.
+     *
+     * <p>The result JSON captures stdout, stderr, return_code, and — when
+     * non-null — abort_reason. The {@code content} array within the result
+     * block may carry binary artefacts produced by the execution; these are
+     * not yet handled.</p>
+     *
+     * <p>TODO: when {@code content} is non-empty, write each artefact to
+     * FileStore and record the paths in the result JSON rather than
+     * inlining the binary data.</p>
+     *
+     * @param resultBlock the {@code code_execution_tool_result} block;
+     *                    block.content is a LinkedHashMap from Jackson
+     *                    deserialization
+     * @param fileStore   the open FileStore for the current salon
+     * @return a ToolResultPart with contributionId=0 (not yet persisted)
+     */
+    @SuppressWarnings("unchecked")
+    private ToolResultPart buildCodeExecutionResultPart( ClaudeBlock resultBlock, int modelParticipantId,
+            String modelId, FileStore fileStore )
+    {
+        Map<String, Object> content     = (Map<String, Object>) resultBlock.content;
+        String              stdout      = (String)  content.get( "stdout" );
+        String              stderr      = (String)  content.get( "stderr" );
+        Integer             returnCode  = (Integer) content.get( "return_code" );
+        String              abortReason = (String)  content.get( "abort_reason" );
+
+        boolean isError = (null != returnCode && returnCode != 0) || null != abortReason;
+
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put( "return_code", returnCode );
+        meta.put( "stdout",      stdout );
+        meta.put( "stderr",      stderr );
+        if ( null != abortReason )
+            meta.put( "abort_reason", abortReason );
+
+        return new ToolResultPart(
+                modelParticipantId, modelId,
+                Instant.now(),
+                0,
+                "code_execution",
+                resultBlock.toolUseId,
+                toJson( meta ),
+                isError );
+    }
+
+
+    private ToolResultPart buildWebSearchResultPart( ClaudeBlock resultBlock, int modelParticipantId,
+            String modelId, FileStore fileStore )
+    {
+        List<ClaudeCitation> results = MAPPER.convertValue(
+                resultBlock.content,
+                new TypeReference<>()
+                {
+                } );
+
+        String contents;
+        try
+        {
+            contents = MAPPER.writeValueAsString( results );
+       }
+        catch (JsonProcessingException e)
+        {
+            contents = resultBlock.content.toString();
+        }
+        return new ToolResultPart( modelParticipantId, modelId, Instant.now(), 0,
+                "web_search_tool_result", resultBlock.toolUseId, contents, false  );
+    }
+
+    // Returns the index of the first unconsumed block after this tool exchange.
+    // Builds one AIResponsePair and appends it to pairs.
+    private int handleServerTool( List<ClaudeBlock> blocks,
+            int startIndex,
+            StringBuilder preamble,
+            int modelParticipantId,
+            String modelId,
+            List<AIResponsePair> pairs, FileStore fileStore )
+            throws JsonProcessingException
+    {
+        ClaudeBlock toolUseBlock = blocks.get( startIndex );
+        String      toolId       = toolUseBlock.id;
+        String      toolName     = toolUseBlock.name;
+        int         i            = startIndex + 1;
+
+        while ( i < blocks.size() )
+        {
+            ClaudeBlock next = blocks.get( i );
+            if ( null == next.type ) { i++; continue; }
+
+            if ( "server_tool_use".equals( next.type ) )
+            {
+                // Nested tool use
+                i = handleServerTool( blocks, i, preamble, modelParticipantId, modelId, pairs, fileStore );
+               preamble.setLength( 0 );
+            }
+            else if ( toolId.equals( next.toolUseId ) )
+            {
+                // Matching result found
+                ToolResultPart userTurn = switch ( toolName )
+                {
+                    case "web_fetch"      -> buildWebFetchResultPart( next, modelParticipantId, modelId, fileStore );
+                    case "web_search"     -> new ToolResultPart( modelParticipantId, modelId, Instant.now(), 0,
+                            "web_search_tool_result", next.toolUseId, MAPPER.writeValueAsString( next.content ), false  );
+//                            buildWebSearchResultPart( next,  modelParticipantId, modelId, fileStore );
+                    case "code_execution" -> buildCodeExecutionResultPart( next, modelParticipantId, modelId, fileStore );
+                    default               -> null;
+                };
+
+                AIResponse assistantTurn = AIResponse.forToolCalls(
+                        modelParticipantId, modelId,
+                        toolId, toolName, toJson( toolUseBlock.input ),
+                        preamble.isEmpty() ? null : preamble.toString(),
+                        null, null, 0, 0, 0 );
+
+                pairs.add( new AIResponsePair( assistantTurn, userTurn ) );
+                return i + 1;
+            }
+            else
+            {
+                i++;
+            }
+        }
+
+        // Sentinel: reached end of blocks without finding the matching result.
+        return blocks.size();
     }
 
     /**
@@ -967,7 +1368,8 @@ public class ClaudeClient extends AIClient
      * @return a canonical AIResponse; never null
      */
     @Override
-    protected AIResponse parseResponse( HttpResponse<String> httpResponse, int modelParticipantId, String modelId )
+    protected List<AIResponsePair> parseResponse( HttpResponse<String> httpResponse,
+            int modelParticipantId, String modelId, FileStore fileStore )
     {
         String rawResponseBody = httpResponse.body();   //the raw JSON string from Anthropic
         try
@@ -979,9 +1381,10 @@ public class ClaudeClient extends AIClient
                 && "error".equals( errorResponse.type )
                 && errorResponse.error != null )
             {
-                return AIResponse.forFailure( modelParticipantId, modelId,
+                return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId,
                         mapErrorType( errorResponse.error.type ),
-                        errorResponse.error.message, responseId() );
+                        errorResponse.error.message, responseId() ),
+                        null ));
             }
 
             ClaudeResponse response =
@@ -989,20 +1392,26 @@ public class ClaudeClient extends AIClient
 
             if ( null == response )
             {
-                return AIResponse.forFailure( modelParticipantId, modelId, "PARSE_ERROR",
-                        "Failed to parse response body", responseId() );
+                return List.of( new AIResponsePair(
+                        AIResponse.forFailure( modelParticipantId, modelId, "PARSE_ERROR",
+                        "Failed to parse response body", responseId() ),
+                        null ));
             }
 
             if ( "error".equals( response.type ) )
             {
-                return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
-                        "Response type was error: " + rawResponseBody, responseId() );
+                 return List.of( new AIResponsePair(
+                         AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
+                        "Response type was error: " + rawResponseBody, responseId() ),
+                         null ));
             }
 
             if ( response.content == null || response.content.isEmpty() )
             {
-                return AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
-                        "Response contained no content blocks", responseId() );
+                return List.of( new AIResponsePair(
+                        AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
+                        "Response contained no content blocks", responseId() ),
+                        null ));
             }
 
             StringBuilder textBuilder      = new StringBuilder();
@@ -1011,72 +1420,70 @@ public class ClaudeClient extends AIClient
             String toolName = null;
             String toolId   = null;
             String toolArgs = null;
-            for ( ClaudeBlock block : response.content )
-            {
-                if ( null == block.type ) continue;
 
-                switch ( block.type )
-                {
-                    case "text" ->
-                    {
-                        if ( block.text != null )
-                        {
-                            if (!textBuilder.isEmpty())
-                                textBuilder.append( "\n" );
-                            textBuilder.append( block.text );
-                        }
-                    }
-                    case "thinking" ->
-                    {
-                        // Capture the signature for round-tripping.
-                        // The thinking text itself is not included in responseText.
-                        if ( block.signature != null )
-                            thoughtSignature = block.signature;
-                    }
-                    case "tool_use" ->
-                    {
-                        if ( block.name != null && null == toolName )
-                        {
-                            toolName = block.name;
-                            toolId = block.id;
-                            toolArgs = toJson( block.input );
-                        }
-                    }
-                }
-            }
-
-            int inputTokens  = 0;
-            int outputTokens = 0;
-            int cachedTokens = 0;
-            if ( response.usage != null )
-            {
-                inputTokens  = nvl( response.usage.inputTokens );
-                outputTokens = nvl( response.usage.outputTokens );
-                // cachedTokens = tokens served from the prompt cache
-                cachedTokens = nvl( response.usage.cacheReadInputTokens );
-            }
-
-            String responseText = !textBuilder.isEmpty()
-                    ? textBuilder.toString() : null;
-
-            if ( null != toolName && !toolName.isBlank() )
-            {
-                return AIResponse.forToolCalls( modelParticipantId, modelId, toolId, toolName,toolArgs, responseText,
-                        thoughtSignature, response.id,
-                        inputTokens, outputTokens, cachedTokens );
-            }
-
-            return AIResponse.forText( modelParticipantId, modelId, responseText,
-                    thoughtSignature, response.id,
-                    inputTokens, outputTokens, cachedTokens );
+            return parseBlocks( response.content, modelParticipantId, modelId, response.id, response.usage, fileStore );
         }
         catch ( Exception exception )
         {
-            return AIResponse.forFailure( modelParticipantId, modelId, "PARSE_ERROR",
-                    "Exception parsing response: " + exception.getMessage(), responseId() );
+            return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId, "PARSE_ERROR",
+                    "Exception parsing response: " + exception.getMessage(), responseId() ),
+                    null ));
         }
     }
 
+    List<AIResponsePair> collapseWebSearch( List<AIResponsePair> responses )
+    {
+        StringBuilder groundingBuilder = new StringBuilder();
+        List<AIResponsePair> kept      = new ArrayList<>();
+
+        for (AIResponsePair pair : responses)
+        {
+            AIResponse response = pair.assistantTurn;
+            ToolResultPart result = pair.userTurn;
+            if ("web_search".equals( response.toolName ))
+            {
+                try
+                {
+                    JsonNode args = MAPPER.readTree( pair.assistantTurn.argumentsJson );
+                    groundingBuilder.append( "## Grounding Context (Anthropic Search)\n\n**Queries:** " )
+                            .append( args.path( "query" ).asText() )
+                            .append( "\n" );
+
+                    // parse the resultJson field.
+                    List<WebSearchResult> results =
+                        MAPPER.readValue(
+                            pair.userTurn.resultJson,
+                                new TypeReference<>()
+                                {
+                                } );
+                    groundingBuilder.append( "\n**Sources:**\n" );
+                    for (WebSearchResult r : results)
+                    {
+                        groundingBuilder.append( "- [" ).append( r.title )
+                                .append( "](" ).append( r.url ).append( ")" );
+                        if (null != r.page_age)
+                            groundingBuilder.append( " (" ).append( r.page_age ).append( ")" );
+                        groundingBuilder.append( "\n" );
+                    }
+                }
+                catch (JsonProcessingException ignore) {
+                    // If we can't process the exception, just ignore the pair.
+                    // Never, never, NEVER throw runtime exceptions.
+                }
+            }
+            // Prepend sources section to whatever groundingMetadata already exists
+            // on the final kept pair (e.g., a **Supported claims:** block from parseBlocks).
+            else if (!groundingBuilder.isEmpty())
+            {
+                response.groundingMetadata = groundingBuilder.toString();
+                kept.add( new AIResponsePair( response, result ) );
+                groundingBuilder.setLength( 0 );
+            }
+            else
+                kept.add( new AIResponsePair( response, result ));
+         }
+        return kept;
+    }
 
     /**
      * Builds the HTTP request with Anthropic-specific headers.
@@ -1333,13 +1740,13 @@ public class ClaudeClient extends AIClient
 
         return Collections.unmodifiableList( allFiles );
     }
-    
+
     @Override
     public void deleteFile( String fileReference, String apiKey )
     {
-    
+
     }
-    
+
     // =========================================================================
     // Private &mdash; model version predicate
     // =========================================================================
