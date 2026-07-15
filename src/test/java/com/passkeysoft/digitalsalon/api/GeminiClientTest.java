@@ -3,6 +3,7 @@ package com.passkeysoft.digitalsalon.api;
 import com.passkeysoft.digitalsalon.dto.*;
 
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
+import com.passkeysoft.digitalsalon.svn.FileStore;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -64,14 +65,8 @@ public class GeminiClientTest
     static String customEndpoint = "https://custom.example.com/v1beta/models/";
     private static final String SALON_ID = "gemini-client";
 
-    static final UserCredentials TEST_API_KEY_CREDENTIALS =
-            new UserCredentials( "test-api-key", null, null );
-
-    static final UserCredentials FAKE_CREDENTIALS =
-            new UserCredentials( "fake-key", null, null );
-    
     private static AIRequest request;
-    
+
     private static <T> HttpResponse<T> mockResponse( int statusCode, T body )
     {
         return new HttpResponse<>()
@@ -96,7 +91,7 @@ public class GeminiClientTest
     {
         Files.createDirectories( TEST_DATA_DIR );
         Files.deleteIfExists( TEST_DATA_DIR.resolve( "participant.db" ) );
-        
+
         TestSalonFixtures.initialize( TestSalonFixtures.PROVIDER.GEMINI, SALON_ID );
         ToolDefinition readFile =
                 new ToolDefinition(
@@ -206,14 +201,14 @@ public class GeminiClientTest
     {
         String json = assertDoesNotThrow(
                 () -> client.buildRequestBody( request, defaultConfig,
-                        MODEL_GEMINI_FLASH, 2, TEST_API_KEY_CREDENTIALS ) );
+                        MODEL_GEMINI_FLASH, 2, "test-api-key", null ) );
 
         assertNotNull( json );
         assertFalse( json.isBlank() );
-        
+
         // save the context for debugging.
         writeJsonToFile( json, "request-gemini-flash-full.json" );
-        
+
         assertTrue( json.contains( "\"contents\"" ) );
         assertTrue( json.contains( "\"system_instruction\"" ) );
         assertTrue( json.contains( "\"generation_config\"" ) );
@@ -225,7 +220,7 @@ public class GeminiClientTest
     void buildRequestBody_geminiFlash_collapsesSameRoleTurns() throws Exception
     {
         String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_FLASH, 2, TEST_API_KEY_CREDENTIALS );
+                MODEL_GEMINI_FLASH, 2, "test-api-key", null );
 
         GeminiClient.GeminiGenerateContentRequest parsed =
                 AIClient.MAPPER.readValue( json,
@@ -248,7 +243,7 @@ public class GeminiClientTest
     void buildRequestBody_geminiFlash_firstTurnIsUser() throws Exception
     {
         String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_FLASH, 2, TEST_API_KEY_CREDENTIALS );
+                MODEL_GEMINI_FLASH, 2, "test-api-key", null );
 
         GeminiClient.GeminiGenerateContentRequest parsed =
                 AIClient.MAPPER.readValue( json,
@@ -263,7 +258,7 @@ public class GeminiClientTest
     void buildRequestBody_geminiFlash_lastTurnIsUser() throws Exception
     {
         String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_FLASH, 2, TEST_API_KEY_CREDENTIALS );
+                MODEL_GEMINI_FLASH, 2, "test-api-key", null );
 
         GeminiClient.GeminiGenerateContentRequest parsed =
                 AIClient.MAPPER.readValue( json,
@@ -285,7 +280,7 @@ public class GeminiClientTest
                 .build();
 
         String json = client.buildRequestBody( request, config,
-                MODEL_GEMINI_FLASH, 2, TEST_API_KEY_CREDENTIALS );
+                MODEL_GEMINI_FLASH, 2, "test-api-key", null );
 
         GeminiClient.GeminiGenerateContentRequest parsed =
                 AIClient.MAPPER.readValue( json,
@@ -304,7 +299,7 @@ public class GeminiClientTest
     void buildRequestBody_systemInstruction_isPresent() throws Exception
     {
         String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_FLASH, 2, TEST_API_KEY_CREDENTIALS );
+                MODEL_GEMINI_FLASH, 2, "test-api-key", null );
 
         GeminiClient.GeminiGenerateContentRequest parsed =
                 AIClient.MAPPER.readValue( json,
@@ -328,7 +323,7 @@ public class GeminiClientTest
             throws Exception
     {
         String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_PRO, GEMINI_PRO_PID, TEST_API_KEY_CREDENTIALS );
+                MODEL_GEMINI_PRO, GEMINI_PRO_PID, "test-api-key", null );
 
         assertNotNull( json );
         writeJsonToFile( json, "request-gemini-pro-full.json" );
@@ -345,7 +340,7 @@ public class GeminiClientTest
     void buildRequestBody_geminiPro_strictRoleAlternation() throws Exception
     {
         String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_PRO, 2, TEST_API_KEY_CREDENTIALS );
+                MODEL_GEMINI_PRO, 2, "test-api-key", null );
 
         GeminiClient.GeminiGenerateContentRequest parsed =
                 AIClient.MAPPER.readValue( json,
@@ -368,10 +363,10 @@ public class GeminiClientTest
         assertNotNull( request );
 
         String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_FLASH, 2, TEST_API_KEY_CREDENTIALS );
-        
+                MODEL_GEMINI_FLASH, 2, "test-api-key", null );
+
         writeJsonToFile( json, "request-gemini-flash-windowed.json" );
-        
+
         GeminiClient.GeminiGenerateContentRequest parsed =
                 AIClient.MAPPER.readValue( json,
                         GeminiClient.GeminiGenerateContentRequest.class );
@@ -419,8 +414,9 @@ public class GeminiClientTest
                 """;
 
         HttpResponse<String> httpResponse = mockResponse( 200, simulatedResponse );
-        AIResponse response = client.parseResponse( httpResponse, GEMINI_PRO_PID,
-                MODEL_GEMINI_PRO );
+        List <AIResponsePair> responses = client.parseResponse( httpResponse, GEMINI_PRO_PID,
+                MODEL_GEMINI_PRO, null );
+        AIResponse response = responses.getFirst().assistantTurn;
 
         assertFalse( response.isFailure() );
         assertNotNull( response.responseText );
@@ -460,8 +456,9 @@ public class GeminiClientTest
                 """;
 
         HttpResponse<String> httpResponse = mockResponse( 200, simulatedResponse );
-        AIResponse response = client.parseResponse( httpResponse,
-                GEMINI_FLASH_PID, MODEL_GEMINI_FLASH );
+        List <AIResponsePair> responses = client.parseResponse( httpResponse,
+                GEMINI_FLASH_PID, MODEL_GEMINI_FLASH, null );
+        AIResponse response = responses.getFirst().assistantTurn;
 
         assertFalse( response.isFailure() );
         assertTrue( response.isToolCall() );
@@ -485,8 +482,9 @@ public class GeminiClientTest
                 }
                 """;
         HttpResponse<String> httpResponse = mockResponse( 200, simulatedResponse );
-        AIResponse response = client.parseResponse( httpResponse,
-                GEMINI_FLASH_PID, MODEL_GEMINI_FLASH );
+        List <AIResponsePair> responses = client.parseResponse( httpResponse,
+                GEMINI_FLASH_PID, MODEL_GEMINI_FLASH, null );
+        AIResponse response = responses.getFirst().assistantTurn;
 
         assertTrue( response.isFailure() );
         assertEquals( "SAFETY_BLOCK", response.failureReason );
@@ -500,7 +498,6 @@ public class GeminiClientTest
     @Test
     @Order( 17 )
     void send_networkFailure_returnsFailureResponse_doesNotThrow()
-            throws Exception
     {
         // Use MockHttpClient throwing IOException to simulate network failure
         MockHttpClient mock = new MockHttpClient(
@@ -518,9 +515,10 @@ public class GeminiClientTest
 
         GeminiClient mockClient = new GeminiClient( mock, TEST_DATA_DIR, GEMINI_BASE_URL, GEMINI_FILE_BASE_URL );
 
-        AIResponse response = assertDoesNotThrow(
+        List <AIResponsePair> responses = assertDoesNotThrow(
                 () -> mockClient.send( request, defaultConfig,
-                        MODEL_GEMINI_FLASH, FAKE_CREDENTIALS ) );
+                        MODEL_GEMINI_FLASH, "FAKE_CREDENTIALS", null ) );
+        AIResponse response = responses.getFirst().assistantTurn;
 
         assertNotNull( response );
         assertTrue( response.isFailure() );
@@ -531,7 +529,6 @@ public class GeminiClientTest
     @Test
     @Order( 18 )
     void getEndpointUrl_usesEndpointFieldAndModelIdAndApiKey()
-            throws Exception
     {
         String url = client.getEndpointUrl( "gemini-2.5-flash", "test-key" );
         assertEquals(
@@ -555,9 +552,10 @@ public class GeminiClientTest
         };
 
         GeminiClient mockClient = new GeminiClient( mock, TEST_DATA_DIR, GEMINI_BASE_URL, GEMINI_FILE_BASE_URL );
-        AIResponse response = assertDoesNotThrow(
+//        List <AIResponsePair> responses =
+                assertDoesNotThrow(
                 () -> mockClient.send( request, defaultConfig,
-                        MODEL_GEMINI_FLASH, FAKE_CREDENTIALS ) );
+                        MODEL_GEMINI_FLASH, "FAKE_CREDENTIALS", null ) );
     }
 
     // -------------------------------------------------------------------------
@@ -567,23 +565,22 @@ public class GeminiClientTest
     @Test
     @Order( 19 )
     void buildRequestBody_ultimateExchangeHasNoFile_omitsFileDataEmitsReinforcement()
-            throws Exception
     {
         // buildFullRequest() ends at contribution 18 (Alice's final question,
         // no file attached) — but earlier exchanges reference yaddatest.pdf.
         String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, TEST_API_KEY_CREDENTIALS );
+                MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, "test-api-key", null );
 
         assertFalse( json.contains( "\"file_data\"" ),
                 "file_data must NOT be emitted when the ultimate exchange has no file" );
         assertTrue( json.contains( "The following text references" ),
                 "CONTEXT_REINFORCEMENT must be emitted for earlier exchanges that reference files" );
     }
-    
+
     // -------------------------------------------------------------------------
     // Tests 20-24: turn 0 file injection
     // -------------------------------------------------------------------------
-    
+
     @Test
     @Order( 20 )
     void buildRequestBody_ultimateExchangeHasFile_emitsFileDataAndAnchor()
@@ -600,15 +597,19 @@ public class GeminiClientTest
         request = TestSalonFixtures.buildWindowedRequest( 2 );
         assertNotNull( request );
 
-        String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, TEST_API_KEY_CREDENTIALS );
+        try ( FileStore fileStore = FileStore.build(
+                SALONS_ROOT, null, null ))
+        {
+            String json = client.buildRequestBody( request, defaultConfig,
+                    MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, "test-api-key", fileStore );
 
-        assertTrue( json.contains( "\"inline_data\"" ),
-                "file_data must be emitted when the ultimate exchange has a file" );
-        assertTrue( json.contains( "yaddatest.pdf" ),
-                "Anchor text must include the filename" );
+            assertTrue( json.contains( "\"inline_data\"" ),
+                    "file_data must be emitted when the ultimate exchange has a file" );
+            assertTrue( json.contains( "yaddatest.pdf" ),
+                    "Anchor text must include the filename" );
+        }
     }
-    
+
     @Test
     @Order( 21 )
     void buildRequestBody_withFileInUltimateExchange_firstContentTurnIsUserWithFileData()
@@ -617,31 +618,35 @@ public class GeminiClientTest
         // After TestSalonFixtures ensures the last exchange has a FileReferencePart,
         // turn 0 must be a user-role content entry containing a file_data part.
         request = TestSalonFixtures.buildFullRequest(); // Now 19 exchanges with file reference last
-        
-        String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, TEST_API_KEY_CREDENTIALS );
-        
-        writeJsonToFile( json, "request-gemini-flash-file.json" );
-        
-        GeminiClient.GeminiGenerateContentRequest parsed =
-                AIClient.MAPPER.readValue( json,
-                        GeminiClient.GeminiGenerateContentRequest.class );
-        
-        assertNotNull( parsed.contents );
-        assertFalse( parsed.contents.isEmpty() );
-        
-        GeminiClient.GeminiContent turn0 = parsed.contents.getFirst();
-        assertEquals( user, turn0.role,
-                "Turn 0 must be a user-role turn" );
-        assertNotNull( turn0.parts,
-                "Turn 0 must have parts" );
-        
-        boolean hasFileData = turn0.parts.stream()
-                .anyMatch( p -> p.inlineData != null );
-        assertTrue( hasFileData,
-                "Turn 0 must contain an inline_data part" );
+
+        try ( FileStore fileStore = FileStore.build(
+                SALONS_ROOT, null, null ))
+        {
+            String json = client.buildRequestBody( request, defaultConfig,
+                    MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, "test-api-key", fileStore );
+
+            writeJsonToFile( json, "request-gemini-flash-file.json" );
+
+            GeminiClient.GeminiGenerateContentRequest parsed =
+                    AIClient.MAPPER.readValue( json,
+                            GeminiClient.GeminiGenerateContentRequest.class );
+
+            assertNotNull( parsed.contents );
+            assertFalse( parsed.contents.isEmpty() );
+
+            GeminiClient.GeminiContent turn0 = parsed.contents.getFirst();
+            assertEquals( user, turn0.role,
+                    "Turn 0 must be a user-role turn" );
+            assertNotNull( turn0.parts,
+                    "Turn 0 must have parts" );
+
+            boolean hasFileData = turn0.parts.stream()
+                    .anyMatch( p -> p.inlineData != null );
+            assertTrue( hasFileData,
+                    "Turn 0 must contain an inline_data part" );
+        }
     }
-    
+
     @Test
     @Order( 22 )
     void buildRequestBody_turn0LabelText_containsWhatFollowsAndFilename()
@@ -650,40 +655,47 @@ public class GeminiClientTest
         // The second part of turn 0 must be a text label of the form
         // "What follows is the contents of {SalonName}/{FileName}".
         // AIRequest request = TestSalonFixtures.buildFullRequest();
-        
-        String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, TEST_API_KEY_CREDENTIALS );
-        
-        GeminiClient.GeminiGenerateContentRequest parsed =
-                AIClient.MAPPER.readValue( json,
-                        GeminiClient.GeminiGenerateContentRequest.class );
-        
-        GeminiClient.GeminiContent turn0 = parsed.contents.getFirst();
-        assertNotNull( turn0.parts );
-        assertFalse( turn0.parts.isEmpty() );
-        
-        // The second part must be the text label, after the file_data part.
-        String labelText = turn0.parts.get(1).text;
-        assertNotNull( labelText,
-                "First part of turn 0 must be a text label" );
-        assertTrue( labelText.contains( "The name of this inline data is" ),
-                "Turn 0 label must contain 'The name of this inline data is'; got: " + labelText );
-        assertTrue( labelText.contains( "yaddatest.pdf" ),
-                "Turn 0 label must contain the filename; got: " + labelText );
+
+        try ( FileStore fileStore = FileStore.build(
+                SALONS_ROOT, null, null ))
+        {
+            String json = client.buildRequestBody( request, defaultConfig,
+                    MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, "test-api-key", fileStore );
+
+            GeminiClient.GeminiGenerateContentRequest parsed =
+                    AIClient.MAPPER.readValue( json,
+                            GeminiClient.GeminiGenerateContentRequest.class );
+
+            GeminiClient.GeminiContent turn0 = parsed.contents.getFirst();
+            assertNotNull( turn0.parts );
+            assertFalse( turn0.parts.isEmpty() );
+
+            // The second part must be the text label, after the file_data part.
+            String labelText = turn0.parts.get( 1 ).text;
+            assertNotNull( labelText,
+                    "First part of turn 0 must be a text label" );
+            assertTrue( labelText.contains( "The name of this inline data is" ),
+                    "Turn 0 label must contain 'The name of this inline data is'; got: " + labelText );
+            assertTrue( labelText.contains( "yaddatest.pdf" ),
+                    "Turn 0 label must contain the filename; got: " + labelText );
+        }
     }
-    
+
     @Test
     @Order( 23 )
     void buildRequestBody_ultimateExchangeWithFile_emitsFollowingTextReferencesAnnotation()
-            throws Exception
     {
         // When the ultimate exchange contains a FileReferencePart the mandatory
         // annotation "The following text references" must appear in the
         // corresponding target-exchange user-role turn (not turn 0).
-        String json = client.buildRequestBody( request, defaultConfig,
-                MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, TEST_API_KEY_CREDENTIALS );
-        
-        assertTrue( json.contains( "The following text references" ),
-                "Mandatory file annotation must appear in the ultimate exchange turn" );
+        try ( FileStore fileStore = FileStore.build(
+                SALONS_ROOT, null, null ))
+        {
+            String json = client.buildRequestBody( request, defaultConfig,
+                    MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, "test-api-key", fileStore );
+
+            assertTrue( json.contains( "The following text references" ),
+                    "Mandatory file annotation must appear in the ultimate exchange turn" );
+        }
     }
 }
