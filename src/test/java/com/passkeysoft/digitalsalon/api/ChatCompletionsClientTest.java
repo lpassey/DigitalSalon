@@ -2,10 +2,12 @@ package com.passkeysoft.digitalsalon.api;
 
 import com.passkeysoft.digitalsalon.dto.AIRequest;
 import com.passkeysoft.digitalsalon.dto.AIResponse;
+import com.passkeysoft.digitalsalon.dto.AIResponsePair;
 import com.passkeysoft.digitalsalon.dto.GenerationConfig;
-import com.passkeysoft.digitalsalon.dto.UserCredentials;
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
+import com.passkeysoft.digitalsalon.svn.FileStore;
+import java.util.List;
 import org.junit.jupiter.api.*;
 
 import javax.net.ssl.SSLSession;
@@ -79,15 +81,6 @@ public class ChatCompletionsClientTest
     // -------------------------------------------------------------------------
     // Shared UserCredentials for send()/buildRequestBody() calls
     // -------------------------------------------------------------------------
-
-    static final UserCredentials FAKE_CREDENTIALS =
-            new UserCredentials( "fake-key", null, null );
-
-    static final UserCredentials BAD_KEY_CREDENTIALS =
-            new UserCredentials( "bad-key", null, null );
-
-    static final UserCredentials TEST_OPENAI_KEY_CREDENTIALS =
-            new UserCredentials( "test-openai-key-xyz", null, null );
 
     /**
      * Default Chat Completions endpoint. Overridden at construction time
@@ -395,7 +388,7 @@ public class ChatCompletionsClientTest
 
         String json = client.buildRequestBody( request,
                 GenerationConfig.builder().maxOutputTokens( 2048 )
-                        .build(), MODEL_ID, 3, FAKE_CREDENTIALS );
+                        .build(), MODEL_ID, 3, "FAKE_CREDENTIALS", null );
 
         writeJsonToFile( json, "request-chat-completions-full.json" );
 
@@ -420,7 +413,7 @@ public class ChatCompletionsClientTest
         AIRequest request = TestSalonFixtures.buildFullRequest();
 
         String json = client.buildRequestBody( request,
-                config, MODEL_ID, 3, FAKE_CREDENTIALS );
+                config, MODEL_ID, 3, "FAKE_CREDENTIALS", null );
 
         int systemIdx = json.indexOf( "\"system\"" );
         int messagesIdx = json.indexOf( "\"messages\"" );
@@ -446,7 +439,7 @@ public class ChatCompletionsClientTest
 
 
         String json = client.buildRequestBody( request,
-                config, MODEL_ID, 3, FAKE_CREDENTIALS );
+                config, MODEL_ID, 3, "FAKE_CREDENTIALS", null );
 
         assertFalse( json.contains( "<message" ),
                 "Chat Completions request must not contain XML <message> tags" );
@@ -470,7 +463,7 @@ public class ChatCompletionsClientTest
 
 
         String json = client.buildRequestBody( request,
-                config, MODEL_ID, 3, FAKE_CREDENTIALS );
+                config, MODEL_ID, 3, "FAKE_CREDENTIALS", null );
 
         // Pipe-delimited prefix must be present — no spaces between pipes,
         // no EV prefix. Format: [recordId|TYPE|participantId|timestamp]
@@ -495,7 +488,7 @@ public class ChatCompletionsClientTest
 
 
         String json = client.buildRequestBody( request,
-                config, MODEL_ID, 3, FAKE_CREDENTIALS );
+                config, MODEL_ID, 3, "FAKE_CREDENTIALS", null );
 
         assertTrue( json.contains( "<<<" ) && json.contains( ">>>" ),
                 "Free-form text must be bracketed with <<< and >>>" );
@@ -518,7 +511,7 @@ public class ChatCompletionsClientTest
 
 
         String json = client.buildRequestBody( request,
-                config, MODEL_ID, 3, FAKE_CREDENTIALS );
+                config, MODEL_ID, 3, "FAKE_CREDENTIALS", null );
 
         assertTrue( json.contains( "\"tool_calls\"" ),
                 "Owned tool call must produce native tool_calls array" );
@@ -545,7 +538,7 @@ public class ChatCompletionsClientTest
 
 
         String json = client.buildRequestBody( request,
-                config, MODEL_ID, 3, FAKE_CREDENTIALS );
+                config, MODEL_ID, 3, "FAKE_CREDENTIALS", null );
 
         assertTrue( json.contains( "|TOOL_CALL|" ),
                 "Foreign tool call must appear in transcript with TOOL_CALL type token" );
@@ -578,10 +571,10 @@ public class ChatCompletionsClientTest
 
         client.send( request,
                 config,
-                MODEL_ID, TEST_OPENAI_KEY_CREDENTIALS );
+                MODEL_ID, "test-openai-key-xyz", null );
 
         assertNotNull( mock.lastRequest );
-        assertEquals( "Bearer " + TEST_OPENAI_KEY_CREDENTIALS.apiKey,
+        assertEquals( "Bearer " + "test-openai-key-xyz",
                 mock.lastRequest.headers()
                         .firstValue( "Authorization" ).orElse( "" ),
                 "Authorization header must be 'Bearer {apiKey}'" );
@@ -605,7 +598,7 @@ public class ChatCompletionsClientTest
 
         client.send( request,
                 config,
-                MODEL_ID, FAKE_CREDENTIALS );
+                MODEL_ID, "FAKE_CREDENTIALS", null );
 
         assertNotNull( mock.lastRequest );
         assertEquals( "application/json",
@@ -634,7 +627,8 @@ public class ChatCompletionsClientTest
     void parseResponse_textResponse_extractsAllFields()
     {
         HttpResponse<String> httpResponse = mockResponse( 200, TEXT_RESPONSE_JSON );
-        AIResponse response = client.parseResponse( httpResponse, 1, MODEL_ID );
+        List<AIResponsePair> responses = client.parseResponse( httpResponse, 1, MODEL_ID, null );
+        AIResponse response = responses.getFirst().assistantTurn;
 
         assertFalse( response.isFailure() );
         assertFalse( response.isToolCall() );
@@ -660,8 +654,9 @@ public class ChatCompletionsClientTest
     {
         HttpResponse<String> httpResponse = mockResponse( 200, TOOL_USE_RESPONSE_JSON );
 
-        AIResponse response = client.parseResponse(
-                httpResponse, 1, MODEL_ID );
+        List <AIResponsePair> responses = client.parseResponse(
+                httpResponse, 1, MODEL_ID, null );
+        AIResponse response = responses.getFirst().assistantTurn;
 
         assertFalse( response.isFailure() );
         assertTrue( response.isToolCall() );
@@ -683,8 +678,9 @@ public class ChatCompletionsClientTest
     {
         HttpResponse<String> httpResponse = mockResponse( 200, CONTENT_FILTER_RESPONSE_JSON );
 
-        AIResponse response = client.parseResponse(
-                httpResponse, 1, MODEL_ID );
+        List <AIResponsePair> responses = client.parseResponse(
+                httpResponse, 1, MODEL_ID, null );
+        AIResponse response = responses.getFirst().assistantTurn;
 
         assertTrue( response.isFailure() );
         assertEquals( "SAFETY_BLOCK", response.failureReason );
@@ -702,7 +698,8 @@ public class ChatCompletionsClientTest
                 MockHttpClient.returning( 401, AUTH_ERROR_JSON ), datapath, null, null );
         HttpResponse<String> httpResponse = mockResponse( 401, AUTH_ERROR_JSON );
 
-        AIResponse response = client.parseResponse( httpResponse, 1, MODEL_ID );
+        List <AIResponsePair> responses = client.parseResponse( httpResponse, 1, MODEL_ID, null );
+        AIResponse response = responses.getFirst().assistantTurn;
 
         assertTrue( response.isFailure() );
         assertEquals( "AUTHENTICATION_ERROR", response.failureReason,
@@ -720,8 +717,9 @@ public class ChatCompletionsClientTest
     {
         HttpResponse<String> httpResponse = mockResponse( 200, "not valid json at all }{" );
 
-        AIResponse response = client.parseResponse(
-                httpResponse, 1,  MODEL_ID );
+        List <AIResponsePair> responses = client.parseResponse(
+                httpResponse, 1,  MODEL_ID, null );
+        AIResponse response = responses.getFirst().assistantTurn;
 
         assertTrue( response.isFailure() );
         assertEquals( "PARSE_ERROR", response.failureReason );
@@ -744,9 +742,10 @@ public class ChatCompletionsClientTest
         AIRequest request = TestSalonFixtures.buildFullRequest();
 
 
-        AIResponse response = client.send( request,
+        List <AIResponsePair> responses = client.send( request,
                 config,
-                MODEL_ID, FAKE_CREDENTIALS );
+                MODEL_ID, "FAKE_CREDENTIALS", null );
+        AIResponse response = responses.getFirst().assistantTurn;
 
         assertFalse( response.isFailure() );
         assertNotNull( response.responseText );
@@ -767,10 +766,10 @@ public class ChatCompletionsClientTest
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
 
-
-        AIResponse response = client.send( request,
+        List <AIResponsePair> responses = client.send( request,
                 config,
-                MODEL_ID, BAD_KEY_CREDENTIALS );
+                MODEL_ID, "bad-key", null );
+        AIResponse response = responses.getFirst().assistantTurn;
 
         assertTrue( response.isFailure() );
         assertEquals( "AUTHENTICATION_ERROR", response.failureReason );
@@ -795,7 +794,7 @@ public class ChatCompletionsClientTest
     void uploadFile_chatCompletionsBase_returnsNull()
             throws ProviderFileException
     {
-         String result = client.uploadFile( "Test contents".getBytes( StandardCharsets.UTF_8 ),
+        String result = client.uploadFile( "Test contents".getBytes( StandardCharsets.UTF_8 ),
                  "paper.pdf" , "fake-key" );
         assertNull( result,
                 "ChatCompletionsClient.uploadFile() must return null — "
@@ -902,7 +901,7 @@ public class ChatCompletionsClientTest
 
         String json = client.buildRequestBody(request,
                 GenerationConfig.builder().build(),
-                MODEL_ID, OPENAI_PID, FAKE_CREDENTIALS);
+                MODEL_ID, OPENAI_PID, "FAKE_CREDENTIALS", null );
 
         assertFalse(json.contains("[FILE_BEGIN]"),
                 "Turn-0 label must not appear when ultimate exchange has no file");
@@ -930,31 +929,35 @@ public class ChatCompletionsClientTest
         AIRequest request = TestSalonFixtures.buildWindowedRequest(2);
         assertNotNull(request);
 
-        String json = client.buildRequestBody(request,
-                GenerationConfig.builder().build(),
-                MODEL_ID, OPENAI_PID, FAKE_CREDENTIALS);
+        try ( FileStore fileStore = FileStore.build(
+                SALONS_ROOT, null, null ))
+        {
+            String json = client.buildRequestBody( request,
+                    GenerationConfig.builder().build(),
+                    MODEL_ID, OPENAI_PID, "FAKE_CREDENTIALS", fileStore );
 
-        writeJsonToFile(json, "request-chat-completions-turn0-pdf.json");
+            writeJsonToFile( json, "request-chat-completions-turn0-pdf.json" );
 
-        // Must contain the [FILE_BEGIN] and [FILE_END] delimiters.
-        assertTrue(json.contains("[FILE_BEGIN]"),
-                "Turn-0 must contain [FILE_BEGIN] delimiter");
-        assertTrue(json.contains("[FILE_END]"),
-                "Turn-0 must contain [FILE_END] delimiter");
+            // Must contain the [FILE_BEGIN] and [FILE_END] delimiters.
+            assertTrue( json.contains( "[FILE_BEGIN]" ),
+                    "Turn-0 must contain [FILE_BEGIN] delimiter" );
+            assertTrue( json.contains( "[FILE_END]" ),
+                    "Turn-0 must contain [FILE_END] delimiter" );
 
-        // Must contain the metadata headers.
-        assertTrue(json.contains("name:"),
-                "Turn-0 must contain name metadata");
-        assertTrue(json.contains("mime-type: application/pdf"),
-                "Turn-0 must contain mime metadata");
+            // Must contain the metadata headers.
+            assertTrue( json.contains( "name:" ),
+                    "Turn-0 must contain name metadata" );
+            assertTrue( json.contains( "mime-type: application/pdf" ),
+                    "Turn-0 must contain mime metadata" );
 
-        // The file content must appear between the delimiters.
-        // We can't assert on specific extracted text, but we can assert that
-        // the <<<FILE_CONTENT and FILE_CONTENT>>> markers are present.
-        assertTrue(json.contains("<<<FILE_CONTENT"),
-                "Turn-0 must contain FILE_CONTENT opening marker");
-        assertTrue(json.contains("FILE_CONTENT>>>"),
-                "Turn-0 must contain FILE_CONTENT closing marker");
+            // The file content must appear between the delimiters.
+            // We can't assert on specific extracted text, but we can assert that
+            // the <<<FILE_CONTENT and FILE_CONTENT>>> markers are present.
+            assertTrue( json.contains( "<<<FILE_CONTENT" ),
+                    "Turn-0 must contain FILE_CONTENT opening marker" );
+            assertTrue( json.contains( "FILE_CONTENT>>>" ),
+                    "Turn-0 must contain FILE_CONTENT closing marker" );
+        }
     }
 
     /**
@@ -980,21 +983,25 @@ public class ChatCompletionsClientTest
         AIRequest request = TestSalonFixtures.buildWindowedRequest(2);
         assertNotNull(request);
 
-        String json = client.buildRequestBody(request,
-                GenerationConfig.builder().build(),
-                MODEL_ID, OPENAI_PID, FAKE_CREDENTIALS);
+        try ( FileStore fileStore = FileStore.build(
+                SALONS_ROOT, null, null ))
+        {
+            String json = client.buildRequestBody( request,
+                    GenerationConfig.builder().build(),
+                    MODEL_ID, OPENAI_PID, "FAKE_CREDENTIALS", fileStore );
 
-        writeJsonToFile(json, "request-chat-completions-turn0-csv.json");
+            writeJsonToFile( json, "request-chat-completions-turn0-csv.json" );
 
-        // Must contain the [FILE_BEGIN] and [FILE_END] delimiters.
-        assertTrue(json.contains("[FILE_BEGIN]"),
-                "Turn-0 must contain [FILE_BEGIN] delimiter");
-        assertTrue(json.contains("[FILE_END]"),
-                "Turn-0 must contain [FILE_END] delimiter");
+            // Must contain the [FILE_BEGIN] and [FILE_END] delimiters.
+            assertTrue( json.contains( "[FILE_BEGIN]" ),
+                    "Turn-0 must contain [FILE_BEGIN] delimiter" );
+            assertTrue( json.contains( "[FILE_END]" ),
+                    "Turn-0 must contain [FILE_END] delimiter" );
 
-        // The file content must appear.
-        assertTrue(json.contains("col1,col2"),
-                "CSV file content must appear in the turn-0 message");
+            // The file content must appear.
+            assertTrue( json.contains( "col1,col2" ),
+                    "CSV file content must appear in the turn-0 message" );
+        }
     }
 
     /**
@@ -1017,14 +1024,18 @@ public class ChatCompletionsClientTest
         AIRequest request = TestSalonFixtures.buildWindowedRequest(2);
         assertNotNull(request);
 
-        String json = client.buildRequestBody(request,
-                GenerationConfig.builder()
-                        .instruction( DEFAULT_SYSTEM_INSTRUCTION )
-                        .build(),
-                MODEL_ID, OPENAI_PID, FAKE_CREDENTIALS);
+        try ( FileStore fileStore = FileStore.build(
+                SALONS_ROOT, null, null ))
+        {
+            String json = client.buildRequestBody( request,
+                    GenerationConfig.builder()
+                            .instruction( DEFAULT_SYSTEM_INSTRUCTION )
+                            .build(),
+                    MODEL_ID, OPENAI_PID, "FAKE_CREDENTIALS", fileStore );
 
-        assertTrue(json.contains("referenced-files: "),
-                "Ultimate exchange must carry 'The following text references the file' annotation");
+            assertTrue( json.contains( "referenced-files: " ),
+                    "Ultimate exchange must carry 'The following text references the file' annotation" );
+        }
     }
 
     /**
@@ -1045,41 +1056,45 @@ public class ChatCompletionsClientTest
         AIRequest request = TestSalonFixtures.buildFullRequest();
         assertNotNull(request);
 
-        String json = client.buildRequestBody(request,
-                GenerationConfig.builder()
-                        .instruction( OpenAI_INSTRUCTION )
-                        .instruction( "## SALON INSTRUCTIONS\n" + DEFAULT_SYSTEM_INSTRUCTION )
-                        .instruction( new ParticipantManager( TEST_DATA_DIR )
-                                .buildRosterInstruction( SALON_ID ) )
-                        .seed( 55 )
-                        .presencePenalty( 1.0 )
-                        .frequencyPenalty( 1.0 )
-                        .reasoningEffort( GenerationConfig.ReasoningEffort.MEDIUM )
-                        .build(),
-                MODEL_ID, OPENAI_PID, FAKE_CREDENTIALS);
-
-        writeJsonToFile( json, "request-openai-full.json" );
-
-        // Find the positions of [FILE_BEGIN] and "system" role.
-        int fileBeginIdx = json.indexOf("[FILE_BEGIN]");
-        int systemIdx = json.indexOf("\"role\":\"system\"");
-        int userIdx = json.indexOf("<<<");
-
-        // systemIdx may be -1 if there's no system message; handle that case.
-        if (systemIdx > 0)
+        try ( FileStore fileStore = FileStore.build(
+                SALONS_ROOT, null, null ))
         {
-            assertTrue(fileBeginIdx > 0,
-                    "[FILE_BEGIN] must be present");
-            assertTrue(userIdx > fileBeginIdx,
-                    "Conversation text must appear after file injection");
-            assertTrue(fileBeginIdx > systemIdx,
-                    "system instruction must appear before Turn-0 file injection in messages array");
-        }
-        else
-        {
-            // No system message — just verify the file is present.
-            assertTrue(fileBeginIdx > 0,
-                    "[FILE_BEGIN] must be present");
+            String json = client.buildRequestBody( request,
+                    GenerationConfig.builder()
+                            .instruction( OpenAI_INSTRUCTION )
+                            .instruction( "## SALON INSTRUCTIONS\n" + DEFAULT_SYSTEM_INSTRUCTION )
+                            .instruction( new ParticipantManager( TEST_DATA_DIR )
+                                    .buildRosterInstruction( SALON_ID ) )
+                            .seed( 55 )
+                            .presencePenalty( 1.0 )
+                            .frequencyPenalty( 1.0 )
+                            .reasoningEffort( GenerationConfig.ReasoningEffort.MEDIUM )
+                            .build(),
+                    MODEL_ID, OPENAI_PID, "FAKE_CREDENTIALS", fileStore );
+
+            writeJsonToFile( json, "request-openai-full.json" );
+
+            // Find the positions of [FILE_BEGIN] and "system" role.
+            int fileBeginIdx = json.indexOf( "[FILE_BEGIN]" );
+            int systemIdx = json.indexOf( "\"role\":\"system\"" );
+            int userIdx = json.indexOf( "<<<" );
+
+            // systemIdx may be -1 if there's no system message; handle that case.
+            if (systemIdx > 0)
+            {
+                assertTrue( fileBeginIdx > 0,
+                        "[FILE_BEGIN] must be present" );
+                assertTrue( userIdx > fileBeginIdx,
+                        "Conversation text must appear after file injection" );
+                assertTrue( fileBeginIdx > systemIdx,
+                        "system instruction must appear before Turn-0 file injection in messages array" );
+            }
+            else
+            {
+                // No system message — just verify the file is present.
+                assertTrue( fileBeginIdx > 0,
+                        "[FILE_BEGIN] must be present" );
+            }
         }
     }
 
