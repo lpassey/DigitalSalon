@@ -7,7 +7,6 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 
 /**
  * Manages all participant-related persistence for the Digital Salon.
@@ -73,7 +72,7 @@ public class ParticipantManager
     // this package, and public fields are clearer and less verbose than
     // getters with no validation logic.
     // =========================================================================
-    
+
     //============================================
     // Participant/model intersection table
     //============================================
@@ -157,7 +156,7 @@ public class ParticipantManager
             statement.setString( 4, encryptedApiKey );
             statement.setInt(    5, isDefault ? 1 : 0 );
         }
-        
+
         @Override
         protected String getUpdateSql()
         {
@@ -185,7 +184,7 @@ public class ParticipantManager
             return record;
         }
     }
-    
+
     /**
      * Inserts a row into {@code participant_models}.
      * Called by {@link #addParticipantModel}.
@@ -244,7 +243,7 @@ public class ParticipantManager
         if (setAsDefault)
             setParticipantModelDefault( participantId, model.modelId, nickname );
     }
-    
+
     public boolean renameParticipantModelKey( int participantId, int modelId,
             String oldNickname, String newNickname )
             throws SQLException
@@ -255,7 +254,7 @@ public class ParticipantManager
                         + " WHERE participant_id = ? AND model_id = ? AND nickname = ?",
                 newNickname, participantId, modelId, oldNickname ) > 0;
     }
-    
+
     public boolean setParticipantModelDefault( int participantId, int modelId, String nickname )
             throws SQLException
     {
@@ -266,7 +265,7 @@ public class ParticipantManager
                         + " WHERE participant_id = ?",
                 modelId, nickname, participantId ) > 0;
     }
-    
+
     public boolean updateParticipantModelApiKey( int participantId, int modelId,
             String nickname, String newApiKey )
             throws SQLException
@@ -277,7 +276,7 @@ public class ParticipantManager
                         + " WHERE participant_id = ? AND model_id = ? AND nickname = ?",
                 newApiKey, participantId, modelId, nickname ) > 0;
     }
-    
+
     /**
      * Returns the list of model IDs available to the given participant,
      * ordered so the default model appears first.
@@ -303,7 +302,7 @@ public class ParticipantManager
         }
         return modelIds;
     }
-    
+
     //=================================================
     // salon participants
     //==================================================
@@ -328,7 +327,16 @@ public class ParticipantManager
         public int    participantId;
         public String vcsUsername;
         public String vcsPassword;      // TODO: encrypt before store, decrypt after load
-        public String role;             // "admin" or "participant"
+        public String role;             // "admin", "participant", or "pending"
+
+        /**
+         * Epoch millisecond timestamp set once, when this row is first
+         * created by {@link ParticipantManager#addSalonParticipant}. Never
+         * updated afterward — {@link #getUpdateSql()} deliberately excludes
+         * it. Not currently read anywhere; reserved for triaging stale
+         * pending requests. [see Part 9, Salon Membership] §9.
+         */
+        public long joinedAt;
 
         /** Role constant for Salon administrators. */
         public static final String ROLE_ADMIN       = "admin";
@@ -365,6 +373,7 @@ public class ParticipantManager
                         vcs_username      TEXT,
                         vcs_password      TEXT,
                         role              TEXT    NOT NULL DEFAULT 'participant',
+                        joined_at         INTEGER NOT NULL DEFAULT 0,
                         PRIMARY KEY ( salon_id, participant_id ),
                         FOREIGN KEY ( participant_id )
                             REFERENCES participants( record_id )
@@ -377,8 +386,8 @@ public class ParticipantManager
         {
             return """
                     INSERT INTO salon_participants
-                        (salon_id, participant_id, vcs_username, vcs_password, role)
-                    VALUES (?, ?, ?, ?, ?)
+                        (salon_id, participant_id, vcs_username, vcs_password, role, joined_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     """;
         }
 
@@ -391,6 +400,7 @@ public class ParticipantManager
             statement.setString( 3, vcsUsername );
             statement.setString( 4, vcsPassword );
             statement.setString( 5, role );
+            statement.setLong(   6, joinedAt );
         }
 
         @Override
@@ -402,7 +412,8 @@ public class ParticipantManager
                     UPDATE salon_participants
                     SET vcs_username   = ?,
                         vcs_password   = ?,
-                        role           = ?
+                        role           = ?,
+                        joined_at      = ?
                     WHERE salon_id       = ?
                       AND participant_id = ?
                     """;
@@ -415,8 +426,9 @@ public class ParticipantManager
             statement.setString( 1, vcsUsername );
             statement.setString( 2, vcsPassword );
             statement.setString( 3, role );
-            statement.setString( 4, salonId );
-            statement.setInt(    5, participantId );
+            statement.setLong(   4, joinedAt   );
+            statement.setString( 5, salonId );
+            statement.setInt(    6, participantId );
         }
 
         @Override
@@ -429,10 +441,11 @@ public class ParticipantManager
             record.vcsUsername     = resultSet.getString( "vcs_username" );
             record.vcsPassword     = resultSet.getString( "vcs_password" );
             record.role            = resultSet.getString( "role" );
+            record.joinedAt        = resultSet.getLong(   "joined_at" );
             return record;
         }
     }
-    
+
     /**
      * Carries everything the MCP needs to dispatch an LLM call: the
      * AIClient class name, the endpoint URL, and the decrypted API key.
@@ -452,26 +465,26 @@ public class ParticipantManager
          * new providers can be registered without a code change.
          */
         public final String clientClass;
-        
+
         /**
          * The provider API endpoint URL. May be the AIClient's hardcoded
          * default, or an override stored in the models table for proxy or
          * routing configurations.
          */
         public final String endpoint;
-        
+
         /**
          * The provider endpoint for remote file storage systems. May be null.
          */
         public final String filesEndpoint;
-        
+
         /**
          * The decrypted API key for this participant and model.
          * Must never be logged or stored beyond the scope of a single
          * {@code send()} call.
          */
         public final String apiKey;
-        
+
         InvocationContext( String clientClass, String endpoint, String filesEndpoint, String apiKey )
         {
             this.clientClass = clientClass;
@@ -480,7 +493,7 @@ public class ParticipantManager
             this.filesEndpoint = filesEndpoint;
         }
     }
-    
+
     // =========================================================================
     // Instance fields
     // =========================================================================
@@ -512,7 +525,7 @@ public class ParticipantManager
         ensureTablesExist();
     }
 
-
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     // =========================================================================
     // Model registry
     // =========================================================================
@@ -528,7 +541,7 @@ public class ParticipantManager
      * first. The participant_id is the modelName itself (not sanitized).</p>
      *
      * To update an existing model's {@code clientClass} or {@code endpoint}, use
-     * {@link #updateModel}
+     * {@link #updateModelClass}
      *
      * @param modelName       the provider model identifier, e.g. "gpt-4o"
      * @param clientClass   the AIClient implementation token, e.g. "ChatCompletionsClient"
@@ -554,7 +567,7 @@ public class ParticipantManager
             else if (!ParticipantRecord.TYPE_AI.equals( participant.participantType ))
                 throw new SQLException( "Participant is not an AI" );
             else participantId = participant.recordId;
-            
+
             // Then create the model record
             model = new ModelRecord( programDataDirectory );
             model.modelId = participantId;
@@ -566,7 +579,7 @@ public class ParticipantManager
         }
         return model.modelId;
     }
-    
+
     /**
      * Updates an existing model's {@code clientClass} and {@code endpoint}.
      *
@@ -580,13 +593,46 @@ public class ParticipantManager
      *         {@code false} if no model with that {@code modelId} exists
      * @throws SQLException if the update statement fails
      */
-    public boolean updateModel( int modelId, String clientClass, String endpoint )
+    public boolean updateModelClass( int modelId, String clientClass, String endpoint )
             throws SQLException
     {
         ModelRecord dao = new ModelRecord( programDataDirectory );
         int rowsAffected = dao.executeUpdate(
                 "UPDATE models SET client_class = ?, endpoint = ? WHERE participant_id = ?",
                 clientClass, endpoint, modelId );
+        return rowsAffected > 0;
+    }
+
+    /**
+     * Sets or clears the model-specific system instruction filename for the
+     * given model.
+     *
+     * <p>The filename is stored in the {@code system_instruction} column of
+     * the {@code models} table and is resolved relative to the program data
+     * directory by {@code MasterControlProgram.getSystemInstruction()}. When
+     * non-null, this filename takes precedence over the provider class-name
+     * file (e.g. {@code ClaudeClient.md}) and {@code default.md}.</p>
+     *
+     * <p>Passing {@code null} clears the column, restoring the class-name /
+     * default fallback behaviour for this model.</p>
+     *
+     * @param modelId             the {@code participant_id} of the model to
+     *                            update; must exist in the {@code models} table
+     * @param instructionFileName path whose string form is the filename to
+     *                            associate, relative to the program data
+     *                            directory; {@code null} clears any existing
+     *                            association
+     * @return {@code true} if a row was updated; {@code false} if no model
+     *         with the given {@code modelId} exists in the registry
+     * @throws SQLException if the database operation fails
+     */
+    public boolean updateModelInstructions( int modelId, Path instructionFileName )
+            throws SQLException
+    {
+        ModelRecord dao = new ModelRecord( programDataDirectory );
+        int rowsAffected = dao.executeUpdate(
+                "UPDATE models SET system_instruction = ? WHERE participant_id = ?",
+                instructionFileName, modelId );
         return rowsAffected > 0;
     }
 
@@ -605,7 +651,7 @@ public class ParticipantManager
                 "SELECT * FROM models WHERE model_name = ?", modelName );
         return results.isEmpty() ? null : results.getFirst();
     }
-    
+
     /**
      * Returns the {@link ModelRecord} for the given model ID,
      * or {@code null} if no model with that ID is registered.
@@ -652,12 +698,12 @@ public class ParticipantManager
             ids.add( row.modelName );
         return ids;
     }
-
+    // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
     // =========================================================================
     // Participant registration and management
     // =========================================================================
-    
+
     /**
      * Registers a new participant
      *
@@ -695,7 +741,7 @@ public class ParticipantManager
         record.save();
         return record.recordId;
     }
-    
+
     public int registerHumanParticipant( String participantName, String password, String displayName,
             String email, String background, String loginCode )
             throws SQLException
@@ -705,11 +751,11 @@ public class ParticipantManager
             participantId = resolveUniqueParticipantId( sanitize( displayName ) );
         else
             participantId = resolveUniqueParticipantId( participantName );
-        
+
         return registerParticipant( participantId, password, displayName, email,
                 background, null == loginCode ? ParticipantRecord.TYPE_HUMAN : loginCode);
     }
-    
+
     public int registerAiParticipant( String modelName )
             throws SQLException
     {
@@ -717,8 +763,35 @@ public class ParticipantManager
                 "Artificial Intelligence",
                 ParticipantRecord.TYPE_AI );
     }
-    
-    
+
+    /**
+     * Deletes a participant record outright.
+     *
+     * <p>Used by {@code AuthController.handlePostRegister()} to roll back a
+     * just-created human participant when the registration confirmation
+     * email is confirmed undeliverable ({@code SendFailedException} with no
+     * valid sent addresses) — the registration email exists precisely to
+     * establish that the registrant has a reachable online presence, so a
+     * definitively bad address means the registration itself is invalid.
+     * Not used for any other purpose: an established participant with a
+     * working email is never deleted through this path.</p>
+     *
+     * @param participantId the {@code record_id} of the participant to remove
+     * @return {@code true} if a row was found and deleted;
+     *         {@code false} if no participant with that id exists
+     * @throws SQLException if the delete statement fails
+     */
+    public boolean deleteParticipant( int participantId )
+            throws SQLException
+    {
+        ParticipantRecord dao = new ParticipantRecord( programDataDirectory );
+        int rowsAffected = dao.executeUpdate(
+                "DELETE FROM participants WHERE record_id = ?",
+                participantId );
+        return rowsAffected > 0;
+    }
+
+
     /**
      * Finds a participant by loginId, which must be unique, or by email address
      * @param loginInput either the unique login name or the unique email address
@@ -746,7 +819,7 @@ public class ParticipantManager
         ParticipantRecord dao = new ParticipantRecord( programDataDirectory );
         return dao.findById( participantId ).orElse( null );
     }
-    
+
     public String getParticipantName( int participantId )
     {
         if (0 == participantId)
@@ -761,7 +834,7 @@ public class ParticipantManager
         { }
         return "unknown";
     }
-    
+
     /**
      * Returns {@code true} if a participant with the given ID exists,
      * regardless of active status.
@@ -804,6 +877,8 @@ public class ParticipantManager
      *         participant was already a member of this Salon
      * @throws SQLException if the insert fails
      */
+    // joinedAt is stamped with the current time on every insert through this
+    // method — the only path that creates a salon_participants row today.
     public boolean addSalonParticipant( String salonId, int participantId,
                                         String vcsUsername, String vcsPassword,
                                         String role )
@@ -822,6 +897,7 @@ public class ParticipantManager
         record.vcsUsername   = vcsUsername;
         record.vcsPassword   = vcsPassword;
         record.role          = role;
+        record.joinedAt      = Instant.now().toEpochMilli();
         record.save();
         return true;
     }
@@ -897,11 +973,11 @@ public class ParticipantManager
         ParticipantRecord participant = findParticipant( admins.getFirst().participantId );
         return null == participant ? null : participant.displayName;
     }
- 
+
     // =========================================================================
     // Participant model management (for the API Key dialog)
     // =========================================================================
-    
+
     // Inner class for the model key list
     public static class ModelKeyRecord
     {
@@ -909,7 +985,7 @@ public class ParticipantManager
         public String apiKey;
         public boolean isDefault;
     }
-    
+
     /**
      * Returns all models currently linked to a participant, with their API keys.
      *
@@ -929,7 +1005,7 @@ public class ParticipantManager
 
         List<ModelKeyRecord> result = new ArrayList<>();
         ModelRecord mr = new ModelRecord( programDataDirectory );
-        
+
         for (ParticipantModelRecord row : rows)
         {
             ModelKeyRecord record = new ModelKeyRecord();
@@ -960,7 +1036,7 @@ public class ParticipantManager
                 ,
                 participantId);
     }
-    
+
     /**
      * Builds the roster system instruction for the given Salon.
      *
@@ -1023,11 +1099,11 @@ public class ParticipantManager
 
         return sb.toString();
     }
-    
+
     // =========================================================================
     // MCP invocation support
     // =========================================================================
-    
+
     /**
      * Collects data the MCP needs to dispatch an LLM call for a
      * given participant and model: the AIClient class token, the endpoint
@@ -1053,7 +1129,7 @@ public class ParticipantManager
         ModelRecord modelDao = findModelByName( modelName );
         if ( null == modelDao )
             return null;
-        
+
         // Look up the participant's API key for this model. Order by
         // is_default DESC so the default key sorts first.
         ParticipantModelRecord pmDao =
@@ -1063,10 +1139,10 @@ public class ParticipantManager
                         + " WHERE participant_id = ? AND model_id = ?"
                         + " ORDER BY is_default DESC",
                 participantId, modelDao.modelId );
-        
+
         if ( keys.isEmpty() )
             return null;
-        
+
         // TODO: decrypt keys.get(0).encryptedApiKey before returning.
         // Currently stored as plaintext pending encryption design.
         String apiKey = null;
@@ -1085,7 +1161,7 @@ public class ParticipantManager
             apiKey = keys.getFirst().encryptedApiKey;
         return new InvocationContext( modelDao.clientClass, modelDao.endpoint, modelDao.filesEndpoint, apiKey );
     }
-    
+
     /**
      * Sanitizes a display name into a filesystem-safe participant ID.
      *
