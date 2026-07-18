@@ -14,36 +14,41 @@ public class ModelRecord extends Record<ModelRecord>
 {
     public int modelId;     // defined to be identical to the record_id of the corresponding participant
     public String modelName;
-    public String clientClass;     // fully-qualified class name
-    // e.g. "ClaudeClient". String, not enum, so
-    // new providers can be added without a code change.
+    public String clientClass;     // fully-qualified class name e.g. "ClaudeClient"
     public String endpoint;
     public String filesEndpoint;
-    
+
+    /**
+     * Optional filename (not content) of a model-specific system instruction
+     * file located in the program data directory. When creating an AI prompt,
+     * read this file as the base system instruction Null means "use default fallback."
+     */
+    public String systemInstruction;
+
     final Path programDataDirectory;
-    
+
     ModelRecord( Path programDataDirectory )
     {
         this.programDataDirectory = programDataDirectory;
     }
-    
+
     @Override
     protected Path getDatabasePath()
     {
         return programDataDirectory.resolve( "participant.db" );
     }
-    
+
     @Override
     protected String getTableName()
     {
         return "models";
     }
-    
+
     protected String getPrimaryKeyColumn()
     {
         return "participant_id";
     }
-    
+
     @Override
     protected String getCreateTableSql()
     {
@@ -53,20 +58,21 @@ public class ModelRecord extends Record<ModelRecord>
                         model_name   TEXT    NOT NULL UNIQUE,
                         client_class TEXT    NOT NULL,
                         endpoint     TEXT    NOT NULL,
-                        files_endpoint TEXT
+                        files_endpoint TEXT,
+                        system_instruction TEXT
                     )
                     """;
     }
-    
+
     @Override
     protected String getInsertSql()
     {
         return """
-            INSERT INTO models (participant_id, model_name, client_class, endpoint, files_endpoint)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO models (participant_id, model_name, client_class, endpoint, files_endpoint, system_instruction)
+            VALUES (?, ?, ?, ?, ?, ?)
             """;
     }
-    
+
     @Override
     protected void hydrateInsertStatement( PreparedStatement statement )
             throws SQLException
@@ -76,8 +82,9 @@ public class ModelRecord extends Record<ModelRecord>
         statement.setString( 3, clientClass );
         statement.setString( 4, endpoint );
         statement.setString( 5, filesEndpoint );
+        statement.setString( 6, systemInstruction);
     }
-    
+
     @Override
     protected String getUpdateSql()
     {
@@ -87,11 +94,12 @@ public class ModelRecord extends Record<ModelRecord>
                         model_name     = ?,
                         client_class = ?,
                         endpoint     = ?,
-                        files_endpoint = ?
+                        files_endpoint = ?,
+                        system_instruction = ?
                     WHERE participant_id   = ?
                     """;
     }
-    
+
     @Override
     protected void hydrateUpdateStatement( PreparedStatement statement )
             throws SQLException
@@ -105,9 +113,10 @@ public class ModelRecord extends Record<ModelRecord>
         statement.setString( 3, clientClass );
         statement.setString( 4, endpoint );
         statement.setString( 5, filesEndpoint );
-        statement.setInt( 6, modelId );
+        statement.setString( 6, systemInstruction );
+        statement.setInt( 7, modelId );
     }
-    
+
     @Override
     protected ModelRecord mapRow( ResultSet resultSet ) throws SQLException
     {
@@ -117,6 +126,7 @@ public class ModelRecord extends Record<ModelRecord>
         record.clientClass  = resultSet.getString( "client_class" );
         record.endpoint     = resultSet.getString( "endpoint" );
         record.filesEndpoint = resultSet.getString( "files_endpoint" );
+        record.systemInstruction = resultSet.getString( "system_instruction" );
         return record;
     }
 }
