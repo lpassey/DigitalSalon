@@ -127,6 +127,16 @@ public class ChatCompletionsClient extends AIClient
     // -------------------------------------------------------------------------
 
     /**
+     * Returns the request object used by {@link #buildRequestBody}. Subclasses
+     * may override to return a specialised subtype — for example, one that
+     * serialises the token limit under a different field name.
+     */
+    protected ChatCompletionsRequest createRequest()
+    {
+        return new ChatCompletionsRequest();
+    }
+
+    /**
      * Top-level Chat Completions API request body.
      * Wire format: {@code POST /v1/chat/completions}
      */
@@ -761,7 +771,8 @@ public class ChatCompletionsClient extends AIClient
         // Ensure the first non-system message is user role.
         ensureFirstNonSystemIsUser( messages );
 
-        ChatCompletionsRequest request = new ChatCompletionsRequest();
+        // ChatCompletionsRequest request = new ChatCompletionsRequest();
+        ChatCompletionsRequest request = createRequest();
         request.model      = modelId;
         request.max_tokens = resolveMaxTokens( generationConfig );
         request.messages   = messages;
@@ -776,8 +787,12 @@ public class ChatCompletionsClient extends AIClient
             request.presence_penalty = generationConfig.presencePenalty;
             request.frequency_penalty = generationConfig.frequencyPenalty;
 
-            if (generationConfig.toolChoice != null)
+            if (   null != generationConfig.tools
+                && !generationConfig.tools.isEmpty()
+                && generationConfig.toolChoice != null)
+            {
                 request.tool_choice = buildToolChoice( generationConfig );
+            }
 
             if (generationConfig.reasoningEffort != null)
                 request.reasoning_effort = switch (generationConfig.reasoningEffort)
@@ -1171,7 +1186,7 @@ public class ChatCompletionsClient extends AIClient
         for ( Exchange exchange : exchanges )
         {
             List<FileReferencePart> fileRefs   = new ArrayList<>();
-            TextPart                textPart   = null;
+            List<TextPart>          textParts   = new ArrayList<>();
             List<Part>              otherParts = new ArrayList<>();
 
             for ( Part part : exchange.parts )
@@ -1179,7 +1194,7 @@ public class ChatCompletionsClient extends AIClient
                 if ( part instanceof FileReferencePart frp )
                     fileRefs.add( frp );
                 else if ( part instanceof TextPart tp )
-                    textPart = tp;
+                    textParts.add( tp );
                 else
                     otherParts.add( part );
             }
@@ -1194,8 +1209,8 @@ public class ChatCompletionsClient extends AIClient
             // Emit combined file+text entry if file refs are present.
             if ( !fileRefs.isEmpty() )
             {
-                Part   attribution = textPart != null ? textPart : fileRefs.getFirst();
-                String text        = textPart != null ? textPart.text : "A file was uploaded.";
+                Part   attribution = !textParts.isEmpty() ? textParts.getFirst() : fileRefs.getFirst();
+                String text        = !textParts.isEmpty() ? textParts.getFirst().text : "A file was uploaded.";
 
                 transcript.append( attributionPrefix( attribution, "TEXT" ) ).append( "\n" );
 
@@ -1206,7 +1221,7 @@ public class ChatCompletionsClient extends AIClient
                 transcript.append( "<<<" ).append( text ).append( ">>>" )
                         .append( "\n\n" );
             }
-            else if ( textPart != null )
+            else if ( !textParts.isEmpty() )for (TextPart textPart : textParts )
             {
                 transcript.append( attributionPrefix( textPart, "TEXT" ) ).append( "\n" );
                 transcript.append( "<<<" ).append( textPart.text ).append( ">>>" )

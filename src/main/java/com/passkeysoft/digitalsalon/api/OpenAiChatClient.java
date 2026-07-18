@@ -1,8 +1,15 @@
 package com.passkeysoft.digitalsalon.api;
 
+import com.fasterxml.jackson.annotation.JsonAnyGetter;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.passkeysoft.digitalsalon.dto.AIRequest;
+import com.passkeysoft.digitalsalon.dto.AiResponsePart;
+import com.passkeysoft.digitalsalon.dto.GenerationConfig;
 import com.passkeysoft.digitalsalon.dto.ProviderFile;
 
+import com.passkeysoft.digitalsalon.dto.ToolCallPart;
+import com.passkeysoft.digitalsalon.svn.FileStore;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -57,6 +64,33 @@ public class OpenAiChatClient extends ChatCompletionsClient
      */
     private static final String MULTIPART_BOUNDARY = "DigitalSalonBoundary42";
 
+    /**
+     * Request subtype for GPT-5 and later models that require
+     * {@code max_completion_tokens} in place of {@code max_tokens}.
+     *
+     * <p>{@code @JsonIgnoreProperties} suppresses the parent field from
+     * the serialised output; {@code @JsonAnyGetter} re-emits its value
+     * under the correct key. {@link #buildRequestBody} sets
+     * {@code request.max_tokens} via the inherited field as usual —
+     * this class redirects where that value appears in the JSON.</p>
+     */
+    @JsonIgnoreProperties( "max_tokens" )
+    static class GPT5CompletionsRequest extends ChatCompletionsRequest
+    {
+        @JsonAnyGetter
+        public Map<String, Object> maxTokensField()
+        {
+            return null != max_tokens
+                    ? Map.of( "max_completion_tokens", max_tokens )
+                    : Map.of();
+        }
+    }
+
+    @Override
+    protected ChatCompletionsRequest createRequest()
+    {
+        return new GPT5CompletionsRequest();
+    }
 
     // =========================================================================
     // Constructors
@@ -68,7 +102,48 @@ public class OpenAiChatClient extends ChatCompletionsClient
         super( httpClient, programDataDirectory, endpoint, filesEndpoint );
     }
 
-    // =========================================================================
+    /**
+     * Builds the Chat Completions JSON request body from a canonical
+     * {@link AIRequest} and {@link GenerationConfig}.
+     *
+     * <p>Exchange iteration follows the canonical pattern from §4.24 /
+     * Part-3 §buildRequestBody():</p>
+     * <ol>
+     *   <li>Exchanges owned by the target model (containing
+     *       {@link AiResponsePart} or {@link ToolCallPart} with matching
+     *       {@code participantId}) are translated directly to assistant-role
+     *       {@link ChatMessage}s.</li>
+     *   <li>All other exchanges accumulate in {@code exchangeCache}. Native
+     *       tool results for owned calls accumulate separately.</li>
+     *   <li>When an assistant-role exchange is encountered the cache is
+     *       flushed: {@link #collapseAndBridge(List)} produces a single
+     *       user-role plain-text transcript message, followed by any
+     *       native tool result messages, then the assistant message.</li>
+     *   <li>A final flush handles any remaining cached exchanges after
+     *       the loop.</li>
+     * </ol>
+     *
+     * <p>The system instruction, if present, is prepended as the first
+     * {@code system}-role message.</p>
+     *
+     * @param aiRequest        the canonical, fully hydrated request
+     * @param generationConfig the generation parameters for this invocation
+     * @param modelName        the name of the model to invoke
+     * @param modelParticipantId the model identifier to invoke.
+     * @param apiKey           unused here — key travels in the header
+     * @return the JSON request body string
+     */
+    @Override
+    protected String buildRequestBody( AIRequest        aiRequest,
+            GenerationConfig generationConfig,
+            String           modelName,
+            int              modelParticipantId,
+            String           apiKey,
+            FileStore fileStore )
+    {
+        return super.buildRequestBody( aiRequest, generationConfig, modelName, modelParticipantId, apiKey, fileStore );
+    }
+        // =========================================================================
     // File API overrides
     // =========================================================================
 
