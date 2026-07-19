@@ -1,0 +1,495 @@
+package com.passkeysoft.digitalsalon.core;
+
+import com.passkeysoft.digitalsalon.persistence.ModelRecord;
+import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
+import com.passkeysoft.digitalsalon.svn.FileStore;
+import io.javalin.http.Context;
+import io.javalin.http.HttpStatus;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+public class SalonController
+{
+    private static class SavePayload
+    {
+        public String            defaultModelId;
+        public List<NewModelEntry>  newModels;
+        public List<ModelKeyEntry>  additions;
+        public List<ModelKeyEntry>  modifications;
+        public List<String>         removals;
+    }
+
+    private static class NewModelEntry
+    {
+        public String modelId;
+        public String clientClass;
+        public String endpoint;
+        public String filesEndpoint;
+    }
+
+    private static class ModelKeyEntry
+    {
+        public String modelId;
+        public String apiKey;
+    }
+
+    private final ParticipantManager participantManager;
+
+    private final Path programDataDirectory;
+
+    private final String wwwRoot;
+
+    // ==================================
+    // Constructor
+    //===================================
+
+    public SalonController( ParticipantManager participantManager, Path programDataDirectory, String wwwRoot )
+    {
+        this.participantManager = participantManager;
+        this.programDataDirectory = programDataDirectory;
+        this.wwwRoot = wwwRoot;
+    }
+
+    // -------------------------------------------------------------------------
+    // Salon list handlers
+    // -------------------------------------------------------------------------
+
+    /**
+     * Handles GET /salons.
+     *
+     * <p>Builds the Salon list page dynamically by enumerating subdirectories
+     * of the salons root directory. For each Salon, reads
+     * {@code .salon/short-description.html} and
+     * {@code .salon/description.html} via {@link FileStore}. Salons in
+     * which the authenticated participant is a member are listed first.</p>
+     *
+     * @param ctx the Javalin request/response context
+     */
+    void handleGetSalons( Context ctx )
+            throws IOException, SQLException
+    {
+        Integer participantId = ctx.sessionAttribute( "participantId" );
+        String displayName = ctx.sessionAttribute( "displayName" );
+        if (null == participantId && null != ctx.cookie( "participantId" ))
+        {
+            participantId = Integer.parseInt(
+                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+            displayName = participantManager.findParticipant( participantId ).displayName;
+        }
+        Path salonsRoot = programDataDirectory.resolve( "salons" );
+
+        // Enumerate Salon subdirectories.
+        List<Path> salonDirs;
+        try (var stream = Files.list( salonsRoot ))
+        {
+            salonDirs = stream
+                    .filter( Files::isDirectory )
+                    .toList();
+        }
+
+        // Partition into member Salons and non-member Salons.
+        List<Path> memberSalons = new ArrayList<>();
+        List<Path> nonMemberSalons = new ArrayList<>();
+
+        for (Path salonDir : salonDirs)
+        {
+            String salonId = salonDir.getFileName().toString();
+            boolean isMember = participantId != null
+                    && participantManager.getSalonParticipant( salonId,
+                    participantId ) != null;
+            if (isMember)
+                memberSalons.add( salonDir );
+            else
+                nonMemberSalons.add( salonDir );
+        }
+
+        // Build HTML.
+        StringBuilder salonList = new StringBuilder();
+
+        List<Path> ordered = new ArrayList<>( memberSalons );
+        ordered.addAll( nonMemberSalons );
+
+        for (Path salonDir : ordered)
+        {
+            String salonId = salonDir.getFileName().toString();
+            if (!salonId.startsWith( "." ))
+                try (FileStore reader = FileStore.build( salonDir, null, null ))
+                {
+                    String shortDesc = reader.read( ".salon/short-description.html" );
+                    String longDesc = reader.read( ".salon/description.html" );
+
+                    if (null == shortDesc) shortDesc = "<span>" + salonId + "</span>";
+                    if (null == longDesc) longDesc = "";
+
+                    salonList.append( "\n  <details>\n" )
+                            .append( "    <summary><a href='/salon/" )
+                            .append( salonId.replace( " ", "%20" ) )
+                            .append( "'><strong style='font-size:large'>" )
+                            .append( salonId ).append( "</strong></a>:\n" )
+                            .append( shortDesc )
+                            .append( "</summary>\n" )
+                            .append( "    <div class='long'>" ).append( longDesc )
+                            .append( "</div>\n" )
+                            .append( "  </details><br />\n" );
+                }
+        }
+        // Read the template
+        String template = Files.readString(
+                Path.of(wwwRoot, ".templates", "salons.html"));
+        String scripts = Files.readString( Path.of(wwwRoot, ".templates", "salons.js") );
+
+        String classes = """
+    <div><label>Client class<br/>
+        <select name="client_class" oninput="updateAddModelButton()">
+            <option value="">-- Select --</option>
+            <option>ChatCompletionsClient</option>
+            <option>ClaudeClient</option>
+            <option>DeepSeekClient</option>
+            <option>GeminiClient</option>
+            <option>OpenAIClient</option>
+            <option>OpenAIChatClient</option>
+        </select>
+        </label>
+    </div>
+     """;
+
+        // Hydrate placeholders
+        String html = template
+                .replace( "%DISPLAY_NAME%", displayName )
+                .replace( "%SALON_LIST%", salonList.toString() )
+                .replace( "%CLIENT_CLASSES%", classes )
+                .replace( "%SALON_SCRIPTS%", scripts );
+
+       ctx.html( html );
+    }
+
+    /**
+     * Handles POST /salon/new.
+     *
+     * <p>Creates a new Salon directory structure under the salons root,
+     * writes the short description and optional storageUri files, and
+     * inserts a {@code salon_participants} record for the creator as admin.
+     * On success, redirects the client to the new Salon page.</p>
+     *
+     * <p>The {@code salonId} is derived from the display name by stripping
+     * characters that are invalid in filesystem paths. Spaces and mixed
+     * case are preserved. If the derived directory already exists, an
+     * inline error is returned.</p>
+     *
+     * @param ctx the Javalin request/response context
+     */
+    void handlePostNewSalon( Context ctx )
+            throws IOException, SQLException
+    {
+        Integer participantId = ctx.sessionAttribute( "participantId" );
+        if (null == participantId && null != ctx.cookie( "participantId" ))
+        {
+            participantId = Integer.parseInt(
+                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+        }
+        if (null == participantId)
+        {
+            ctx.json( "{\"redirect\": \"/?login=required&next=/salons\"}" );
+            return;
+        }
+        String salonName = ctx.formParam( "salon_name" );
+        String shortDesc = ctx.formParam( "short_description" );
+        String vcsUri = ctx.formParam( "vcs_uri" );
+        String vcsUsername = ctx.formParam( "vcs_username" );
+        String vcsPassword = ctx.formParam( "vcs_password" );
+
+        if (null == salonName || salonName.isBlank())
+        {
+            ctx.html( "<script>alert('Salon name is required.');</script>" );
+            return;
+        }
+
+        // Derive salonId: strip filesystem-unsafe characters only.
+        String salonId = salonName.replaceAll( "[/\\\\:*?\"<>|\\x00]", "" ).strip();
+
+        Path salonDir = programDataDirectory.resolve( "salons" ).resolve( salonId );
+        Path dotSalon = salonDir.resolve( ".salon" );
+
+        if (Files.exists( salonDir ))
+        {
+            ctx.html( "<script>alert('A Salon with that name already exists.');</script>" );
+            return;
+        }
+
+        // Create directory structure.
+        Files.createDirectories( dotSalon );
+
+        // Write storageUri file if a VCS URI was supplied (bare parent URI, used
+        // for initial SVN setup only; overwritten with Salon-scoped URI after commit).
+        if (null != vcsUri && !vcsUri.isBlank())
+        {
+            Files.writeString( salonDir.resolve( "storageUri" ), vcsUri.strip() );
+        }
+
+        try (FileStore storage = FileStore.build( salonDir, vcsUsername, vcsPassword ))
+        {
+            // Write short description file.
+            if (null != shortDesc && !shortDesc.isBlank())
+            {
+                storage.write( Path.of( salonId ).resolve( ".salon/short-description.html" ),
+                        shortDesc.getBytes( UTF_8 ) );
+            }
+
+            // Insert salon_participants record for the creator as admin.
+            participantManager.addSalonParticipant(
+                    salonId,
+                    participantId,
+                    (null == vcsUsername || vcsUsername.isBlank()) ? null : vcsUsername,
+                    (null == vcsPassword || vcsPassword.isBlank()) ? null : vcsPassword,
+                    ParticipantManager.SalonParticipantRecord.ROLE_ADMIN );
+
+            // Overwrite storageUri with the Salon-scoped URI now that the
+            // Salon directory exists in the repository.
+            if (null != vcsUri && !vcsUri.isBlank())
+            {
+                Files.writeString( salonDir.resolve( "storageUri" ),
+                        vcsUri.strip() + "/" + salonId );
+            }
+            ctx.json( "{\"redirect\": \"/salon/" + salonId.replace( " ", "%20" ) + "\"}" );
+        }
+    }
+
+    /**
+     * GET /participant/models
+     * Returns JSON with existing keys and available models.
+     */
+    void handleGetParticipantModels( Context ctx )
+            throws SQLException
+    {
+        Integer participantId = ctx.sessionAttribute( "participantId" );
+        if (participantId == null && ctx.cookie( "participantId" ) != null)
+        {
+            participantId = Integer.parseInt(
+                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+        }
+        if (participantId == null)
+        {
+            ctx.status( HttpStatus.UNAUTHORIZED ).json( "{\"error\":\"Not logged in\"}" );
+            return;
+        }
+
+        // Existing participant_models rows
+        List<ParticipantManager.ModelKeyRecord> existing = participantManager.getParticipantModels(participantId);
+
+        // Models that may be linked to this participant
+        List<ModelRecord> available = participantManager.getAvailableModels(participantId);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put( "existing", existing );
+        result.put( "available", available );
+        ctx.json( result );
+    }
+
+    void handlePostAddParticipantModel( Context ctx )
+    {
+        Integer participantId = ctx.sessionAttribute( "participantId" );
+        if (participantId == null && ctx.cookie( "participantId" ) != null)
+        {
+            participantId = Integer.parseInt(
+                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+        }
+        if (participantId == null)
+        {
+            ctx.status( HttpStatus.UNAUTHORIZED ).json(
+                    "{\"success\":false,\"error\":\"Not logged in\"}" );
+            return;
+        }
+
+        SavePayload payload = ctx.bodyAsClass( SavePayload.class );
+
+        // --- Step 1: new model definitions ---
+        List<String> failedModelIds = new ArrayList<>();
+        if (null != payload.newModels)
+        {
+            for (NewModelEntry m : payload.newModels)
+            {
+                try
+                {
+                    participantManager.addModel(
+                            m.modelId, m.clientClass, m.endpoint, m.filesEndpoint );
+                }
+                catch (SQLException e)
+                {
+                    System.err.println( "WARNING: handlePostSave: failed to add model "
+                            + m.modelId + ": " + e.getMessage() );
+                    failedModelIds.add( m.modelId );
+                }
+            }
+        }
+
+        // --- Step 2: new participant_models records ---
+        if (null != payload.additions)
+        {
+            for (ModelKeyEntry a : payload.additions)
+            {
+                if (failedModelIds.contains( a.modelId ))
+                {
+                    ctx.json( "{\"success\":false,\"message\":\"Failed to add model "
+                            + a.modelId + ": " + "\",\"refresh\":true}" );
+                    return; // model insert failed; can't link. Add nothing if any one is a failure.
+                }
+            }
+            for (ModelKeyEntry a : payload.additions) try
+            {
+                participantManager.addParticipantModel(
+                        participantId, a.modelId, "", a.apiKey, false );
+            }
+            catch (SQLException | IllegalArgumentException e)
+            {
+                ctx.json( "{\"success\":false,\"message\":\"Failed to add model "
+                        + a.modelId + ": " + e.getMessage() + "\",\"refresh\":true}" );
+                return;
+            }
+        }
+
+        // --- Step 3: API key modifications ---
+        if (null != payload.modifications)
+        {
+            for (ModelKeyEntry m : payload.modifications)
+            {
+//                try
+//                {
+//                    participantManager.updateParticipantModelKey(
+//                            participantId, m.modelId, m.apiKey );
+//                }
+//                catch (SQLException e)
+//                {
+//                    ctx.json( "{\"success\":false,\"message\":\"Failed to update key for "
+//                            + m.modelId + ": " + e.getMessage() + "\",\"refresh\":true}" );
+//                    return;
+//                }
+            }
+        }
+
+        // --- Step 4: removals ---
+        if (null != payload.removals)
+        {
+            for (String modelId : payload.removals)
+            {
+//                try
+//                {
+//                    participantManager.removeParticipantModel( participantId, modelId );
+//                }
+//                catch (SQLException e)
+//                {
+//                    ctx.json( "{\"success\":false,\"message\":\"Failed to remove model "
+//                            + modelId + ": " + e.getMessage() + "\",\"refresh\":true}" );
+//                    return;
+//                }
+            }
+        }
+
+        // --- Step 5: default ---
+        if (null != payload.defaultModelId)
+        {
+//            try
+//            {
+//                participantManager.setDefaultParticipantModel(
+//                        participantId, payload.defaultModelId );
+//            }
+//            catch (SQLException e)
+//            {
+//                ctx.json( "{\"success\":false,\"message\":\"Failed to set default model: "
+//                        + e.getMessage() + "\",\"refresh\":true}" );
+//                return;
+//            }
+        }
+
+        // --- Step 6: response ---
+        if (!failedModelIds.isEmpty())
+        {
+            ctx.json( "{\"success\":true,\"warning\":\"One or more model definitions could "
+                    + "not be saved: " + String.join( ", ", failedModelIds )
+                    + ". All other changes were persisted.\"}" );
+        }
+        else
+        {
+            ctx.json( "{\"success\":true}" );
+        }
+    }
+
+
+    /**
+     * POST /participant/model/add
+     * Adds a new participant_models record.
+     */
+    void oldhandlePostAddParticipantModel( Context ctx )
+            throws SQLException
+    {
+        Integer participantId = ctx.sessionAttribute( "participantId" );
+        if (participantId == null && ctx.cookie( "participantId" ) != null)
+        {
+            participantId = Integer.parseInt(
+                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+        }
+        if (participantId == null)
+        {
+            ctx.status( HttpStatus.UNAUTHORIZED ).json(
+                    "{\"success\":false,\"error\":\"Not logged in\"}" );
+            return;
+        }
+
+        String modelId = ctx.formParam( "model_id" );
+        String apiKey = ctx.formParam( "api_key" );
+
+        if (modelId == null || modelId.isBlank() || apiKey == null || apiKey.isBlank())
+        {
+            ctx.json("{\"success\":false,\"message\":\"Model ID and API key are required\"}");
+            return;
+        }
+
+        participantManager.addParticipantModel( participantId, modelId, "", apiKey, false );
+        ctx.json( "{\"success\":true}" );
+    }
+
+    /**
+     * POST /admin/model
+     * Adds a new model to the models table.
+     */
+    void handlePostAddModel( Context ctx )
+            throws SQLException
+    {
+        Integer participantId = ctx.sessionAttribute( "participantId" );
+        if (participantId == null && ctx.cookie( "participantId" ) != null)
+        {
+            participantId = Integer.parseInt(
+                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+        }
+        if (participantId == null)
+        {
+            ctx.status( HttpStatus.UNAUTHORIZED ).json(
+                    "{\"success\":false,\"error\":\"Not logged in\"}" );
+            return;
+        }
+
+        String modelId = ctx.formParam( "model_id" );
+        String clientClass = ctx.formParam( "client_class" );
+        String endpoint = ctx.formParam( "endpoint" );
+        String filesEndpoint = ctx.formParam( "files_endpoint" );
+
+//        if (   null == modelId || modelId.isBlank()
+//            || clientClass == null || clientClass.isBlank()
+//            || endpoint == null || endpoint.isBlank())
+//        {
+//            ctx.json("{\"success\":false,\"message\":\"Model ID, client class, and endpoint are required\"}");
+//            return;
+//        }
+
+        participantManager.addModel( modelId, clientClass, endpoint, filesEndpoint );
+        ctx.json( "{\"success\":true,\"redirect\":\"/salons\"}" );
+    }
+}
