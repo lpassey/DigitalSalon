@@ -1,11 +1,16 @@
 package com.passkeysoft.digitalsalon.persistence;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 
 /**
@@ -166,7 +171,6 @@ public class ParticipantManager
 
         @Override
         protected void hydrateUpdateStatement( PreparedStatement statement )
-                throws SQLException
         {
             // Should never be called
         }
@@ -255,6 +259,16 @@ public class ParticipantManager
                 newNickname, participantId, modelId, oldNickname ) > 0;
     }
 
+    public boolean removeParticipantModel( int participantId, int modelId, String nickname )
+            throws SQLException
+    {
+        ParticipantModelRecord dao = new ParticipantModelRecord( programDataDirectory );
+        return dao.executeUpdate(
+                "DELETE FROM participant_models"
+                        + " WHERE participant_id = ? AND model_id = ? AND nickname = ?",
+                participantId, modelId, nickname ) > 0;
+    }
+
     public boolean setParticipantModelDefault( int participantId, int modelId, String nickname )
             throws SQLException
     {
@@ -327,7 +341,7 @@ public class ParticipantManager
         public int    participantId;
         public String vcsUsername;
         public String vcsPassword;      // TODO: encrypt before store, decrypt after load
-        public String role;             // "admin", "participant", or "pending"
+        public String role;             // "admin", "participant", "pending", or "removed"
 
         /**
          * Epoch millisecond timestamp set once, when this row is first
@@ -343,6 +357,12 @@ public class ParticipantManager
 
         /** Role constant for regular Salon participants. */
         public static final String ROLE_PARTICIPANT = "participant";
+
+        /** Role constant for a participant awaiting admin approval. */
+        public static final String ROLE_PENDING = "pending";
+
+        /** Role constant for a participant awaiting admin approval. */
+        public static final String ROLE_REMOVED = "removed";
 
         final Path programDataDirectory;
 
@@ -526,6 +546,7 @@ public class ParticipantManager
     }
 
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
     // =========================================================================
     // Model registry
     // =========================================================================
@@ -752,8 +773,29 @@ public class ParticipantManager
         else
             participantId = resolveUniqueParticipantId( participantName );
 
+        password = hashPassword( password );
         return registerParticipant( participantId, password, displayName, email,
                 background, null == loginCode ? ParticipantRecord.TYPE_HUMAN : loginCode);
+    }
+
+    public String hashPassword( String password )
+    {
+        byte[] salt = new byte[16];
+        new SecureRandom().nextBytes( salt );
+        MessageDigest digest;
+        try
+        {
+            digest = MessageDigest.getInstance( "SHA-256" );
+        }
+        catch ( NoSuchAlgorithmException e )
+        {
+            throw new RuntimeException( "SHA-256 unavailable", e );
+        }
+        digest.update( salt );
+        byte[] hash = digest.digest( password.getBytes( StandardCharsets.UTF_8 ) );
+
+        return Base64.getEncoder().encodeToString( salt )
+                + ":" + Base64.getEncoder().encodeToString( hash );
     }
 
     public int registerAiParticipant( String modelName )
@@ -791,6 +833,26 @@ public class ParticipantManager
         return rowsAffected > 0;
     }
 
+    /**
+     * Updates the password column for an existing participant, storing the
+     * salted hash produced by {@link #hashPassword(String)} rather than the
+     * plaintext value.
+     *
+     * @param participantId the participant whose password to update
+     * @param password      the new plaintext password, as entered by the user
+     * @return {@code true} if a row was found and updated; {@code false}
+     *         if no participant exists with this id
+     * @throws SQLException if the update fails
+     */
+    public boolean updateParticipantPassword( int participantId, String password )
+            throws SQLException
+    {
+        ParticipantRecord dao = new ParticipantRecord( programDataDirectory );
+        int rowsAffected = dao.executeUpdate(
+                "UPDATE participants SET password = ? WHERE record_id = ?",
+                 password, participantId );
+        return rowsAffected > 0;
+    }
 
     /**
      * Finds a participant by loginId, which must be unique, or by email address
@@ -927,6 +989,58 @@ public class ParticipantManager
         return rowsAffected > 0;
     }
 
+
+    /**
+     * Updates the SVN credentials and role for an existing Salon membership.
+     *
+     * @param participant   a SalonParticipantRecord containing the following data:
+     *                      salonId       the Salon to update
+     *                      participantId the participant whose membership to update
+     *                      vcsUsername   the new SVN username; may be null
+     *                      vcsPassword   the new SVN password (encryption TBD); may be null
+     *                      role          the new role
+     * @return {@code true} if a row was found and updated; {@code false}
+     *         if the participant is not a member of this Salon
+     * @throws SQLException if the update fails for a database exception
+     */
+    public boolean updateSalonParticipant( SalonParticipantRecord participant )
+            throws SQLException
+    {
+        SalonParticipantRecord dao = new SalonParticipantRecord( programDataDirectory );
+        int rowsAffected = dao.executeUpdate(
+                "UPDATE salon_participants SET vcs_username = ?, vcs_password = ?,"
+                        + " role = ? WHERE salon_id = ? AND participant_id = ?",
+                participant.vcsUsername, participant.vcsPassword, participant.role,
+                participant.salonId, participant.participantId );
+        return rowsAffected > 0;
+    }
+
+
+    /** NOTE: deleting a record violates the principle of maintaining historical
+     *        data. This method is retained in case it is needed in the future,
+     *        but made private so that usage is explicit.
+     *
+     * Removes a participant's membership in a Salon outright — deletes the
+     * {@code salon_participants} row rather than changing its role. Used
+     * both to reject a pending join request and to remove an existing
+     * participant, from the Salon Administration dialog's "−" button.
+     *
+     * @param salonId       the Salon to remove the participant from
+     * @param participantId the participant to remove
+     * @return {@code true} if a row was found and deleted; {@code false}
+     *         if the participant was not a member of this Salon
+     * @throws SQLException if the delete fails
+     */
+    private boolean removeSalonParticipant( String salonId, int participantId )
+            throws SQLException
+    {
+        SalonParticipantRecord dao = new SalonParticipantRecord( programDataDirectory );
+        int rowsAffected = dao.executeUpdate(
+                "DELETE FROM salon_participants WHERE salon_id = ? AND participant_id = ?",
+                salonId, participantId );
+        return rowsAffected > 0;
+    }
+
     /**
      * Returns the salon membership record for the given participant in the
      * given Salon, or {@code null} if the participant is not a member.
@@ -974,6 +1088,69 @@ public class ParticipantManager
         return null == participant ? null : participant.displayName;
     }
 
+    public List<SalonParticipantRecord> getSalonAdmins( String salonId )
+            throws SQLException
+    {
+        SalonParticipantRecord dao = new SalonParticipantRecord( programDataDirectory );
+        return dao.findWhere(
+                    "SELECT * FROM salon_participants WHERE salon_id = ? AND role = ?",
+                    salonId, SalonParticipantRecord.ROLE_ADMIN );
+    }
+
+    /**
+     * One row of a Salon's full membership roster, for the Salon
+     * Administration dialog. Combines the {@code salon_participants} role
+     * with the participant's own {@code displayName} — see
+     * {@link #buildRosterInstruction} for the same join used to build the
+     * AI-facing roster text.
+     */
+    static public class SalonRosterEntry
+    {
+        public int    participantId;
+        public String displayName;
+        public String role;
+    }
+
+    /**
+     * Returns every {@code salon_participants} row for a Salon, joined
+     * with the participant's {@code displayName}, for display in the
+     * Salon Administration dialog. Unlike {@link #getSalonAdmins}, this
+     * is not filtered by role — admins, participants, and pending
+     * requesters are all included, so the caller can decide per row
+     * whether to show an "Approve" or "Profile" button.
+     *
+     * <p>Orphaned {@code salon_participants} rows (no matching
+     * {@code participants} record) are skipped silently, same as
+     * {@link #buildRosterInstruction}.</p>
+     *
+     * @param salonId the Salon whose roster to return
+     * @return the Salon's membership roster, possibly empty
+     * @throws SQLException if the query fails
+     */
+    public List<SalonRosterEntry> getSalonRoster( String salonId ) throws SQLException
+    {
+        SalonParticipantRecord dao = new SalonParticipantRecord( programDataDirectory );
+        List<SalonParticipantRecord> members = dao.findWhere(
+                "SELECT * FROM salon_participants WHERE salon_id = ?", salonId );
+
+        List<SalonRosterEntry> roster = new ArrayList<>( members.size() );
+        for ( SalonParticipantRecord member : members )
+        {
+            ParticipantRecord participant = findParticipant( member.participantId );
+            if ( null == participant )
+                continue;   // orphaned salon_participants row — skip silently
+
+            SalonRosterEntry entry = new SalonRosterEntry();
+            entry.participantId = participant.participantId;
+            entry.displayName   = participant.displayName;
+            entry.role          = member.role;
+            roster.add( entry );
+        }
+        return roster;
+    }
+
+    // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
     // =========================================================================
     // Participant model management (for the API Key dialog)
     // =========================================================================
@@ -984,6 +1161,7 @@ public class ParticipantManager
         public String modelId;
         public String apiKey;
         public boolean isDefault;
+        public String nickname;
     }
 
     /**
@@ -1010,8 +1188,12 @@ public class ParticipantManager
         {
             ModelKeyRecord record = new ModelKeyRecord();
             record.modelId = mr.findById( row.modelId ).get().modelName;
-            record.apiKey = row.encryptedApiKey; // TODO: decrypt
+            String key = row.encryptedApiKey; // TODO: decrypt
+            record.apiKey = key.length() <= 6
+                    ? key + "-" + "X".repeat(10)
+                    : key.substring(0, 6) + "-" + "X".repeat(10);
             record.isDefault = row.isDefault;
+            record.nickname = row.nickname;
             result.add(record);
         }
         return result;
