@@ -518,17 +518,21 @@ public class ChatCompletionsClient extends AIClient
             Process process = new ProcessBuilder(
                     transformer, "extract",
                     tempFile.toString(),
-                    "--layout",
+//                    "--layout",   // structure is important, layout is not.
                     "--include-structure", "true",
                     "--content-format", "html" )
+//                    .redirectErrorStream( true )   // merge stderr into stdout
                     .start();
             content = new String(
                     process.getInputStream().readAllBytes(),
                     StandardCharsets.UTF_8 );
-            process.waitFor();
+            int retval = process.waitFor();
+            if (0 != retval)
+                System.out.println( retval );
         }
         catch (IOException | InterruptedException ignore)
         {
+            System.out.println( ignore.getMessage());
         }
         finally
         {
@@ -640,10 +644,6 @@ public class ChatCompletionsClient extends AIClient
             {
                 // Read the file bytes from the Salon's FileStore.
                 byte[] fileContent = fileStore.readBytes( fileRef.localFilePath );
-//                        readFileBytes(
-//                        fileRef.localFilePath,
-//                        credentials.vcsUsername,
-//                        credentials.vcsPassword);
                 if (fileContent != null)
                 {
                     String mimetype = getMimeTypeByMagicNumber( fileContent );
@@ -695,9 +695,9 @@ public class ChatCompletionsClient extends AIClient
                         String formattedContent = "[FILE_BEGIN]\n" +
                                 "original-file-name: " + fileRef.localFilePath + "\n" +
                                 "original-mime-type: " + mimetype + "\n"
-                                + "<<<FILE_CONTENT\n" +
+                                + "<<<[FILE_CONTENT]\n" +
                                 content +
-                                "\nFILE_CONTENT>>>\n" +
+                                "\n[FILE_CONTENT_END]>>>\n" +
                                 "[FILE_END]\n";
                         ChatMessage fileMessage = new ChatMessage();
                         fileMessage.role = "user";
