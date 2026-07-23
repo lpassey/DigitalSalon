@@ -1,9 +1,13 @@
 package com.passkeysoft.digitalsalon.persistence;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Base64;
 
 /**
  * Data holder and DAO for the {@code participants} table.
@@ -13,13 +17,13 @@ public class ParticipantRecord extends Record<ParticipantRecord>
     // =========================================================================
     // Public constants
     // =========================================================================
-    
+
     /** Participant type constant for human participants. */
     public static final String TYPE_HUMAN = "HUMAN";
-    
+
     /** Participant type constant for AI model participants. */
     public static final String TYPE_AI    = "AI";
-    
+
     public int participantId;   // holds the recordId for this record
     public String participantName;  // holds the unique username for this record
     public String password;
@@ -29,26 +33,26 @@ public class ParticipantRecord extends Record<ParticipantRecord>
     public String credentials;     // free-form professional or academic credential description, may be null
     public long createdAt;
     public boolean isActive;
-    
+
     final Path programDataDirectory;
-    
+
     public ParticipantRecord( Path programDataDirectory )
     {
         this.programDataDirectory = programDataDirectory;
     }
-    
+
     @Override
     protected Path getDatabasePath()
     {
         return programDataDirectory.resolve( "participant.db" );
     }
-    
+
     @Override
     protected String getTableName()
     {
         return "participants";
     }
-    
+
     @Override
     protected String getCreateTableSql()
     {
@@ -66,7 +70,7 @@ public class ParticipantRecord extends Record<ParticipantRecord>
                 )
                 """;
     }
-    
+
     @Override
     protected String getInsertSql()
     {
@@ -77,7 +81,7 @@ public class ParticipantRecord extends Record<ParticipantRecord>
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """;
     }
-    
+
     @Override
     protected void hydrateInsertStatement( PreparedStatement statement )
             throws SQLException
@@ -91,7 +95,7 @@ public class ParticipantRecord extends Record<ParticipantRecord>
         statement.setLong( 7, createdAt );
         statement.setLong( 8, isActive ? 1 : 0 );
     }
-    
+
     @Override
     protected String getUpdateSql()
     {
@@ -104,7 +108,7 @@ public class ParticipantRecord extends Record<ParticipantRecord>
                 WHERE record_id    = ?
                 """;
     }
-    
+
     @Override
     protected void hydrateUpdateStatement( PreparedStatement statement )
             throws SQLException
@@ -115,7 +119,7 @@ public class ParticipantRecord extends Record<ParticipantRecord>
         statement.setLong( 4, isActive ? 1 : 0 );
         statement.setInt( 5, recordId );
     }
-    
+
     @Override
     protected ParticipantRecord mapRow( ResultSet resultSet )
             throws SQLException
@@ -132,5 +136,35 @@ public class ParticipantRecord extends Record<ParticipantRecord>
         record.createdAt = resultSet.getLong( "created_at" );
         record.isActive = resultSet.getInt( "is_active" ) == 1;
         return record;
+    }
+
+    /**
+     * Validates a plaintext password attempt against a previously stored
+     * salted hash of the form "&lt;base64 salt&gt;:&lt;base64 hash&gt;".
+     *
+     * @param plaintextPassword the password as entered at login
+     * @return true if the plaintext, hashed with the stored salt, matches the stored hash
+     */
+    public boolean validatePassword( String plaintextPassword )
+    {
+        String[] parts = password.split( ":" );
+        if (parts.length < 2) return false;
+        byte[] salt = Base64.getDecoder().decode( parts[ 0 ] );
+        byte[] storedHash = Base64.getDecoder().decode( parts[ 1 ] );
+
+        MessageDigest digest;
+        try
+        {
+            digest = MessageDigest.getInstance( "SHA-256" );
+        }
+        catch ( NoSuchAlgorithmException e )
+        {
+            throw new RuntimeException( "SHA-256 unavailable", e );
+        }
+
+        digest.update( salt );
+        byte[] attemptedHash = digest.digest( plaintextPassword.getBytes( StandardCharsets.UTF_8 ) );
+
+        return MessageDigest.isEqual( attemptedHash, storedHash );
     }
 }
