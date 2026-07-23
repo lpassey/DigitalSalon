@@ -930,7 +930,7 @@ public class ChatCompletionsClientTest
         assertNotNull(request);
 
         try ( FileStore fileStore = FileStore.build(
-                SALONS_ROOT, null, null ))
+                SALONS_ROOT.resolve( SALON_ID ), null, null ))
         {
             String json = client.buildRequestBody( request,
                     GenerationConfig.builder().build(),
@@ -953,9 +953,9 @@ public class ChatCompletionsClientTest
             // The file content must appear between the delimiters.
             // We can't assert on specific extracted text, but we can assert that
             // the <<<FILE_CONTENT and FILE_CONTENT>>> markers are present.
-            assertTrue( json.contains( "<<<FILE_CONTENT" ),
+            assertTrue( json.contains( "<<<[FILE_CONTENT]" ),
                     "Turn-0 must contain FILE_CONTENT opening marker" );
-            assertTrue( json.contains( "FILE_CONTENT>>>" ),
+            assertTrue( json.contains( "[FILE_CONTENT_END]>>>" ),
                     "Turn-0 must contain FILE_CONTENT closing marker" );
         }
     }
@@ -984,7 +984,7 @@ public class ChatCompletionsClientTest
         assertNotNull(request);
 
         try ( FileStore fileStore = FileStore.build(
-                SALONS_ROOT, null, null ))
+                SALONS_ROOT.resolve( SALON_ID ), null, null ))
         {
             String json = client.buildRequestBody( request,
                     GenerationConfig.builder().build(),
@@ -1057,7 +1057,7 @@ public class ChatCompletionsClientTest
         assertNotNull(request);
 
         try ( FileStore fileStore = FileStore.build(
-                SALONS_ROOT, null, null ))
+                SALONS_ROOT.resolve( SALON_ID ), null, null ))
         {
             String json = client.buildRequestBody( request,
                     GenerationConfig.builder()
