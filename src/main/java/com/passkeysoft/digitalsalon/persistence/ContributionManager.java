@@ -915,7 +915,7 @@ public class ContributionManager
                         participantManager.getParticipantName( contribution.participantId ),
                         timestamp,
                         contributionId,
-                        salonId + "/" + contribution.localFilePath,
+                        contribution.localFilePath,
                         deriveMimeType( contribution.localFilePath )));
             }
 
