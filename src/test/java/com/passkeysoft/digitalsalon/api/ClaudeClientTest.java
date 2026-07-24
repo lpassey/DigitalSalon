@@ -298,6 +298,8 @@ public class ClaudeClientTest
             .maxOutputTokens( 2048 )
             .build();
 
+    private static FileStore fileStore;
+
     /**
      * ClaudeClient subclass that captures the JSON request body produced by
      * buildRequestBody() without making any HTTP calls.
@@ -348,6 +350,7 @@ public class ClaudeClientTest
     {
         Files.createDirectories( TEST_DATA_DIR );
         TestSalonFixtures.initialize( TestSalonFixtures.PROVIDER.CLAUDE, SALON_ID );
+        fileStore = FileStore.build( SALONS_ROOT, null, null );
     }
 
 
@@ -447,7 +450,7 @@ public class ClaudeClientTest
                         .instruction( DEFAULT_SYSTEM_INSTRUCTION )
                         .maxOutputTokens( 2048 )
                         .build(),
-                MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, null );
+                MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore );
 
         writeJsonToFile( json, "request-claude-full.json" );
 
@@ -467,7 +470,7 @@ public class ClaudeClientTest
 
         String json = client.buildRequestBody( request,
                 GenerationConfig.builder().maxOutputTokens( 4096 ).build(),
-                MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, null );
+                MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore );
 
         assertTrue( json.contains( "\"max_tokens\":4096" )
                         || json.contains( "\"max_tokens\": 4096" ),
@@ -485,7 +488,7 @@ public class ClaudeClientTest
                 GenerationConfig.builder()
                     .maxOutputTokens( 2048 )
                     .build(),
-                MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, null );
+                MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore );
 
         int userIdx      = json.indexOf( "\"user\"" );
         int assistantIdx = json.indexOf( "\"assistant\"" );
@@ -501,7 +504,7 @@ public class ClaudeClientTest
         AIRequest request = TestSalonFixtures.buildFullRequest();
 
         String json = client.buildRequestBody( request, config,
-                MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, null );
+                MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore );
 
         assertTrue( json.contains( "\"tool_use\"" ),
                 "Request must contain tool_use block for tool call" );
@@ -523,7 +526,7 @@ public class ClaudeClientTest
         String json = client.buildRequestBody( request, GenerationConfig.builder()
                     .maxOutputTokens( 2048 )
                     .build(),
-                MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, null );
+                MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore );
 
         int systemIdx   = json.indexOf( "\"system\"" );
         int messagesIdx = json.indexOf( "\"messages\"" );
@@ -544,7 +547,7 @@ public class ClaudeClientTest
 
         String json = client.buildRequestBody( request, config,
                 "claude-haiku-4-5-20251001", 10,
-                FAKE_CREDENTIALS, null );
+                FAKE_CREDENTIALS, fileStore );
 
         assertFalse( json.contains( "\"thinking\"" ),
                 "Non-thinking model must not include thinking block" );
@@ -565,7 +568,7 @@ public class ClaudeClientTest
         AIRequest request = TestSalonFixtures.buildFullRequest();
 
         String json = client.buildRequestBody( request, thinkingConfig,
-                MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, null );
+                MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore );
 
         writeJsonToFile( json, "request-claude-thinking.json" );
 
@@ -592,7 +595,7 @@ public class ClaudeClientTest
         AIRequest request = TestSalonFixtures.buildFullRequest();
 
         String json = client.buildRequestBody( request, config,
-                MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, null );
+                MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore );
 
 //        assertTrue( json.contains( "\"type\":\"file\"" )
 //                        || json.contains( "\"type\": \"file\"" ),
@@ -620,7 +623,7 @@ public class ClaudeClientTest
         AIRequest request = TestSalonFixtures.buildFullRequest();
 
         client.send( request, config, MODEL_ID,
-                TEST_API_KEY_CREDENTIALS, null );
+                TEST_API_KEY_CREDENTIALS, fileStore );
 
         assertNotNull( mock.lastRequest );
         assertEquals( "test-api-key-123",
@@ -648,7 +651,7 @@ public class ClaudeClientTest
 
         AIRequest request = TestSalonFixtures.buildFullRequest();
 
-        client.send( request, config, MODEL_ID,TEST_API_KEY_CREDENTIALS, null );
+        client.send( request, config, MODEL_ID,TEST_API_KEY_CREDENTIALS, fileStore );
 
         assertNotNull( mock.lastRequest );
         assertTrue( mock.lastRequest.headers()
@@ -781,7 +784,7 @@ public class ClaudeClientTest
         ClaudeClient client = clientReturning( 200, TEXT_RESPONSE_JSON );
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
-        List<AIResponsePair> responses = client.send( request, config, MODEL_ID, FAKE_CREDENTIALS, null );
+        List<AIResponsePair> responses = client.send( request, config, MODEL_ID, FAKE_CREDENTIALS, fileStore );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertFalse( response.isFailure() );
@@ -796,7 +799,7 @@ public class ClaudeClientTest
         AIRequest request = TestSalonFixtures.buildFullRequest();
 
         List<AIResponsePair> responses = client.send( request, config, MODEL_ID,
-                BAD_KEY_CREDENTIALS, null );
+                BAD_KEY_CREDENTIALS, fileStore );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertTrue( response.isFailure() );
@@ -883,7 +886,7 @@ public class ClaudeClientTest
                 .maxOutputTokens( 2048 )
                 .build();
 
-        claude.send( request, multiConfig, MODEL_ID, FAKE_CREDENTIALS, null );
+        claude.send( request, multiConfig, MODEL_ID, FAKE_CREDENTIALS, fileStore );
 
         assertNotNull( claude.lastRequestBody );
         assertTrue( claude.lastRequestBody.contains( "\"system\"" ),
@@ -928,7 +931,7 @@ public class ClaudeClientTest
                 .tool( readFile )
                 .build();
 
-        claude.send( request, toolConfig, MODEL_ID, FAKE_CREDENTIALS, null );
+        claude.send( request, toolConfig, MODEL_ID, FAKE_CREDENTIALS, fileStore );
 
         assertNotNull( claude.lastRequestBody );
         writeJsonToFile( claude.lastRequestBody, "request-claude-with-tools.json" );
@@ -969,7 +972,7 @@ public class ClaudeClientTest
                                 .instruction( DEFAULT_SYSTEM_INSTRUCTION )
                                 .maxOutputTokens( 2048 )
                                 .build(),
-                        MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, null ),
+                        MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore ),
                 "buildRequestBody must not throw when init HTTP call returns 500" );
 
         assertNotNull( json,
@@ -1010,7 +1013,7 @@ public class ClaudeClientTest
 
         String json = client.buildRequestBody( request, GenerationConfig.builder().build(),
                 MODEL_ID, CLAUDE_PID,
-                FAKE_CREDENTIALS, null );
+                FAKE_CREDENTIALS, fileStore );
 
         assertFalse( json.contains( "What follows is" ),
                 "Turn-0 label must not appear when ultimate exchange has no file" );
@@ -1041,7 +1044,7 @@ public class ClaudeClientTest
         ClaudeClient client = clientReturning( 200, INIT_RESPONSE_JSON );
 
         try ( FileStore fileReader = FileStore.build(
-                SALONS_ROOT, null, null ))
+                SALONS_ROOT.resolve( SALON_ID ), null, null ))
         {
             String json = client.buildRequestBody( request, config,
                     MODEL_ID, CLAUDE_PID,
@@ -1106,7 +1109,7 @@ public class ClaudeClientTest
         ClaudeClient client = clientReturning( 200, TEXT_RESPONSE_JSON );
 
         try ( FileStore fileReader = FileStore.build(
-                SALONS_ROOT, null, null ))
+                SALONS_ROOT.resolve( SALON_ID ), null, null ))
         {
             String json = client.buildRequestBody( request, config,
                     MODEL_ID, CLAUDE_PID,
@@ -1279,7 +1282,7 @@ public class ClaudeClientTest
 
         // Use config WITH system instructions so ensureInitExchange() fires.
         try ( FileStore fileReader = FileStore.build(
-                SALONS_ROOT, null, null ))
+                SALONS_ROOT.resolve( SALON_ID ), null, null ))
         {
 
             String json = client.buildRequestBody( request, config,
@@ -1439,7 +1442,7 @@ public class ClaudeClientTest
                     GEMINI_FLASH_PID, null);
             contributionManager.add( r );
 
-            AIRequest request = TestSalonFixtures.buildWindowedRequest( 8 );
+            AIRequest request = TestSalonFixtures.buildFullRequest( );
             assertNotNull( request );
             String json = client.buildRequestBody( request, config,
                     MODEL_ID, CLAUDE_PID,
