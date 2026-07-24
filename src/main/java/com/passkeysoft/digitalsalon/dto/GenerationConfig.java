@@ -112,7 +112,7 @@ public class GenerationConfig
     // -------------------------------------------------------------------------
     // Fields — all nullable (null = use provider default)
     // -------------------------------------------------------------------------
-    
+
     /**
      * The provider-neutral system prompt. Sets the LLM's role and
      * behavioral constraints for this invocation. Applied to all
@@ -121,9 +121,9 @@ public class GenerationConfig
      * for OpenAI, systemInstruction for Gemini).
      */
     public List<String> systemInstructions;
-    
+
     public final List<ToolDefinition> tools;
-    
+
     /**
      * Maximum number of output tokens the model may generate. Required by
      * Anthropic (requests will be rejected without it). Strongly recommended
@@ -249,8 +249,9 @@ public class GenerationConfig
      * levels to named strings and ignores this field.
      */
     public final Integer reasoningBudgetTokens;
-    
+
     public final boolean useWebSearch;
+
     /**
      * Tool invocation policy. Null defaults to {@link ToolChoice#AUTO}.
      */
@@ -419,16 +420,16 @@ public class GenerationConfig
         private String          toolChoiceName = null;
         List<String> systemInstructions = new ArrayList<>();
         List<ToolDefinition> tools = new ArrayList<>();
-        
+
         private Builder() {}
-        
+
         public Builder instruction( String instruction )
         {
             if (null != instruction && !instruction.isBlank())
                 systemInstructions.add( instruction );
             return this;
         }
-        
+
         public Builder tool( ToolDefinition tool )
         {
             if (null != tool )
@@ -438,7 +439,7 @@ public class GenerationConfig
             }
             return this;
         }
-        
+
         public Builder maxOutputTokens( int value )
         {
             this.maxOutputTokens = value;
@@ -504,7 +505,7 @@ public class GenerationConfig
             useWebSearch = useIt;
             return this;
         }
-        
+
         public Builder toolChoice( ToolChoice choice )
         {
             this.toolChoice = choice;
