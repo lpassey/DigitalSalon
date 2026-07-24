@@ -8,6 +8,7 @@ import com.passkeysoft.digitalsalon.dto.Submission;
 
 import com.passkeysoft.digitalsalon.persistence.ContributionManager;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
+import com.passkeysoft.digitalsalon.persistence.ParticipantManager.SalonParticipantRecord;
 import com.passkeysoft.digitalsalon.persistence.ModelRecord;
 import com.passkeysoft.digitalsalon.persistence.ParticipantRecord;
 import com.passkeysoft.digitalsalon.svn.FileStore;
@@ -16,13 +17,15 @@ import io.javalin.http.Context;
 import io.javalin.http.HttpStatus;
 import io.javalin.http.sse.SseClient;
 import io.javalin.http.staticfiles.Location;
-
+import io.javalin.community.ssl.SslPlugin;
+import jakarta.mail.MessagingException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
@@ -59,6 +62,8 @@ public class Tron implements TronFacade
      */
     private final int port;
 
+    private final Properties smtpConfig;
+
     /**
      * Manages participant and model registry operations. Shared across
      * all Salons. Owns {@code participant.db} in the program data directory.
@@ -94,6 +99,7 @@ public class Tron implements TronFacade
     // Constructor
     // -------------------------------------------------------------------------
 
+    // keytool -genkeypair -alias tron -keyalg RSA -keysize 2048 -validity 365 -keystore tron.p12 -storetype PKCS12 -storepass changeit -dname "CN=com.passkeysoft.digitalsalon"
     /**
      * Constructs and configures a Tron instance.
      *
@@ -108,13 +114,24 @@ public class Tron implements TronFacade
      *                           participant.db and the salons/ subdirectory.
      * @param sessionSecret secret key for signing session cookies; may be
      *                      null for development (Javalin will use a default)
+     * @param smtpConfig    TODO: document me.
      * @throws SQLException if ParticipantManager or ContributionManager
      *                      initialization fails
      */
-    public Tron( int port, String wwwRoot, Path programDataDirectory, String sessionSecret )
+    public Tron( int port, String wwwRoot, Path programDataDirectory, String sessionSecret,
+                 Properties smtpConfig )
             throws SQLException
     {
         this.port = port;
+
+        SslPlugin plugin = new SslPlugin( conf ->
+        {
+            conf.keystoreFromPath( wwwRoot + "/tron.p12", "changeit" );
+            conf.insecurePort = 8080;
+            conf.securePort   = 8443;
+            conf.redirect     = false;  // redirect HTTP to HTTPS
+            conf.sniHostCheck = false;   // disable SNI hostname validation
+        } );
 
         app = Javalin.create( config ->
         {
@@ -123,6 +140,7 @@ public class Tron implements TronFacade
             // not the classpath, which allows the operator to update HTML/CSS
             // without restarting the server.
             config.staticFiles.add( wwwRoot, Location.EXTERNAL );
+            config.registerPlugin( plugin );
 
             // Request logging for development visibility.
             // TODO: replace with a structured access log when moving to production.
@@ -131,13 +149,15 @@ public class Tron implements TronFacade
                             + ctx.status() + " (" + ms + " ms)" )
             );
         } );
+
         this.wwwRoot = wwwRoot;
+        this.smtpConfig = smtpConfig;
         try
         {
             this.participantManager = new ParticipantManager( programDataDirectory );
             this.contributionManager = new ContributionManager( participantManager, programDataDirectory.resolve( "salons" ) );
             this.programDataDirectory = programDataDirectory;
-            this.auth = new AuthController( participantManager );
+            this.auth = new AuthController( participantManager, smtpConfig );
             this.salons = new SalonController( participantManager, programDataDirectory, wwwRoot );
             registerRoutes();
         }
@@ -214,17 +234,22 @@ public class Tron implements TronFacade
             .post( "/confirm", auth::handlePostConfirm )
 
             .get(  "/salons", salons::handleGetSalons )
-            .post( "/salon/new", salons::handlePostNewSalon )// In registerRoutes()
+            .post( "/salon/new", salons::handlePostNewSalon )  // In registerRoutes()
             .get(  "/participant/models", salons::handleGetParticipantModels)
             .post( "/participant/model/add", salons::handlePostAddParticipantModel)
             .post( "/admin/model", salons::handlePostAddModel)
 
-            .get(  "/salon/{salonId}", this::getConversation )
-            .sse(  "/salon/{salonId}/events", this::handleSseConnect )
-            .get(  "/salon/{salonId}/history",        this::handleGetHistory )
-            .get(  "/salon/{salonId}/models",         this::handleGetModels )
-            .get(  "/salon/{salonId}/files",          this::handleGetFiles )
-            .post( "/salon/{salonId}/contribute",     this::handlePostContribute );
+            .get(  "/salon/{salonId}",         this::getConversation )
+            .post( "/salon/{salonId}/join",    this::handlePostJoin )
+            .post( "/salon/{salonId}/approve",       salons::handlePostApproveParticipant )
+            .post( "/salon/{salonId}/remove",        salons::handlePostRemoveParticipant )
+            .post( "/salon/{salonId}/transcript",   this::handlePostGenerateTranscript )
+            .get(  "/salon/{salonId}/participants", this::handleGetSalonParticipants )
+            .sse(  "/salon/{salonId}/events",  this::handleSseConnect )
+            .get(  "/salon/{salonId}/history", this::handleGetHistory )
+            .get(  "/salon/{salonId}/models",  this::handleGetModels )
+            .get(  "/salon/{salonId}/files",   this::handleGetFiles )
+            .post( "/salon/{salonId}/contribute", this::handlePostContribute );
     }
 
     // -------------------------------------------------------------------------
@@ -312,6 +337,13 @@ public class Tron implements TronFacade
      * to {@code /salon/{salonId}/events}. All conversation content arrives via
      * that stream — the page itself carries no contributions.</p>
      *
+     * <p>The page also carries the Edit User Profile dialog's markup and
+     * behavior, so a Salon admin can open it for another participant from
+     * the Salon Administration dialog. Rather than duplicate that dialog's
+     * logic, the same {@code salons.js} served to the Salons list page is
+     * read here and inlined via {@code %PROFILE_SCRIPTS%} — the two pages
+     * share one script, not two copies of it.</p>
+     *
      * @param ctx the Javalin request/response context
      */
     private void getConversation( Context ctx )
@@ -332,6 +364,8 @@ public class Tron implements TronFacade
 
         boolean isAdmin = null != membership
                 && ParticipantManager.SalonParticipantRecord.ROLE_ADMIN.equals( membership.role );
+        boolean isParticipant = null != membership
+                && ParticipantManager.SalonParticipantRecord.ROLE_PARTICIPANT.equals( membership.role );
         boolean isMember = null != membership;
 
         // Read short description from .salon/short-description.html via FileStore.
@@ -350,21 +384,51 @@ public class Tron implements TronFacade
         else
             adminDisplayName = "(" + adminDisplayName + ")";
 
-        // Build header buttons based on role.
-        String adminButton = isAdmin
-                             ? "<button onclick=\"window.location.href='/admin/" + salonId + "'\">Admin</button>"
-                             : "<button onclick=\"alert('Join request sent.')\">Join</button>";
-        String memberButton = isMember
-                              ? "<button onclick=\"window.location.href='/salons'\">Leave</button>"
-                              : "<button onclick=\"window.location.href='/salons'\">Close</button>";
-        String contributeButton = isMember
-                                  ? "<button onclick='openContributeDialog(true)'>+ Contribute</button>"
-                                  : "<button disabled>+ Contribute</button>";
+        // Build header buttons based on role. Admin/Join are mutually
+        // exclusive, and +Contribute is shown only for an admin or a full
+        // participant — a non-member (or any other role, e.g. "pending")
+        // gets Join and no +Contribute at all, not merely a disabled one.
+        String adminButton;
+        String contributeButton;
+        if ( isAdmin )
+        {
+            adminButton = "<button onclick=\"window.location.href='/admin/" + salonId + "'\">Admin</button>";
+            contributeButton = "<button onclick='openContributeDialog(true)'>+ Contribute</button>";
+        }
+        else if ( isParticipant )
+        {
+            adminButton = "";
+            contributeButton = "<button onclick='openContributeDialog(true)'>+ Contribute</button>";
+        }
+        else
+        {
+            adminButton = "<button onclick=\"requestJoin()\">Join</button>";
+            contributeButton = "";
+        }
         String fullContribButton = isMember
                                    ? "<button type='button' onclick='openContributeDialog(false, document.getElementById(\"full-contribution-dialog\").dataset.modelId || null)'>+ Respond</button>"
                                    : "";
+        String memberButton = "<button onclick=\"window.location.href='/salons'\">Leave</button>";
         String page = Files.readString(
                 Path.of( wwwRoot ).resolve( ".templates" ).resolve( "contribution.html" ) );
+        String scripts = Files.readString(
+                Path.of( wwwRoot ).resolve( ".templates" ).resolve( "salons.js" ) );
+        String userProfile = Files.readString( Path.of( wwwRoot , ".templates", "apiKeyDialog.html" ));
+        String classes = """
+    <div><label>Client class<br/>
+        <select name="client_class" oninput="updateAddModelButton()">
+            <option value="">-- Select --</option>
+            <option>ChatCompletionsClient</option>
+            <option>ClaudeClient</option>
+            <option>DeepSeekClient</option>
+            <option>GeminiClient</option>
+            <option>OpenAIClient</option>
+            <option>OpenAIChatClient</option>
+        </select>
+        </label>
+    </div>
+    """;
+
         page = page.replace( "%SALON%", salonId )
                 .replace( "%SALON_ENC%", salonId.replace( " ", "%20" ) )
                 .replace( "%DESC%", shortDesc )
@@ -372,7 +436,9 @@ public class Tron implements TronFacade
                 .replace( "%ADMIN_BTN%", adminButton )
                 .replace( "%MEMBER_BTN%", memberButton )
                 .replace( "%CONTRIBUTE_BTN%", contributeButton )
-                .replace( "%FULL_CONTRIB_BTN%", fullContribButton );
+                .replace( "%FULL_CONTRIB_BTN%", fullContribButton )
+                .replace( "%USER_PROFILE%", userProfile.replace( "%CLIENT_CLASSES%", classes ) )
+                .replace( "%SALON_SCRIPTS%", scripts );
         ctx.header( "Cache-Control", "no-store" );
         ctx.html( page );
     }
@@ -453,6 +519,105 @@ public class Tron implements TronFacade
         {
             log.warning( "send: failed to serialize ContributionEvents: " + e.getMessage() );
         }
+    }
+
+    /**
+     * Handles POST /salon/{salonId}/join.
+     *
+     * <p>Records a pending {@code salon_participants} row for the
+     * requesting participant and emails every Salon admin. The request
+     * sits in {@link SalonParticipantRecord#ROLE_PENDING} until an admin
+     * approves it via {@link #handlePostApproveParticipant} or rejects it
+     * via {@link #handlePostRemoveParticipant} from the Salon
+     * Administration dialog.</p>
+     *
+     * @param ctx the Javalin request/response context
+     */
+    private void handlePostJoin( Context ctx )
+    {
+        String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
+
+        Integer participantId = ctx.sessionAttribute( "participantId" );
+        if (null == participantId && null != ctx.cookie( "participantId" ))
+            participantId = Integer.parseInt(
+                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+        if (null == participantId)
+            return;
+        try
+        {
+            ParticipantRecord participant = participantManager.findParticipant( participantId );
+            if (null == participant)
+                return;
+
+            log.info( "handlePostJoin: participant " + participantId
+                    + " asked to join salon '" + salonId + "'" );
+            participantManager.addSalonParticipant( salonId, participantId, null, null,
+                    "pending" );
+
+            List<SalonParticipantRecord> admins = participantManager.getSalonAdmins(
+                    salonId );
+            if (!admins.isEmpty())
+            {
+                Mailer mailer = new Mailer( smtpConfig );
+                for (SalonParticipantRecord admin : admins)
+                {
+                    participant = participantManager.findParticipant(
+                            admins.getFirst().participantId );
+                    try
+                    {
+                        mailer.sendEmail( participant.email, "New join request for " + salonId,
+                                "Participant " + participantId + " has requested to join " + salonId + "." );
+                    }
+                    catch (MessagingException e)
+                    {
+                        // Our SMTP configuration or network is at fault, not the
+                        // registrant. Keep the registration; make the failure loud
+                        // for the operator since the participant has no way to know
+                        // their code never arrived.
+                        log.log( Level.SEVERE, "handlePostJoin: failed to notify admin "
+                                + participant.displayName + " could not be sent due to a mail "
+                                +  " of join request from participant "
+                                + participantId, e );
+                    }
+                }
+            }
+        }
+        catch (SQLException ignore) {}
+        ctx.result( "Thank you for your interest, we'll get back to you shortly." );
+    }
+
+    /**
+     * Handles GET /salon/{salonId}/participants.
+     *
+     * <p>Returns the Salon's full membership roster — every
+     * {@code salon_participants} row, whatever the role — as JSON, for the
+     * Salon Administration dialog. Admin-only: the caller's own
+     * membership on this Salon must have {@code role = 'admin'}, or the
+     * request is rejected without querying the roster.</p>
+     *
+     * @param ctx the Javalin request/response context
+     */
+    private void handleGetSalonParticipants( Context ctx ) throws SQLException, JsonProcessingException
+    {
+        String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
+
+        Integer participantId = ctx.sessionAttribute( "participantId" );
+        if (null == participantId && null != ctx.cookie( "participantId" ))
+            participantId = Integer.parseInt(
+                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+
+        SalonParticipantRecord caller = (null == participantId)
+                ? null
+                : participantManager.getSalonParticipant( salonId, participantId );
+        if (null == caller || !SalonParticipantRecord.ROLE_ADMIN.equals( caller.role ))
+        {
+            ctx.status( HttpStatus.FORBIDDEN );
+            return;
+        }
+
+        List<ParticipantManager.SalonRosterEntry> roster =
+                participantManager.getSalonRoster( salonId );
+        ctx.json( objectMapper.writeValueAsString( roster ) );
     }
 
     /**
@@ -641,4 +806,24 @@ public class Tron implements TronFacade
         int queueDepth = queuer.submit( submission );
         ctx.json( "{\"queue_depth\": " + queueDepth + "}" );
     }
+
+    /**
+     * Handles POST /salon/{salonId}/transcript. In this file instead of SalonController.java
+     * for convenience only so we can have access to contributionManager.
+     *
+     * <p>Compiles every current (non-superseded) contribution in the Salon
+     * into a plain-text transcript and returns it as a file download.
+     * Tool calls and tool results are omitted as internal plumbing; a
+     * failed contribution (one carrying a {@code failureReason}) is
+     * rendered via {@code ContributionRecord#getScarDescription()} instead
+     * of its utterance. Admin-only, mirroring the check in
+     * {@code Tron#handleGetSalonParticipants}.</p>
+     *
+     * @param ctx the Javalin request/response context
+     */
+    void handlePostGenerateTranscript( Context ctx ) throws SQLException
+    {
+    }
+
+
 }

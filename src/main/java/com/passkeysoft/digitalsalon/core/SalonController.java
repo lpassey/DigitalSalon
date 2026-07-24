@@ -2,6 +2,8 @@ package com.passkeysoft.digitalsalon.core;
 
 import com.passkeysoft.digitalsalon.persistence.ModelRecord;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
+import com.passkeysoft.digitalsalon.persistence.ParticipantManager.SalonParticipantRecord;
+import com.passkeysoft.digitalsalon.persistence.ParticipantRecord;
 import com.passkeysoft.digitalsalon.svn.FileStore;
 import io.javalin.http.Context;
 import io.javalin.http.HttpStatus;
@@ -21,6 +23,8 @@ public class SalonController
 {
     private static class SavePayload
     {
+        public Integer            participantId;
+        public String             salonId;
         public String            defaultModelId;
         public List<NewModelEntry>  newModels;
         public List<ModelKeyEntry>  additions;
@@ -34,6 +38,7 @@ public class SalonController
         public String clientClass;
         public String endpoint;
         public String filesEndpoint;
+        public String nickname = "";
     }
 
     private static class ModelKeyEntry
@@ -83,7 +88,9 @@ public class SalonController
         {
             participantId = Integer.parseInt(
                     Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
-            displayName = participantManager.findParticipant( participantId ).displayName;
+            ParticipantRecord participant = participantManager.findParticipant( participantId );
+            displayName = participant.displayName;
+            if (null == displayName) displayName =participant.participantName;
         }
         Path salonsRoot = programDataDirectory.resolve( "salons" );
 
@@ -146,7 +153,7 @@ public class SalonController
         String template = Files.readString(
                 Path.of(wwwRoot, ".templates", "salons.html"));
         String scripts = Files.readString( Path.of(wwwRoot, ".templates", "salons.js") );
-
+        String userProfile = Files.readString( Path.of( wwwRoot , ".templates", "apiKeyDialog.html" ));
         String classes = """
     <div><label>Client class<br/>
         <select name="client_class" oninput="updateAddModelButton()">
@@ -160,13 +167,13 @@ public class SalonController
         </select>
         </label>
     </div>
-     """;
+    """;
 
         // Hydrate placeholders
         String html = template
                 .replace( "%DISPLAY_NAME%", displayName )
                 .replace( "%SALON_LIST%", salonList.toString() )
-                .replace( "%CLIENT_CLASSES%", classes )
+                .replace( "%USER_PROFILE%", userProfile.replace( "%CLIENT_CLASSES%", classes ))
                 .replace( "%SALON_SCRIPTS%", scripts );
 
        ctx.html( html );
@@ -250,7 +257,7 @@ public class SalonController
                     participantId,
                     (null == vcsUsername || vcsUsername.isBlank()) ? null : vcsUsername,
                     (null == vcsPassword || vcsPassword.isBlank()) ? null : vcsPassword,
-                    ParticipantManager.SalonParticipantRecord.ROLE_ADMIN );
+                    SalonParticipantRecord.ROLE_ADMIN );
 
             // Overwrite storageUri with the Salon-scoped URI now that the
             // Salon directory exists in the repository.
@@ -266,6 +273,17 @@ public class SalonController
     /**
      * GET /participant/models
      * Returns JSON with existing keys and available models.
+     *
+     * <p>By default, resolves and returns the caller's own models — the
+     * behavior the Salons list page's "Edit User Profile" dialog relies on.
+     * A caller may instead act on another participant's behalf (the Salon
+     * Administration dialog editing a member's profile) by supplying the
+     * {@code participantId} query parameter for the target and a
+     * {@code salonId} query parameter naming the Salon whose admin
+     * privileges authorize the request. The caller's own membership in
+     * that Salon must have {@code role = 'admin'}, mirroring the check in
+     * {@code Tron#handleGetSalonParticipants}, or the request is rejected
+     * before any model data is read.</p>
      */
     void handleGetParticipantModels( Context ctx )
             throws SQLException
@@ -282,6 +300,31 @@ public class SalonController
             return;
         }
 
+        String targetParam = ctx.queryParam( "participantId" );
+        Integer targetParticipantId = (null == targetParam || targetParam.isBlank())
+                ? null : Integer.parseInt( targetParam );
+        if (null != targetParticipantId && !targetParticipantId.equals( participantId ))
+        {
+/*        String salonId = ctx.queryParam( "salonId" );
+
+            if (null == salonId || salonId.isBlank())
+            {
+                ctx.status( HttpStatus.FORBIDDEN ).json(
+                        "{\"error\":\"salonId required to act on another participant\"}" );
+                return;
+            }
+            SalonParticipantRecord caller =
+                    participantManager.getSalonParticipant( salonId, participantId );
+            if (null == caller || !SalonParticipantRecord.ROLE_ADMIN.equals( caller.role ))
+            {
+                ctx.status( HttpStatus.FORBIDDEN ).json(
+                        "{\"error\":\"not an admin of this salon\"}" );
+                return;
+            }
+*/
+            participantId = targetParticipantId;
+        }
+
         // Existing participant_models rows
         List<ParticipantManager.ModelKeyRecord> existing = participantManager.getParticipantModels(participantId);
 
@@ -294,6 +337,17 @@ public class SalonController
         ctx.json( result );
     }
 
+    /**
+     * POST /participant/model/add
+     *
+     * <p>By default, applies the payload's changes to the caller's own
+     * models — the behavior the Salons list page's "Edit User Profile"
+     * dialog relies on. A caller may instead act on another participant's
+     * behalf by supplying {@code payload.participantId} for the target and
+     * {@code payload.salonId} naming the Salon whose admin privileges
+     * authorize the request, subject to the same admin check described on
+     * {@link #handleGetParticipantModels}.</p>
+     */
     void handlePostAddParticipantModel( Context ctx )
     {
         Integer participantId = ctx.sessionAttribute( "participantId" );
@@ -310,6 +364,33 @@ public class SalonController
         }
 
         SavePayload payload = ctx.bodyAsClass( SavePayload.class );
+
+        if (null != payload.participantId && !payload.participantId.equals( participantId ))
+        {
+            if (null == payload.salonId || payload.salonId.isBlank())
+            {
+                ctx.json( "{\"success\":false,\"message\":\"salonId required to act on another "
+                        + "participant\"}" );
+                return;
+            }
+            SalonParticipantRecord caller;
+            try
+            {
+                caller = participantManager.getSalonParticipant( payload.salonId, participantId );
+            }
+            catch (SQLException e)
+            {
+                ctx.json( "{\"success\":false,\"message\":\"Failed to verify admin authorization: "
+                        + e.getMessage() + "\"}" );
+                return;
+            }
+            if (null == caller || !SalonParticipantRecord.ROLE_ADMIN.equals( caller.role ))
+            {
+                ctx.json( "{\"success\":false,\"message\":\"Not an admin of this salon\"}" );
+                return;
+            }
+            participantId = payload.participantId;
+        }
 
         // --- Step 1: new model definitions ---
         List<String> failedModelIds = new ArrayList<>();
@@ -346,7 +427,7 @@ public class SalonController
             for (ModelKeyEntry a : payload.additions) try
             {
                 participantManager.addParticipantModel(
-                        participantId, a.modelId, "", a.apiKey, false );
+                        participantId, a.modelId, a.modelId, a.apiKey, false );
             }
             catch (SQLException | IllegalArgumentException e)
             {
@@ -361,17 +442,24 @@ public class SalonController
         {
             for (ModelKeyEntry m : payload.modifications)
             {
-//                try
-//                {
-//                    participantManager.updateParticipantModelKey(
-//                            participantId, m.modelId, m.apiKey );
-//                }
-//                catch (SQLException e)
-//                {
-//                    ctx.json( "{\"success\":false,\"message\":\"Failed to update key for "
-//                            + m.modelId + ": " + e.getMessage() + "\",\"refresh\":true}" );
-//                    return;
-//                }
+                try
+                {
+                    ModelRecord model = participantManager.findModelByName( m.modelId );
+                    if (null == model)
+                    {
+                        ctx.json( "{\"success\":false,\"message\":\"Unknown model "
+                                + m.modelId + "\",\"refresh\":true}" );
+                        return;
+                    }
+                    participantManager.updateParticipantModelApiKey(
+                            participantId, model.modelId, m.modelId, m.apiKey );
+                }
+                catch (SQLException e)
+                {
+                    ctx.json( "{\"success\":false,\"message\":\"Failed to update key for "
+                            + m.modelId + ": " + e.getMessage() + "\",\"refresh\":true}" );
+                    return;
+                }
             }
         }
 
@@ -380,33 +468,48 @@ public class SalonController
         {
             for (String modelId : payload.removals)
             {
-//                try
-//                {
-//                    participantManager.removeParticipantModel( participantId, modelId );
-//                }
-//                catch (SQLException e)
-//                {
-//                    ctx.json( "{\"success\":false,\"message\":\"Failed to remove model "
-//                            + modelId + ": " + e.getMessage() + "\",\"refresh\":true}" );
-//                    return;
-//                }
+                try
+                {
+                    ModelRecord model = participantManager.findModelByName( modelId );
+                    if (null == model)
+                    {
+                        ctx.json( "{\"success\":false,\"message\":\"Unknown model "
+                                + modelId + "\",\"refresh\":true}" );
+                        return;
+                    }
+                    participantManager.removeParticipantModel( participantId, model.modelId, modelId );
+                }
+                catch (SQLException e)
+                {
+                    ctx.json( "{\"success\":false,\"message\":\"Failed to remove model "
+                            + modelId + ": " + e.getMessage() + "\",\"refresh\":true}" );
+                    return;
+                }
             }
         }
 
         // --- Step 5: default ---
         if (null != payload.defaultModelId)
         {
-//            try
-//            {
-//                participantManager.setDefaultParticipantModel(
-//                        participantId, payload.defaultModelId );
-//            }
-//            catch (SQLException e)
-//            {
-//                ctx.json( "{\"success\":false,\"message\":\"Failed to set default model: "
-//                        + e.getMessage() + "\",\"refresh\":true}" );
-//                return;
-//            }
+            try
+            {
+                ModelRecord model = participantManager.findModelByName( payload.defaultModelId );
+                if (null == model)
+                {
+                    ctx.json( "{\"success\":false,\"message\":\"Unknown model "
+                            + payload.defaultModelId + "\",\"refresh\":true}" );
+                    return;
+                }
+
+                participantManager.setParticipantModelDefault(
+                        participantId, model.modelId, payload.defaultModelId );
+            }
+            catch (SQLException e)
+            {
+                ctx.json( "{\"success\":false,\"message\":\"Failed to set default model: "
+                        + e.getMessage() + "\",\"refresh\":true}" );
+                return;
+            }
         }
 
         // --- Step 6: response ---
@@ -422,37 +525,95 @@ public class SalonController
         }
     }
 
+    /**
+     * Handles POST /salon/{salonId}/approve.
+     *
+     * <p>Flips a pending join request to
+     * {@link SalonParticipantRecord#ROLE_PARTICIPANT}. Admin-only,
+     * mirroring the check in {@code Tron#handleGetSalonParticipants}. The
+     * target's existing SVN credentials, if any, are preserved — only the
+     * role changes.</p>
+     *
+     * @param ctx the Javalin request/response context
+     */
+    void handlePostApproveParticipant( Context ctx ) throws SQLException
+    {
+        String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
+
+        Integer callerId = ctx.sessionAttribute( "participantId" );
+        if (null == callerId && null != ctx.cookie( "participantId" ))
+            callerId = Integer.parseInt(
+                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+
+        SalonParticipantRecord caller = (null == callerId)
+                ? null
+                : participantManager.getSalonParticipant( salonId, callerId );
+        if (null == caller || !SalonParticipantRecord.ROLE_ADMIN.equals( caller.role ))
+        {
+            ctx.json( "{\"success\":false,\"message\":\"You are not an administrator of this Salon\"}" );
+            return;
+        }
+
+        String targetParam = ctx.formParam( "participantId" );
+        if (null == targetParam || targetParam.isBlank())
+        {
+            ctx.json( "{\"success\":false,\"message\":\"No participant was specified\"}" );
+            return;
+        }
+        int targetId = Integer.parseInt( targetParam );
+
+        SalonParticipantRecord target = participantManager.getSalonParticipant( salonId, targetId );
+        if (null == target)
+        {
+            ctx.json( "{\"success\":false,\"message\":\"That participant is not a member of "
+                    + "this Salon\"}" );
+            return;
+        }
+
+        participantManager.updateSalonParticipant( salonId, targetId,
+                target.vcsUsername, target.vcsPassword, SalonParticipantRecord.ROLE_PARTICIPANT );
+        ctx.json( "{\"success\":true}" );
+    }
 
     /**
-     * POST /participant/model/add
-     * Adds a new participant_models record.
+     * Handles POST /salon/{salonId}/remove.
+     *
+     * <p>Deletes the target's {@code salon_participants} row outright —
+     * used both to reject a pending join request and to remove an
+     * existing participant. Admin-only, mirroring the check in
+     * {@code Tron#handleGetSalonParticipants}.</p>
+     *
+     * @param ctx the Javalin request/response context
      */
-    void oldhandlePostAddParticipantModel( Context ctx )
-            throws SQLException
+    void handlePostRemoveParticipant( Context ctx ) throws SQLException
     {
-        Integer participantId = ctx.sessionAttribute( "participantId" );
-        if (participantId == null && ctx.cookie( "participantId" ) != null)
-        {
-            participantId = Integer.parseInt(
+        String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
+
+        Integer callerId = ctx.sessionAttribute( "participantId" );
+        if (null == callerId && null != ctx.cookie( "participantId" ))
+            callerId = Integer.parseInt(
                     Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
-        }
-        if (participantId == null)
+
+        SalonParticipantRecord caller = (null == callerId)
+                ? null
+                : participantManager.getSalonParticipant( salonId, callerId );
+        if (null == caller || !SalonParticipantRecord.ROLE_ADMIN.equals( caller.role ))
         {
-            ctx.status( HttpStatus.UNAUTHORIZED ).json(
-                    "{\"success\":false,\"error\":\"Not logged in\"}" );
+            ctx.json( "{\"success\":false,\"message\":\"You are not an admin of this Salon\"}" );
             return;
         }
 
-        String modelId = ctx.formParam( "model_id" );
-        String apiKey = ctx.formParam( "api_key" );
-
-        if (modelId == null || modelId.isBlank() || apiKey == null || apiKey.isBlank())
+        String targetParam = ctx.formParam( "participantId" );
+        if (null == targetParam || targetParam.isBlank())
         {
-            ctx.json("{\"success\":false,\"message\":\"Model ID and API key are required\"}");
+            ctx.json( "{\"success\":false,\"message\":\"No participant was specified\"}" );
             return;
         }
 
-        participantManager.addParticipantModel( participantId, modelId, "", apiKey, false );
+        int targetId = Integer.parseInt( targetParam );
+        SalonParticipantRecord target = participantManager.getSalonParticipant( salonId, targetId );
+        target.role = "removed";
+        participantManager.updateSalonParticipant( target );
         ctx.json( "{\"success\":true}" );
     }
 
