@@ -479,16 +479,31 @@ public class ContributionManager
         if ( count < 1 )
             count = 1;
 
-        List<ContributionRecord> contributions =
-                findForAcknowledge( salonId, startRecordId, count );
-
-        List<Acknowledgement> results = new ArrayList<>( contributions.size() );
-        for ( ContributionRecord contribution : contributions )
+        List<Acknowledgement> results = new ArrayList<>( count );
+        List<ContributionRecord> contributions;
+        while ( results.size() < count )
         {
-            if (null == contribution.toolCallId)
+            contributions = findForAcknowledge( salonId, startRecordId, count );
+            if (contributions.isEmpty())
             {
-                results.add( new Acknowledgement( salonId, null, contribution ));
+                startRecordId -= count;
+                if (startRecordId > 0)
+                {
+                    continue;
+                }
+                else
+                    break;      // nothing left to fetch
             }
+            for (ContributionRecord contribution : contributions)
+            {
+                if (null == contribution.toolCallId)
+                {
+                    results.addFirst( new Acknowledgement( salonId, null, contribution ) );
+                    if (results.size() >= count)
+                        break;      // we have all that was asked for. breaks the for loop, not the while
+                }
+            }
+            startRecordId = contributions.getLast().recordId;
         }
         return results;
     }
@@ -708,44 +723,38 @@ public class ContributionManager
      * Returns a page of contributions for Acknowledgement construction,
      * used by the paginated {@link #acknowledge(String, int, int)} method.
      * Starts from {@code startRecordId} (or the most recent if {@code -1})
-     * and returns up to {@code count} contributions in chronological order.
+     * and returns up to {@code count} contributions in reverse chronological order.
      *
      * @param salonId       the Salon to query
      * @param startRecordId the record ID to start from, or {@code -1}
      * @param count         the maximum number of contributions to return
-     * @return a List of contributions in chronological order
+     * @return a List of contributions in reverse chronological order
      * @throws SQLException if the query fails
      */
     private List<ContributionRecord> findForAcknowledge( String salonId,
-                                                          int    startRecordId,
-                                                          int    count )
+                                                         int    startRecordId,
+                                                         int    count )
             throws SQLException
     {
         String sql;
-        if ( startRecordId == -1 )
+        ContributionRecord record = new ContributionRecord(
+                salonsRootDirectory.resolve( salonId ) );
+
+        if (startRecordId < 1)
         {
-            // Most recent 'count' contributions, returned in chronological order.
-            sql = "SELECT * FROM ("
-                    + " SELECT * FROM contributions"
-                    + " WHERE superseded_by_id = -1"
-                    + " ORDER BY record_id DESC"
-                    + " LIMIT ?"
-                    + ") ORDER BY record_id";
-            return new ContributionRecord( salonsRootDirectory.resolve( salonId ) )
-                    .findWhere( sql, count );
+            sql = "SELECT * FROM contributions ORDER BY record_id DESC LIMIT 1";
+            List<ContributionRecord> r = record.findWhere( sql );
+            startRecordId = r.getFirst().recordId;
         }
         else
-        {
-            // 'count' contributions starting from startRecordId, chronological.
-            sql = "SELECT * FROM (" +
-                    "    SELECT * FROM contributions" +
-                    "    WHERE record_id < ? AND superseded_by_id = -1" +
-                    "    ORDER BY record_id DESC" +
-                    "    LIMIT ?" +
-                    ") ORDER BY record_id";
-            return new ContributionRecord( salonsRootDirectory.resolve( salonId ) )
-                    .findWhere( sql, startRecordId, count );
-        }
+            startRecordId--;
+        count--;    // account for inclusivity of between
+        sql = "SELECT * FROM (" +
+                "    SELECT * FROM contributions" +
+                "    WHERE record_id BETWEEN ? AND ? AND superseded_by_id = -1" +
+                "    ORDER BY record_id" +
+                ") ORDER BY record_id DESC";
+        return record.findWhere( sql, startRecordId - count, startRecordId );
     }
 
     // -------------------------------------------------------------------------
