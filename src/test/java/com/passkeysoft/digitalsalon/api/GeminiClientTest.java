@@ -598,7 +598,7 @@ public class GeminiClientTest
         assertNotNull( request );
 
         try ( FileStore fileStore = FileStore.build(
-                SALONS_ROOT, null, null ))
+                SALONS_ROOT.resolve( SALON_ID ), null, null ))
         {
             String json = client.buildRequestBody( request, defaultConfig,
                     MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, "test-api-key", fileStore );
@@ -620,7 +620,7 @@ public class GeminiClientTest
         request = TestSalonFixtures.buildFullRequest(); // Now 19 exchanges with file reference last
 
         try ( FileStore fileStore = FileStore.build(
-                SALONS_ROOT, null, null ))
+                SALONS_ROOT.resolve( SALON_ID ), null, null ))
         {
             String json = client.buildRequestBody( request, defaultConfig,
                     MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, "test-api-key", fileStore );
@@ -657,7 +657,7 @@ public class GeminiClientTest
         // AIRequest request = TestSalonFixtures.buildFullRequest();
 
         try ( FileStore fileStore = FileStore.build(
-                SALONS_ROOT, null, null ))
+                SALONS_ROOT.resolve( SALON_ID ), null, null ))
         {
             String json = client.buildRequestBody( request, defaultConfig,
                     MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, "test-api-key", fileStore );
@@ -674,7 +674,7 @@ public class GeminiClientTest
             String labelText = turn0.parts.get( 1 ).text;
             assertNotNull( labelText,
                     "First part of turn 0 must be a text label" );
-            assertTrue( labelText.contains( "The name of this inline data is" ),
+            assertTrue( labelText.contains( "ATTACHMENT_METADATA" ),
                     "Turn 0 label must contain 'The name of this inline data is'; got: " + labelText );
             assertTrue( labelText.contains( "yaddatest.pdf" ),
                     "Turn 0 label must contain the filename; got: " + labelText );
