@@ -838,8 +838,6 @@ public class ClaudeClient extends AIClient
             if ( part instanceof FileReferencePart fileRef )
             {
                 byte[] fileBytes = fileStore.readBytes( fileRef.localFilePath );
-//                byte[] fileBytes = readFileBytes( fileRef.localFilePath,
-//                        credentials.vcsUsername, credentials.vcsPassword );
                 if (null != fileBytes)
                 {
                     String filename = Path.of( fileRef.localFilePath ).getFileName().toString();
