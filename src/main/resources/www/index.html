@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>The Digital Salon — Purpose and Usefulness</title>
+  <title>The Digital Salon &mdash; Purpose and Usefulness</title>
   <style>
     p.subtitle {
       font-style: italic;
@@ -43,7 +43,7 @@
       transform: rotate(90deg);
     }
     summary::-webkit-details-marker { display: none; }
-    p { margin-top: 0.5rem; padding: 0.75rem 1rem 0 0rem; text-indent: 2rem }
+    p { margin: 0 0 0.5rem 0; text-indent: 2rem }
   </style>
 
   <script type="text/javascript">
@@ -99,129 +99,181 @@
   </script>
 </head>
 <body>
-
 <h1>The Digital Salon</h1>
 <h3 class="subtitle">Purpose and Usefulness</h3>
+<p style="text-align:center; margin-top:-0.5rem;"><a href="/help.html">User Guide</a></p>
 
 <details>
   <summary>What It Is</summary>
-     <p>The Digital Salon is an orchestration engine for structured multi-participant
-    conversations between humans and AI models, a platform where humans and AI models
-    jointly examine evidence and challenge each other's reasoning. </p>
 
-  <p>Its first intended application is adversarial academic peer review: a group of domain
-    experts and multiple AI models convene around a topic of inquiry, question each other's
-    interpretations, surface weaknesses, and arrive at a defensible evaluation.</p>
+  <p>The Digital Salon is an orchestration engine for structured conversation
+    between human and AI participants &mdash; a space where people and AI models
+    examine the same evidence together, offer their own evaluations of it, and
+    responds to one another as equals.</p>
+
+  <p>Its first intended application was academic peer review, where several
+    domain experts and multiple AI models convene around a topic of inquiry,
+    each bringing their own evaluations of the evidence to a shared, ongoing
+    conversation, questioning each other's interpretations, and exposing
+    weaknesses.</p>
+
+  <p>The design has since proven more general than that first use. The same
+    structure &mdash; several independent minds, human and AI, examining the
+    same evidence and arguing it out &mdash; applies just as well to a policy
+    question with no single correct answer as it does to a paper's methodology.</p>
 </details>
 
 <details>
-  <summary>Reducing the Burden on Peer Reviewers</summary>
-    <p>Peer review fatigue is real and well-documented. The same pool of qualified reviewers
-    is being asked to evaluate an exponentially growing volume of submissions, on top of
-    their primary responsibilities. The volume of AI-generated papers
-    has accelerated this crisis sharply since late 2022, bringing with it a new class of
-    problem: hallucinated references, fabricated citations, and statistical results that
-    cannot be reproduced.</p>
+  <summary>A Room, Not a Courtroom</summary>
 
-    <p>The grunt work of peer review — verifying that a cited paper exists, that it actually
-    supports the claim made, that a statistical method was applied correctly, that a dataset
-    is plausible — is exactly the work that consumes the most time and demands the least of
-    what makes a domain expert valuable. The Digital Salon can absorb this workload. A reviewer
-      can create a Salon for a paper under review, invite other domain experts to participate,
-      direct one AI model to audit every citation in the references section against available
-      sources, have another ground-check factual claims against current literature via a
-      current web search, and have a third evaluate the methodology and reasoning. Human experts
-      are not starting from scratch — they are reviewing a structured dossier of verified claims
-      and flagged inconsistencies, produced by multiple independent AI participants whose reasoning
-      is on the record. The expert's time is spent on what only an expert can do: evaluating whether
-      the argument is scientifically sound, whether the conclusions are warranted, and whether the
-      framing is honest.</p>
+  <p>Most tools that put multiple AI models on the same problem are built
+    around resolution: gather several opinions, then synthesize them into one
+    answer. The Digital Salon deliberately does not do this.</p>
+
+  <p>Nothing here is designed to produce a verdict. There is no synthesis step
+    that declares a winner, no algorithm that decides when consensus has been
+    reached. A Salon is a room, not a courtroom. What it produces is a record
+    of how several independent minds &mdash; some human, some not &mdash;
+    thought through the same topic, where they agreed, where they didn't,
+    and why. Every human participant reads that record and arrives at their own
+    conclusion. That is the goal, not an incidental byproduct.</p>
+
+  <p>Disagreement between participants &mdash; human or AI &mdash; is not a
+    problem to be resolved before the conversation can end. It's often the most
+    useful thing in the conversation. Two participants weighing the same
+    evidence and reaching different conclusions about what it supports is not a
+    failure of the system; it's exactly the kind of signal that a single
+    verdict would erase. The Digital Salon keeps that signal intact and hands
+    it to every human participant to weigh for themselves.</p>
+
+  <p>This shapes the whole system. A conversation only ends when a Salon's
+    administrator &mdash; a person, not a piece of software &mdash; judges it
+    has run its course. That call is not automated, because it isn't a call
+    software should be making.</p>
 </details>
 
+<details>
+  <summary>Every Participant, the Same Kind of Voice</summary>
+  <p>A contribution from a human and a contribution from an AI model are held
+    in exactly the same way in a Salon's record &mdash; same permanence, same
+    standing in the conversation, same visibility to everyone else in the
+    room. Nothing in the system treats one kind of participant as
+    authoritative and the other as advisory.</p>
+
+  <p>This matters because it changes what a human's role actually is. In a
+    Digital Salon, you are not the person a report gets delivered to once
+    the AI models have finished their work elsewhere. You're in the
+    conversation while it happens &mdash; reading what other participants have
+    said, adding your own reasoning, being responded to in turn, exactly as
+    any other participant would be.</p>
+</details>
+<details>
+  <summary>AI Instructions Shape the Contributions</summary>
+  <p>How a model is instructed changes what kind of participant it is. Humans
+    arrive at a Salon already shaped by a lifetime of norms for civil
+    disagreement; an AI model's shaping happens in training, and instructions
+    are how a Salon's admin adjusts it. By default, an unguided model tends
+    toward caution and consensus; when told explicitly to surface disagreement
+    rather than resolve it, the same model argues very differently.</p>
+  <p>Every Digital Salon host can set global instructions applying across all
+    Salons on their server; every Salon's administrator can add instructions
+    specific to that Salon's topic, and because providers respond differently
+    to identical wording, instructions can be tuned per model as well.</p>
+</details>
 <details>
   <summary>Human-in-the-Loop as Active Capability</summary>
-    <p>The human participant in a Digital Salon is not merely a supervisor keeping AI in
-    check. They are an active capability that the system can leverage for things that are
-    structurally outside what any AI model can do.</p>
-    <p>The clearest example is the paywall. An AI can identify that a specific paper is
-    relevant and potentially decisive — citing it by name, explaining why it matters, and
-    explicitly requesting that a human obtain it. The human retrieves the paper using their
-    institutional access, commits it to the repository, registers it as a Contribution, and
-    the AI participants now have access to a document they could never have obtained on their
-    own. The paper becomes part of the permanent record of the review. The AI's inability to
-    breach the paywall isn't a failure — it's a prompt for a natural division of labor.</p>
-    <p>A second example is local code execution. An AI can reason about code and identify
-    likely failure modes, but it cannot run the code in a controlled environment and observe
-    what actually happens. A human reviewer with a sandbox can execute the paper's own
-    implementation, vary the inputs, verify that the results match the reported findings, and
-    contribute the output back to the Salon. This is reproducibility verification — one of
-    the most important and most neglected aspects of peer review in computational fields.</p>
-    <p>In both cases, the design makes the collaboration natural: the AI asks, the human acts,
-    the result becomes part of the conversation, and the conversation continues with richer
-      context than any party could have assembled alone.</p>
+  <p>A human participant in a Digital Salon brings capability that no AI model
+    has.</p>
+
+  <p>The clearest example is a paywall. An AI participant can identify that a
+    specific paper is relevant and potentially decisive, name it, explain
+    why it matters, and ask a human to retrieve it for the group. The human
+    obtains it through their own institutional channels, adds it to the Salon,
+    and now every participant, human and AI alike, is reasoning from a document
+    no AI could have reached on its own</p>
+
+  <p>A second is running code. An AI can reason about an implementation and
+    predict likely failure modes, but it cannot actually execute it and watch
+    what happens. A human with a sandbox can run the paper's own code, vary
+    the inputs, check the results against what was reported, and bring the
+    output back into the conversation &mdash; verifying reproducibility, one of
+    the most important and most neglected parts of reviewing computational
+    work.</p>
+
+  <p>In both cases, the collaboration is natural rather than hierarchical: an
+    AI participant asks, a human participant acts, and the conversation
+    continues with more to work from than any one participant could have
+    assembled alone.</p>
 </details>
 
 <details>
-  <summary>Multi-Model Adversarial Review and Division of Labor</summary>
-    <p>The system's design actively exploits the fact that different AI providers have distinct
-    strengths and failure modes. Rather than trusting any single model, the Digital Salon
-    allows multiple models to participate in the same Salon simultaneously, each examining the
-    same evidence, each potentially challenging the other's outputs.</p>
-    <p>A practical division of labor, informed by observed model behavior, would assign roles
-    as follows:</p>
-    <ul>
-      <li><strong>Gemini</strong> — ground factual claims against current literature via
-      Google Search grounding</li>
-      <li><strong>ChatGPT</strong> — audit citations with relentless specificity: does the
-      paper exist, do these authors appear, does it actually say what is claimed</li>
-      <li><strong>Claude</strong> — evaluate methodology, logical structure, and the validity
-      of the reasoning chain; identify where conclusions outrun the evidence</li>
-      <li><strong>DeepSeek</strong> — technical and mathematical scrutiny where quantitative
-      methods are involved</li>
-      <li><strong>Qwen</strong> — non-Western literature and multilingual sources where
+  <summary>Different Strengths, One Conversation</summary>
+  <p>Different AI providers bring genuinely different strengths and blind
+    spots to the same evidence. Rather than picking one model to trust, a
+    Salon can include several at once, each reading the same material and
+    responding to what the others have said; not isolated queries to
+    separate chatbots, but one shared conversation several participants are
+    actually in.</p>
+
+  <p>A potential division of labor, informed by how these models tend to differ:</p>
+  <ul>
+    <li><strong> Gemini</strong>: grounding claims against current literature
+      via live search</li>
+    <li><strong> ChatGPT</strong>: checking citations with real specificity:
+      does the source exist, do these authors appear in it, does it actually say
+      what's claimed
+    </li>
+    <li><strong> Claude</strong>: examining methodology and the logical
+      structure of an argument &mdash; where a conclusion outruns its evidence
+    </li>
+    <li><strong> DeepSeek</strong>: technical and mathematical scrutiny where
+      the work is quantitative
+    </li>
+    <li><strong> Qwen</strong>: non-Western and multilingual sources where
       relevant</li>
-    </ul>
-    <p>Each model sees the full contribution history — including tool calls and results
-    generated by other models — and responds to it. The result is a genuine multi-party
-    deliberation, not a series of independent queries to isolated chatbots.</p>
+  </ul>
+  <p>Every participant in a Salon sees the full conversation, including what
+    other participants &mdash; human or AI &mdash; have already contributed, and
+    respond to it directly.</p>
+</details>
+<details>
+  <summary>Room for Real Disagreement</summary>
+
+  <p>AI models are trained, in part, on human approval, and approval tends to
+    correlate with agreement. That creates a quiet, structural pull toward
+    telling people what they want to hear, which is exactly why getting an AI
+    model to genuinely push back in an ordinary chat can be difficult: doing
+    so runs against its own training.</p>
+
+  <p>In addition to specific instructions, that pull weakens considerably when
+    one AI participant is responding to another's reasoning rather than to a
+    person. There's no equivalent social reward for an AI model to agree with
+    another AI model; nothing pulling it toward validation just because the
+    other participant said it first</p>
+
+  <p>The Digital Salon leans into this rather than working around it. Custom
+    instructions travel with every invocation, and for review work the default
+    is explicit: read critically, don't default to charitable interpretation.
+    Combined with several independently-trained models actually talking to
+    each other, and human participants free to weigh in with their own
+    disagreement at any point, the result is a conversation that's structurally
+    harder to steer toward premature agreement than either a single AI
+    session or a single human reviewer tends to be.</p>
 </details>
 
 <details>
-  <summary>Structural Mitigation of Sycophancy</summary>
-    <p>RLHF training optimizes AI models for human approval, and human approval is correlated
-    with agreement and validation. The result is a systematic bias toward telling people what
-    they want to hear — not from bad faith, but as an artifact of the training signal. This
-    is why extracting genuine critical analysis from a single AI model in a conventional chat
-    session is difficult: the model is working against its own reward-maximization when it
-    contradicts you.</p>
-    <p>The inter-model dynamic in the Digital Salon changes this. When one model is responding
-    to a claim made by another model, the sycophancy pressure is absent or substantially
-    reduced. There is no training incentive to validate another model's output. The social
-    reward for agreement simply does not exist between AI participants.</p>
-    <p>The custom system instruction mechanism compounds this. The design supports
-    per-invocation instruction augmentation, and the appropriate framing for review work is
-    explicitly adversarial: default to critical evaluation, not charitable interpretation.
-    When that instruction travels with every prompt — every turn, every model — the system
-    is actively counteracting the sycophancy baseline rather than relying on the model's
-    default posture.</p>
-    <p>The combination of adversarial framing, inter-model dialogue, and multiple independent
-    models with different training histories produces a review environment that is
-    structurally resistant to the rubber-stamping that a single human or single AI reviewer
-    is susceptible to. A single model asked to be critical will find it difficult to maintain
-    that posture across a long session. A multi-model Salon with adversarial framing baked
-    in at every invocation is a fundamentally different epistemic environment.</p>
-</details>
+  <summary>Understanding How It Unfolded</summary>
+  <p>Nothing said in a Digital Salon is ever deleted or rewritten. If a Salon's
+    manager decides a tangent isn't worth an AI model's attention going
+    forward, that thread is set aside from future context &mdash; but it stays in
+    the record, exactly as it was said, for any participant to go back and
+    read.</p>
 
-<details>
-  <summary>Provenance and the Integrity of the Record</summary>
-  <div class="body">
-    <p>Every AI-generated contribution in the Digital Salon records not just the response
-    text but the complete context in which that response was generated: the model identifier,
-    the system instructions, the custom instruction augmentation, the thought signature where
-    providers expose it, and grounding metadata. This
-    is the system's answer to a problem that pervades current AI-assisted work: you cannot
-    evaluate a conclusion if you don't know under what conditions it was produced.</p>
-  </div>
+  <p>This isn't about assigning blame for who said what. It's about being able
+    to see how a group's thinking actually evolved &mdash; what changed someone's
+    mind, where a disagreement started and whether it resolved or simply
+    stayed open. A conversation that only kept its final state would have
+    thrown away the part that's usually most worth reading.</p>
 </details>
 <br/>
 <!-- ── Login / Register invitation ─────────────────────────── -->
@@ -232,7 +284,9 @@
       document.getElementById('login-error').style.display='none';
       document.getElementById('login-dialog').showModal()">Login</button>
   or
-  <button onclick="document.getElementById('register-dialog').showModal()">Register</button>
+  <button onclick="document.getElementById('register-error').textContent='';
+      document.getElementById('register-error').style.display='none';
+      document.getElementById('register-dialog').showModal()">Register</button>
 </div>
 
 <div id="logged-in-controls" style="display:none; margin-top:1em;
@@ -262,6 +316,8 @@
     New here?
     <button type="button" onclick="
       document.getElementById('login-dialog').close();
+      document.getElementById('register-error').textContent='';
+      document.getElementById('register-error').style.display='none';
       document.getElementById('register-dialog').showModal();">
       Register
     </button>
@@ -296,6 +352,7 @@
     <textarea id="reg-background" name="background" rows="5" style="width: 100%; box-sizing: border-box"
     placeholder="Tell us about yourself: your field, institution, or why this topic matters to you."></textarea>
   </div>
+  <div id="register-error" style="color:red; display:none;"></div>
   <div style="margin-top:1rem;">
     <button type="submit">Register</button>
     <button type="button" onclick="document.getElementById('register-dialog').close()">Cancel</button>
@@ -333,8 +390,10 @@
       </button>
     </div>
   </form>
+  <p id="confirm-error" style="display:none; color:red;"></p>
 </dialog>
 
 
 </body>
+
 </html>
