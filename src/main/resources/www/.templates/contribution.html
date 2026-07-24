@@ -239,6 +239,29 @@
         .contrib-who-mobile, .contrib-time-mobile {
             display: none;
         }
+
+        /* Applied while waiting for a model response.
+           A fixed overlay is used because Firefox does not inherit cursor
+           from body/html onto child elements with their own UA cursor styles. */
+        #wait-overlay {
+            display: none;
+            position: fixed;
+            inset: 0;
+            z-index: 99999;
+            cursor: wait;
+        }
+
+        /* --- Edit User Profile dialog ---
+           Same rules salons.html applies to this dialog, scoped by id so
+           they don't affect contribute-dialog, admin-dialog, or
+           error-dialog on this page. */
+        dialog#api-key-dialog div { margin-bottom: 0.75rem; }
+        dialog#api-key-dialog input, dialog#api-key-dialog textarea {
+            width: 100%;
+            box-sizing: border-box;
+            margin-top: 0.25rem;
+        }
+        dialog#api-key-dialog label { font-weight: bold; }
     </style>
 </head>
 <body>
@@ -250,12 +273,14 @@
         <button id="load-more-btn" onclick="loadMore()">↑ Earlier</button>
     </span>
     <div class="header-buttons">
-        %ADMIN_BTN% %MEMBER_BTN% %CONTRIBUTE_BTN%
+        %ADMIN_BTN% %CONTRIBUTE_BTN% %MEMBER_BTN%
     </div>
 </header>
 
 <div id="conversation"></div>
-
+<footer style="text-align:center; font-size:0.8em; color:#999; padding:0.25rem; flex-shrink:0;">
+    AI responses can be unexpected or incorrect. If something seems off, challenge it.
+</footer>
 <!-- Contribution dialog -->
 <dialog id="contribute-dialog">
     <div id="contrib-titlebar">
@@ -293,14 +318,47 @@
     </form>
 </dialog>
 
+<dialog id="error-dialog" style="max-width:min(80vw,400px); padding:1.5rem;">
+    <p id="error-message" style="margin-top:0;"></p>
+    <div style="text-align:right;">
+        <button onclick="document.getElementById('error-dialog').close()">OK</button>
+    </div>
+</dialog>
+
+<!-- Admin dialog: shows the Salon's membership roster on open, split into
+     Requests (pending, "+" approves) and Participants ("−" removes).
+     Admins are not shown in either list. Each name is a link that opens
+     the Edit User Profile dialog below, targeted at that participant.
+     Save and Cancel on this outer dialog still just close it — there is
+     no separate "save" step for roster changes; approve/remove act
+     immediately. -->
+<dialog id="admin-dialog" style="width:min(50vw,640px); padding:2rem;">
+    <h2>Participants</h2>
+    <div id="admin-roster">
+        <p><em>Loading...</em></p>
+    </div>
+    <p style="font-size:0.8em; color:#666; margin-top:0.5rem;">Select a user to edit profile.</p>
+    <div style="display:flex; justify-content:center; align-items:center; gap:0.5rem; margin-top:1.5rem;">
+        <button onclick="generateTranscript()" >Transcript</button>
+        <button disabled onclick="document.getElementById('admin-dialog').close()">Save</button>
+        <button onclick="document.getElementById('admin-dialog').close()">Cancel</button>
+    </div>
+</dialog>
+
+%USER_PROFILE%
+
+<script type="text/javascript">
+%SALON_SCRIPTS%
+</script>
+
 <script type="text/javascript">
     const conversation = document.getElementById( 'conversation' );
     const rendered = new Map();
 
-    // Default collapse height in pixels (approx 4 lines)
-    const COLLAPSE_HEIGHT = 80;
+    // Default collapse height in pixels (approx 5 lines)
+    const COLLAPSE_HEIGHT = 96;
 
-    function renderContribution( ack )
+    function renderContribution( ack, expand )
     {
         if ( rendered.has( ack.contribution_record_id )) return;
 
@@ -314,14 +372,14 @@
 
         const who = document.createElement( 'span' );
         who.className = 'contrib-who';
-        who.textContent = ack.display_name;
+        who.textContent = '[' + ack.contribution_record_id + '] ' + ack.display_name;
         attr.appendChild( who );
 
-        if ( ack.model_id )
+        if ( ack.model_id && ack.display_name !== ack.model_id )
         {
             const modelSpan = document.createElement( 'span' );
             modelSpan.className = 'contrib-model';
-            modelSpan.textContent = 'via ' + ack.model_id;
+            modelSpan.textContent = 'w/ ' + ack.model_id;
             attr.appendChild( modelSpan );
         }
 
@@ -329,7 +387,7 @@
         {
             const fileSpan = document.createElement( 'span' );
             fileSpan.className = 'contrib-file';
-            fileSpan.textContent = '📎 ' + ack.fileNames;
+            fileSpan.textContent = '📎' + ack.fileNames;
             attr.appendChild( fileSpan );
         }
 
@@ -371,21 +429,35 @@
         {
             if ( body.scrollHeight > COLLAPSE_HEIGHT )
             {
-                body.style.maxHeight = COLLAPSE_HEIGHT + 'px';
-
                 const toggle = document.createElement( 'a' );
                 toggle.className = 'expand-toggle';
-                toggle.textContent = 'Show more';
                 toggle.addEventListener( 'click', function( e ) {
                     e.preventDefault();
                     toggleExpansion( body, toggle );
                 } );
                 content.appendChild( toggle );
+
+                if ( expand )
+                {
+                    // Fix 1: live contributions start expanded with "Show less"
+                    body.classList.add( 'expanded' );
+                    body.style.maxHeight = 'none';
+                    toggle.textContent = 'Show less';
+                }
+                else
+                {
+                    // Historical contributions start collapsed with "Show more"
+                    body.style.maxHeight = COLLAPSE_HEIGHT + 'px';
+                    toggle.textContent = 'Show more';
+                }
             }
             else
             {
                 body.style.maxHeight = 'none';
             }
+            // Fix 2: scroll only live contributions into view
+            if ( expand )
+                row.scrollIntoView( { behavior: 'smooth', block: 'nearest' } );
         } );
     }
 
@@ -428,15 +500,65 @@
     }
 
     // ---- SSE ----
+    // initialMaxId: the highest contribution_record_id seen in the initial SSE batch.
+    // Any contribution with a higher ID arrived after page load and is treated as live.
+    // Stays null until the first contribution event (or the fallback timeout) fires.
+    let initialMaxId = null;
+    let waitingForModel = false;
+    let preserveFormOnClose = false;
+
+    // Fallback for empty salons: handleSseConnect sends nothing if there are no contributions.
+    // After 1 second with no contribution event, treat the salon as empty and all
+    // subsequent contributions as live.
+    const initTimeout = setTimeout(
+    () =>
+    {
+        if ( initialMaxId === null )
+            initialMaxId = 0;
+    },
+    1000 );
+
     const source = new EventSource( '/salon/%SALON_ENC%/events' );
-    source.addEventListener( 'contribution', function( e ) {
+    source.addEventListener( 'contribution', function( e )
+    {
         const acks = JSON.parse( e.data );
-        acks.forEach( renderContribution );
+
+        if ( initialMaxId === null )
+        {
+            // First SSE batch: lock in the watermark and cancel the fallback timer.
+            clearTimeout( initTimeout );
+            initialMaxId = Math.max( ...acks.map( a => a.contribution_record_id ) );
+        }
+
+        // Fix 3: clear wait cursor only when a model response arrives, not on the
+        // user's own human contribution which arrives almost immediately after submit.
+        if ( waitingForModel && acks.some( ack => ack.model_id && ack.display_name === ack.model_id ) )
+        {
+            document.getElementById( 'wait-overlay' ).style.display = 'none';
+            waitingForModel = false;
+            preserveFormOnClose = false;
+            document.getElementById( 'contrib-utterance' ).value = '';
+        }
+
+        acks.forEach( ack => {
+            const isLive = ack.contribution_record_id > initialMaxId;
+            renderContribution( ack, isLive );
+        } );
     } );
 
-    source.addEventListener( 'load-state', function( e ) {
+    source.addEventListener( 'load-state', function( e )
+    {
         const state = JSON.parse( e.data );
         document.getElementById( 'load-more-btn' ).disabled = !state.has_more;
+    } );
+
+    source.addEventListener( 'processing-error', function( e )
+    {
+        document.getElementById( 'wait-overlay' ).style.display = 'none';
+        waitingForModel = false;
+        // preserveFormOnClose stays true — form preserved for retry
+        document.getElementById( 'error-message' ).textContent = e.data;
+        document.getElementById( 'error-dialog' ).showModal();
     } );
 
     function loadMore()
@@ -447,19 +569,247 @@
         fetch( '/salon/%SALON_ENC%/history?before=' + oldestId )
             .then( r => {
                 if ( !r.ok ) throw new Error( 'Failed to load history' );
-                return r.json();
             } )
-            .then( acks => {
-                acks.forEach( renderContribution );
+            .catch( err =>
+            {
+                console.warn( 'loadMore error:', err );
+            } );    // end fetch()
+    }
+
+    // ---- Join ----
+    function requestJoin()
+    {
+        fetch( '/salon/%SALON_ENC%/join', { method: 'POST' } )
+            .then( r => {
+                if ( !r.ok ) throw new Error( 'Join request failed' );
+                return r.text();
+                })
+            .then( message => {
+                document.getElementById( 'error-message' ).textContent = message;
+                document.getElementById( 'error-dialog' ).showModal();
             } )
             .catch( err => {
-                console.warn( 'loadMore error:', err );
+                console.warn( 'Join request error:', err );
+                document.getElementById( 'error-message' ).textContent = 'Failed to send join request.';
+                document.getElementById( 'error-dialog' ).showModal();
             } );
     }
+
+    // ---- Admin dialog ----
+    // The Admin button's markup (and its onclick="window.location.href=...")
+    // is built server-side in Tron.java, pointed at a route that was never
+    // registered. Rather than changing that string (which would require
+    // recompiling and restarting the server), this overrides the button's
+    // onclick from here once the page has loaded, so iterating on the admin
+    // flow only ever touches this file.
+    // Splits the roster into Requests (pending, "+" approves) and
+    // Participants ("−" removes) — admins are excluded from both, since
+    // this dialog has no action to offer for them yet.
+    function renderAdminRoster( roster )
+    {
+        const container = document.getElementById( 'admin-roster' );
+        container.textContent = '';
+
+        const requests = roster.filter( entry => entry.role === 'pending' );
+        const participants = roster.filter( entry => entry.role === 'participant' );
+
+        container.appendChild(
+                buildRosterSection( 'Requests', requests, '+', approveParticipant ) );
+        container.appendChild(
+                buildRosterSection( 'Participants', participants, '−', removeParticipant ) );
+    }
+
+    // Builds one labeled section of the roster split — a heading, then
+    // either "None" or a list of rows, each prefixed with a button (styled
+    // like the Edit User Profile dialog's "−" button) that performs the
+    // section's action on that entry.
+    function buildRosterSection( heading, entries, buttonLabel, buttonHandler )
+    {
+        const section = document.createElement( 'div' );
+        const h3 = document.createElement( 'h3' );
+        h3.style.margin = '0.5rem 0 0.25rem 0';
+        h3.textContent = heading;
+        section.appendChild( h3 );
+
+        if ( 0 === entries.length )
+        {
+            const empty = document.createElement( 'p' );
+            empty.style.color = '#888';
+            empty.style.fontStyle = 'italic';
+            empty.style.margin = '0';
+            empty.textContent = 'None';
+            section.appendChild( empty );
+            return section;
+        }
+
+        const list = document.createElement( 'ul' );
+        list.style.listStyle = 'none';
+        list.style.padding = '0';
+        entries.forEach( entry => {
+            const row = document.createElement( 'li' );
+            row.style.display = 'flex';
+            row.style.gap = '0.35rem';
+            row.style.alignItems = 'center';
+            row.style.padding = '0.1rem 0';
+
+            const button = document.createElement( 'button' );
+            button.textContent = buttonLabel;
+            button.onclick = function() { buttonHandler( entry.participantId ); };
+            row.appendChild( button );
+
+            const name = document.createElement( 'a' );
+            name.href = 'javascript:void(0)';
+            name.textContent = entry.displayName;
+            name.onclick = function() { openEditUserProfileDialog( entry.participantId, entry.displayName ); };
+            row.appendChild( name );
+
+            list.appendChild( row );
+        } );
+        section.appendChild( list );
+        return section;
+    }
+
+    // Opens the Edit User Profile dialog (markup above, behavior in
+    // salons.js via %PROFILE_SCRIPTS%) targeted at the clicked roster
+    // entry. loadApiKeys() fetches that participant's models under the
+    // caller's admin authority for this Salon — see
+    // SalonController#handleGetParticipantModels.
+    function openEditUserProfileDialog( participantId, displayName )
+    {
+        document.getElementById( 'api-key-dialog' ).showModal();
+        // Raw %SALON%, not %SALON_ENC% — loadApiKeys() hands this to
+        // URLSearchParams, which encodes it itself; passing the
+        // already-percent-encoded form would double-encode it.
+        loadApiKeys( participantId, '%SALON%' );
+    }
+
+    function openAdminDialog()
+    {
+        document.getElementById( 'admin-dialog' ).showModal();
+        refreshAdminRoster();
+    }
+
+    // Re-fetches and re-renders the roster without re-opening the dialog —
+    // used both by openAdminDialog() and after approve/remove, since
+    // calling showModal() on an already-open dialog throws.
+    function refreshAdminRoster()
+    {
+        fetch( '/salon/%SALON_ENC%/participants' )
+            .then( r => {
+                if ( !r.ok )
+                    throw new Error( 'status ' + r.status );
+                return r.json();
+            } )
+            .then( roster => renderAdminRoster( roster ) )
+            .catch( () => {
+                const container = document.getElementById( 'admin-roster' );
+                container.innerHTML = '<p><em>Could not load participants.</em></p>';
+            } );
+    }
+// this is Claude's old code
+//    function approveParticipant( participantId )
+//    {
+//        fetch( '/salon/%SALON_ENC%/approve', {
+//            method: 'POST',
+//            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+//            body: 'participantId=' + encodeURIComponent( participantId )
+//        } )
+//            .then( r => { if ( !r.ok ) throw new Error( 'status ' + r.status ); } )
+//            .then( refreshAdminRoster )
+//            .catch( err => console.warn( 'Approve failed:', err ) );
+//    }
+
+// This is the alleged improvement.
+function approveParticipant( participantId )
+{
+    fetch( '/salon/%SALON_ENC%/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'participantId=' + encodeURIComponent( participantId )
+    } )
+        .then( r => r.json() )
+        .then( result => {
+            if ( result.success )
+                refreshAdminRoster();
+            else
+            {
+                document.getElementById( 'error-message' ).textContent =
+                        result.message || 'Failed to approve participant.';
+                document.getElementById( 'error-dialog' ).showModal();
+            }
+        } )
+        .catch( err => {
+            console.warn( 'Approve failed:', err );
+            document.getElementById( 'error-message' ).textContent = 'Failed to approve participant.';
+            document.getElementById( 'error-dialog' ).showModal();
+        } );
+}
+
+//    function removeParticipant( participantId )
+//    {
+//        fetch( '/salon/%SALON_ENC%/remove', {
+//            method: 'POST',
+//            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+//            body: 'participantId=' + encodeURIComponent( participantId )
+//        } )
+//            .then( r => { if ( !r.ok ) throw new Error( 'status ' + r.status ); } )
+//            .then( refreshAdminRoster )
+//            .catch( err => console.warn( 'Remove failed:', err ) );
+//    }
+
+function removeParticipant( participantId )
+{
+    fetch( '/salon/%SALON_ENC%/remove', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'participantId=' + encodeURIComponent( participantId )
+    } )
+        .then( r => r.json() )
+        .then( result => {
+            if ( result.success )
+                refreshAdminRoster();
+            else
+            {
+                document.getElementById( 'error-message' ).textContent =
+                        result.message || 'Failed to remove participant.';
+                document.getElementById( 'error-dialog' ).showModal();
+            }
+        } )
+        .catch( err => {
+            console.warn( 'Remove failed:', err );
+            document.getElementById( 'error-message' ).textContent = 'Failed to remove participant.';
+            document.getElementById( 'error-dialog' ).showModal();
+        } );
+}
+
+    // Requests the transcript as a POST (per the endpoint's semantics —
+    // it's an action, not an idempotent fetch) and saves the response
+    // blob as a file, reading the suggested filename from the server's
+    // Content-Disposition header when present.
+    function generateTranscript()
+    {
+    }
+
+    (function()
+    {
+        const adminButton = Array.from( document.querySelectorAll( '.header-buttons button' ) )
+                .find( button => button.textContent.trim() === 'Admin' );
+        if ( adminButton )
+            adminButton.onclick = openAdminDialog;
+    }());
 
     // ---- Contribute dialog ----
     function openContributeDialog( modal )
     {
+        /* Snapshot form state before rebuilding, so it can be restored after an error. */
+        const savedModelId = preserveFormOnClose
+                ? document.getElementById( 'model-select' ).value
+                : null;
+        const savedFileNames = preserveFormOnClose
+                ? Array.from( document.querySelectorAll( 'input[name="file_names"]:checked' ) )
+                        .map( cb => cb.value )
+                : [];
+
         fetch( '/salon/%SALON_ENC%/models' )
             .then( r => r.json() )
             .then( models => {
@@ -471,6 +821,8 @@
                     option.textContent = modelId;
                     select.appendChild( option );
                 } );
+                if ( null !== savedModelId )
+                    select.value = savedModelId;
             } )
             .catch( err => console.warn( 'Failed to load models:', err ) );
 
@@ -494,6 +846,14 @@
                     label.appendChild( document.createTextNode( ' ' + fileName ) );
                     container.appendChild( label );
                 } );
+                if ( savedFileNames.length > 0 )
+                {
+                    document.querySelectorAll( 'input[name="file_names"]' ).forEach( cb => {
+                        if ( savedFileNames.includes( cb.value ) )
+                            cb.checked = true;
+                    } );
+                    updateFileSelectionLabel();
+                }
             } )
             .catch( err => console.warn( 'Failed to load files:', err ) );
 
@@ -511,7 +871,19 @@
     function submitContribution()
     {
         const form = document.getElementById( 'contribute-form' );
+        const modelId = document.getElementById( 'model-select' ).value;
         const data = new FormData( form );
+
+        // Fix 3: if a model response is expected, set wait cursor before closing the
+        // dialog so the class survives the modal backdrop repaint.
+        if ( modelId )
+        {
+            document.getElementById( 'wait-overlay' ).style.display = 'block';
+            waitingForModel = true;
+        }
+        preserveFormOnClose = true;
+        document.getElementById( 'contribute-dialog' ).close();
+
         fetch( '/salon/%SALON_ENC%/contribute', {
             method: 'POST',
             body: new URLSearchParams( data )
@@ -523,15 +895,21 @@
                 document.querySelectorAll( 'dialog[open]' ).forEach( d => d.close() );
                 window.location.href = json.redirect;
             }
-            else if ( json.queue_depth !== undefined )
-            {
-                document.getElementById( 'contribute-dialog' ).close();
-            }
         } )
         .catch( err => {
             console.warn( 'Submit error:', err );
         } );
     }
+
+    // Fix 4: clear contribution text whenever the dialog is closed
+    document.getElementById( 'contribute-dialog' ).addEventListener( 'close', function()
+    {
+        if ( !preserveFormOnClose )
+        {
+            document.getElementById( 'contrib-utterance' ).value = '';
+            updateFileSelectionLabel();
+        }
+    } );
 
     // ---- Dialog drag ----
     (function()
@@ -571,5 +949,7 @@
         label.textContent = checked.length > 0 ? '(' + checked.join( ', ' ) + ')' : '(optional)';
     }
 </script>
+<!-- Cursor overlay: shown while waiting for a model response (see submitContribution) -->
+<div id="wait-overlay"></div>
 </body>
 </html>

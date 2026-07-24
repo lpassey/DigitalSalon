@@ -1,13 +1,17 @@
 
-// Track pending changes
-let pendingAdditions = [];
-let pendingRemovals = []; // These are indices into currentExistingKeys
-let pendingDefaultIndex = -1;
-let currentExistingKeys = [];
-let currentAvailableModels = [];
-let pendingNewModels = []; // New model definitions to insert into the models table on save
-let justAdded = false;
-let hasKeyModifications = false;
+// Edit User Profile dialog state.
+//
+// Everything that used to be a bare module-level global (pendingAdditions,
+// pendingRemovals, pendingDefaultIndex, currentExistingKeys,
+// currentAvailableModels, pendingNewModels, justAdded, hasKeyModifications)
+// now lives on a single object, editProfileState, created fresh each time
+// the dialog is opened via loadApiKeys(). This makes the dialog's subject
+// explicit rather than implicit: editProfileState.participantId is the
+// participant whose models are being edited, and editProfileState.salonId
+// is the Salon establishing the caller's admin authority when that
+// participant isn't the caller. Every function below reads and writes
+// this one object instead of assuming "whoever the server decides."
+let editProfileState = null;
 
 // NOTE on identifier convention in this file:
 // The backend (ParticipantManager) keys models virtually exclusively by the
@@ -24,21 +28,44 @@ let hasKeyModifications = false;
 // reads from currentAvailableModels, it must use `.modelName`, never
 // `.modelId`, to stay consistent with that convention.
 
-function loadApiKeys()
+/**
+ * Opens the Edit User Profile dialog for a participant.
+ *
+ * @param {number|null} targetParticipantId the participant whose models to
+ *   edit; omit (or pass null/undefined) to edit the caller's own models,
+ *   which is what the Salons list page's "Edit User Profile" button does.
+ * @param {string|null} salonId the Salon establishing the caller's admin
+ *   authority; required by the server only when targetParticipantId is
+ *   supplied and differs from the caller.
+ */
+function loadApiKeys(targetParticipantId, salonId)
 {
-  fetch('/participant/models')
+  editProfileState =
+  {
+    participantId: targetParticipantId || null,
+    salonId: salonId || null,
+    pendingAdditions: [],
+    pendingRemovals: [], // These are indices into currentExistingKeys
+    pendingDefaultIndex: -1,
+    currentExistingKeys: [],
+    currentAvailableModels: [],
+    pendingNewModels: [], // New model definitions to insert into the models table on save
+    justAdded: false,
+    hasKeyModifications: false
+  };
+
+  const params = new URLSearchParams();
+  if (editProfileState.participantId) params.set('participantId', editProfileState.participantId);
+  if (editProfileState.salonId) params.set('salonId', editProfileState.salonId);
+  const query = params.toString();
+
+  fetch('/participant/models' + (query ? '?' + query : ''))
     .then(r => r.json())
     .then(data =>
     {
       // Store current state for cancel
-      currentExistingKeys = data.existing || [];
-      currentAvailableModels = data.available || [];
-      // Clear pending changes when loading fresh data
-      pendingAdditions = [];
-      pendingRemovals = [];
-      pendingNewModels = [];
-      pendingDefaultIndex = -1;
-      hasKeyModifications = false;
+      editProfileState.currentExistingKeys = data.existing || [];
+      editProfileState.currentAvailableModels = data.available || [];
       renderApiKeys();
     });
 }
@@ -47,19 +74,19 @@ function renderApiKeys()
 {
   // Build the existing list: start with currentExistingKeys, apply pending changes
   let existing = [];
-  let available = [...currentAvailableModels];
+  let available = [...editProfileState.currentAvailableModels];
 
   // Apply pending removals: skip indices in pendingRemovals
-  currentExistingKeys.forEach(function (item, index)
+  editProfileState.currentExistingKeys.forEach(function (item, index)
   {
-    if (!pendingRemovals.includes(index))
+    if (!editProfileState.pendingRemovals.includes(index))
     {
       existing.push({ ...item, originalIndex: index });
     }
   });
 
   // Apply pending additions: add to existing, remove from available
-  pendingAdditions.forEach(function (add)
+  editProfileState.pendingAdditions.forEach(function (add)
   {
     existing.push({
       modelId: add.modelId,
@@ -72,9 +99,9 @@ function renderApiKeys()
 
   // Determine default index
   let defaultIdx = -1;
-  if (pendingDefaultIndex !== -1)
+  if (editProfileState.pendingDefaultIndex !== -1)
   {
-    defaultIdx = pendingDefaultIndex;
+    defaultIdx = editProfileState.pendingDefaultIndex;
   }
   else
   {
@@ -91,15 +118,14 @@ function renderApiKeys()
     {
       const isDefault = (index === defaultIdx);
       const fieldId = 'key_' + index;
-      const isEditable = row.isNew || false;
       html += '<li style="display:flex; gap:0.15rem; align-items:center; padding:0.15rem 0 ">'
         + '<button onclick="removeModelKey(' + index + ')">−</button>'
         + '<input style="width:1.2rem; flex-shrink:0; flex-grow: 0" type="radio" name="default_key" value="' + index
         + '" ' + (isDefault ? 'checked' : '') + ' onchange="setDefault(' + index + ')">'
         + '<span style="min-width:15ch; font-weight:bold;">' + row.modelId + '</span>'
-        + '<span><input type="password" id="' + fieldId + '" value="' + (row.apiKey || '')
-        + '" style="width:50ch;" readonly></span>'
-        + '<button onclick="toggleKeyVisibility(' + index + ')">👁️</button>'
+        + '<span><input type="text" id="' + fieldId + '" data-original="' + (row.apiKey || '')
+        + '" value="' + (row.apiKey || '') + '" style="width:50ch;"></span>'
+
         + (row.isNew ? ' <span style="color:#888; font-size:0.85em;">(new)</span>' : '')
         + '</li>';
     });
@@ -110,26 +136,25 @@ function renderApiKeys()
     html += '<p>No API keys configured.</p>';
   }
   document.getElementById('api-key-list').innerHTML = html;
-  const keyInputs = document.querySelectorAll('#api-key-list input[type="password"], #api-key-list input[type="text"]');
+
+const keyInputs = document.querySelectorAll('#api-key-list input[data-original]');
   keyInputs.forEach(function (input)
   {
     input.addEventListener('blur', function ()
     {
-      // Hide the key when it loses focus
-      input.type = 'password';
-      input.readOnly = true;
-    });
-    input.addEventListener('input', function ()
-    {
-      hasKeyModifications = true;
+      if (input.value.trim() === '')
+      {
+        input.value = input.dataset.original;
+      }
+      editProfileState.hasKeyModifications = keyFieldsAreDirty();
       updateSaveButton();
     });
   });
 
   // If we added a new key, focus and select the input
-  if (justAdded)
+  if (editProfileState.justAdded)
   {
-    justAdded = false;
+    editProfileState.justAdded = false;
     const lastIdx = existing.length - 1;
     const field = document.getElementById('key_' + lastIdx);
     if (field)
@@ -138,7 +163,6 @@ function renderApiKeys()
       {
         field.focus();
         field.select();
-        toggleKeyVisibility(lastIdx);
       }, 50);
     }
   }
@@ -173,9 +197,9 @@ function removeModelKey(index)
   // Build the current list (excluding pending removals)
   let existing = [];
   let originalIndices = [];
-  currentExistingKeys.forEach(function (item, idx)
+  editProfileState.currentExistingKeys.forEach(function (item, idx)
   {
-    if (!pendingRemovals.includes(idx))
+    if (!editProfileState.pendingRemovals.includes(idx))
     {
       existing.push({ ...item, originalIndex: idx });
       originalIndices.push(idx);
@@ -183,7 +207,7 @@ function removeModelKey(index)
   });
 
   // Add pending additions to the list
-  pendingAdditions.forEach(function (add)
+  editProfileState.pendingAdditions.forEach(function (add)
   {
     existing.push({ modelId: add.modelId, apiKey: add.apiKey || '', isNew: true });
   });
@@ -194,99 +218,36 @@ function removeModelKey(index)
     if (item.isNew)
     {
       // It's a pending addition — remove from pendingAdditions
-      pendingAdditions = pendingAdditions.filter(a => a.modelId !== item.modelId);
+      editProfileState.pendingAdditions = editProfileState.pendingAdditions.filter(a => a.modelId !== item.modelId);
 
       // Return it to available models
-      const model = currentAvailableModels.find(m => m.modelName === item.modelId);
+      const model = editProfileState.currentAvailableModels.find(m => m.modelName === item.modelId);
       if (!model)
       {
-        currentAvailableModels.push({ modelName: item.modelId });
+        editProfileState.currentAvailableModels.push({ modelName: item.modelId });
       }
     }
     else
     {
       // It's an existing key — mark for removal
       const originalIndex = item.originalIndex;
-      if (!pendingRemovals.includes(originalIndex))
+      if (!editProfileState.pendingRemovals.includes(originalIndex))
       {
-        pendingRemovals.push(originalIndex);
+        editProfileState.pendingRemovals.push(originalIndex);
         // Add back to available models (for UI display)
         const modelId = item.modelId;
-        const model = currentAvailableModels.find(m => m.modelName === modelId);
+        const model = editProfileState.currentAvailableModels.find(m => m.modelName === modelId);
         if (!model)
         {
-          currentAvailableModels.push({ modelName: modelId });
+          editProfileState.currentAvailableModels.push({ modelName: modelId });
         }
       }
     }
 
     // If this was the default, clear pending default
-    if (pendingDefaultIndex === index)
+    if (editProfileState.pendingDefaultIndex === index)
     {
-      pendingDefaultIndex = -1;
-    }
-    renderApiKeys();
-  }
-}
-
-
-function removeModelKey2(index)
-{
-  // Build the current list (excluding pending removals)
-  let existing = [];
-  let originalIndices = [];
-  currentExistingKeys.forEach(function (item, idx)
-  {
-    if (!pendingRemovals.includes(idx))
-    {
-      existing.push({ ...item, originalIndex: idx });
-      originalIndices.push(idx);
-    }
-  });
-
-  // Add pending additions to the list
-  pendingAdditions.forEach(function (add)
-  {
-    existing.push({ modelId: add.modelId, apiKey: add.apiKey || '', isNew: true });
-  });
-
-  if (index < existing.length)
-  {
-    const item = existing[index];
-
-    if (item.isNew)
-    {
-      // It's a pending addition — remove from pendingAdditions
-      pendingAdditions = pendingAdditions.filter(a => a.modelId !== item.modelId);
-
-      // Return it to available models
-      const model = currentAvailableModels.find(m => m.modelName === item.modelId);
-      if (!model)
-      {
-        currentAvailableModels.push({ modelName: item.modelId });
-      }
-    }
-    else
-    {
-      // It's an existing key — mark for removal
-      const originalIndex = item.originalIndex;
-      if (!pendingRemovals.includes(originalIndex))
-      {
-        pendingRemovals.push(originalIndex);
-        // Add back to available models (for UI display)
-        const modelId = item.modelId;
-        const model = currentAvailableModels.find(m => m.modelName === modelId);
-        if (!model)
-        {
-          currentAvailableModels.push({ modelName: modelId });
-        }
-      }
-    }
-
-    // If this was the default, clear pending default
-    if (pendingDefaultIndex === index)
-    {
-      pendingDefaultIndex = -1;
+      editProfileState.pendingDefaultIndex = -1;
     }
     renderApiKeys();
   }
@@ -295,14 +256,14 @@ function removeModelKey2(index)
 function addModelKey(modelName)
 {
   // Find if this model is in the available list
-  const model = currentAvailableModels.find(m => m.modelName === modelName);
+  const model = editProfileState.currentAvailableModels.find(m => m.modelName === modelName);
   if (model)
   {
     // Remove from available
-    currentAvailableModels = currentAvailableModels.filter(m => m.modelName !== modelName);
+    editProfileState.currentAvailableModels = editProfileState.currentAvailableModels.filter(m => m.modelName !== modelName);
     // Add to pending additions
-    pendingAdditions.push({ modelId: modelName, apiKey: '' });
-    justAdded = true;
+    editProfileState.pendingAdditions.push({ modelId: modelName, apiKey: '' });
+    editProfileState.justAdded = true;
     renderApiKeys();
   }
 }
@@ -322,49 +283,28 @@ function addModelToAvailable()
   }
 
   // Prevent duplicates
-  if (currentAvailableModels.find(m => m.modelName === modelId)
-    || currentExistingKeys.find(m => m.modelId === modelId))
+  if (editProfileState.currentAvailableModels.find(m => m.modelName === modelId)
+    || editProfileState.currentExistingKeys.find(m => m.modelId === modelId))
   {
     alert('A model with that ID already exists.');
     return false;
   }
 
   // Stage the new model definition for save
-  pendingNewModels.push({ modelId, clientClass, endpoint, filesEndpoint });
+  editProfileState.pendingNewModels.push({ modelId, clientClass, endpoint, filesEndpoint });
 
   // Add to available list so the user can move it to existing via [+]
-  currentAvailableModels.push({ modelName: modelId });
+  editProfileState.currentAvailableModels.push({ modelName: modelId });
 
   form.reset();
   renderApiKeys();
   return false;
 }
 
-function toggleKeyVisibility(index)
-{
-  // Find all key inputs and hide them
-  const allInputs = document.querySelectorAll('#api-key-list input[type="password"], #api-key-list input[type="text"]');
-  allInputs.forEach(function (input)
-  {
-    input.type = 'password';
-    input.readOnly = true;
-  });
-
-  // Reveal and make editable only the clicked one
-  const target = document.getElementById('key_' + index);
-  if (target)
-  {
-    target.type = 'text';
-    target.readOnly = false;
-    target.focus();
-    target.select();
-  }
-}
-
 function setDefault(index)
 {
-  pendingDefaultIndex = index;
-  renderApiKeys();
+  editProfileState.pendingDefaultIndex = index;
+  updateSaveButton();
 }
 
 function clearModelForm(button)
@@ -379,12 +319,24 @@ function clearModelForm(button)
 
 function updateSaveButton()
 {
-  const hasChanges = pendingAdditions.length > 0
-    || pendingRemovals.length > 0
-    || pendingNewModels.length > 0
-    || pendingDefaultIndex !== -1
-    || hasKeyModifications;
-  document.getElementById('save-btn').disabled = !hasChanges;
+  const hasChanges = editProfileState.pendingAdditions.length > 0
+    || editProfileState.pendingRemovals.length > 0
+    || editProfileState.pendingNewModels.length > 0
+    || editProfileState.pendingDefaultIndex !== -1
+    || editProfileState.hasKeyModifications;
+  document.getElementById('save-btn').disabled = !hasChanges || anyKeyFieldBlank();
+}
+
+function keyFieldsAreDirty()
+{
+  return Array.from(document.querySelectorAll('#api-key-list input[data-original]'))
+      .some(input => input.value !== input.dataset.original);
+}
+
+function anyKeyFieldBlank()
+{
+  return Array.from(document.querySelectorAll('#api-key-list input[data-original]'))
+      .some(input => input.value.trim() === '');
 }
 
 function updateAddModelButton()
@@ -421,14 +373,14 @@ function saveApiKeys()
   // Rebuild the displayed existing list to match DOM indices, then capture
   // the current API key value from each input field.
   let existing = [];
-  currentExistingKeys.forEach(function (item, index)
+  editProfileState.currentExistingKeys.forEach(function (item, index)
   {
-    if (!pendingRemovals.includes(index))
+    if (!editProfileState.pendingRemovals.includes(index))
     {
       existing.push({ ...item, originalIndex: index });
     }
   });
-  pendingAdditions.forEach(function (add)
+  editProfileState.pendingAdditions.forEach(function (add)
   {
     existing.push({ modelId: add.modelId, apiKey: add.apiKey || '', isNew: true });
   });
@@ -442,15 +394,17 @@ function saveApiKeys()
   const defaultItem = existing[defaultIndex];
   const payload =
   {
+    participantId: editProfileState.participantId,
+    salonId: editProfileState.salonId,
     defaultModelId: defaultItem ? defaultItem.modelId : null,
-    newModels: pendingNewModels,
+    newModels: editProfileState.pendingNewModels,
     additions: existing
       .filter(item => item.isNew)
       .map(item => ({ modelId: item.modelId, apiKey: item.apiKey })),
     modifications: existing
-      .filter(item => !item.isNew && item.apiKey !== (currentExistingKeys[item.originalIndex]?.apiKey || ''))
+      .filter(item => !item.isNew && item.apiKey !== (editProfileState.currentExistingKeys[item.originalIndex]?.apiKey || ''))
       .map(item => ({ modelId: item.modelId, apiKey: item.apiKey })),
-    removals: pendingRemovals.map(idx => currentExistingKeys[idx].modelId),
+    removals: editProfileState.pendingRemovals.map(idx => editProfileState.currentExistingKeys[idx].modelId),
   };
   fetch('/participant/model/add',
     {
@@ -463,11 +417,11 @@ function saveApiKeys()
     {
       if (result.success)
       {
-        pendingAdditions = [];
-        pendingRemovals = [];
-        pendingNewModels = [];
-        pendingDefaultIndex = -1;
-        hasKeyModifications = false;
+        editProfileState.pendingAdditions = [];
+        editProfileState.pendingRemovals = [];
+        editProfileState.pendingNewModels = [];
+        editProfileState.pendingDefaultIndex = -1;
+        editProfileState.hasKeyModifications = false;
         document.getElementById('api-key-dialog').close();
       }
       else
@@ -483,10 +437,10 @@ function saveApiKeys()
 
 function cancelApiKeys()
 {
-  pendingAdditions = [];
-  pendingRemovals = [];
-  pendingNewModels = [];
-  pendingDefaultIndex = -1;
-  hasKeyModifications = false;
+  editProfileState.pendingAdditions = [];
+  editProfileState.pendingRemovals = [];
+  editProfileState.pendingNewModels = [];
+  editProfileState.pendingDefaultIndex = -1;
+  editProfileState.hasKeyModifications = false;
   document.getElementById('api-key-dialog').close();
 }
