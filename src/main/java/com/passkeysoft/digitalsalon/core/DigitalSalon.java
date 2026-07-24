@@ -17,13 +17,16 @@ import java.util.logging.Logger;
  *     <li>Load {@code tron.properties} from the program directory.</li>
  *     <li>Validate required configuration values.</li>
  *     <li>Instantiate the {@link MasterControlProgram} and {@link Tron}.</li>
+ *     <li>Start the MCP service thread.</li>
  *     <li>Start the Tron HTTP listener and hand off control.</li>
  * </ol>
  *
  * <p>SMTP configuration is loaded separately from {@code smtp.properties}
  * so that file permissions can be set more restrictively than the main
- * configuration file. SMTP is not required for MVP startup; Tron will log
- * a warning and continue if {@code smtp.properties} is absent.</p>
+ * configuration file. SMTP is not required for MVP startup; {@link Mailer}
+ * degrades to a disabled, logging-only state if {@code smtp.properties} is
+ * absent or has no {@code smtp.host}, and registration continues to
+ * succeed without sending a confirmation email.</p>
  *
  * <p>Configuration files are resolved in the following order:
  * <ol>
@@ -34,6 +37,7 @@ import java.util.logging.Logger;
  * </ol>
  * </p>
  */
+@SuppressWarnings("SameParameterValue")
 public class DigitalSalon
 {
     private static final Logger log = Logger.getLogger( DigitalSalon.class.getName() );
@@ -46,8 +50,9 @@ public class DigitalSalon
 
     /** SMTP configuration filename. Absence is non-fatal for MVP. */
     private static final String SMTP_PROPERTIES_FILE = "smtp.properties";
+
     private static QueueDeQueue queueThread;
-    
+
     /**
      * Application entry point.
      *
@@ -79,20 +84,28 @@ public class DigitalSalon
                 tronConfig.getProperty( "mcp.thread.count", "1" ),
                 "mcp.thread.count", 1 );
 
-        if (sessionSecret == null || sessionSecret.isBlank()
-                || "change-me-before-deployment".equals( sessionSecret ))
+        if (   sessionSecret == null || sessionSecret.isBlank()
+            || "change-me-before-deployment".equals( sessionSecret ))
         {
             log.warning( "tron.session.secret is not set or is the default value. "
                     + "Sessions will not survive a restart and may be insecure." );
         }
-        
-        Tron tron = new Tron( port, staticRoot, Path.of( programDataDir ), sessionSecret );
-        
+
+        Tron tron = new Tron( port, staticRoot, Path.of( programDataDir ), sessionSecret, smtpConfig );
+
         MasterControlProgram mcp = new MasterControlProgram(
                 Path.of( programDataDir ),
-                "salons" );
-        
-        queueThread = new QueueDeQueue( tron, mcp );
+                "salons", svnUsername, svnPassword );
+
+        queueThread = new QueueDeQueue( queueCapacity, tron, mcp );
+
+        // Start the MCP service thread. Marked daemon so it does not prevent
+        // JVM shutdown when Tron stops accepting connections.
+        Thread mcpThread = new Thread( mcp, "mcp-service" );
+        mcpThread.setDaemon( true );
+        mcpThread.start();
+        log.info( "MCP service thread started." );
+
         tron.start();
 
         log.info( "Digital Salon is running on port " + port + "." );

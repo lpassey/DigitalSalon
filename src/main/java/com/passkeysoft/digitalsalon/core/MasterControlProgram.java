@@ -37,7 +37,7 @@ import java.util.Map;
  * <p>For the full processing sequence, broadcast rules, and tool call
  * loop specification, see <strong>Part 8 — MCP Process</strong>.</p>
  */
-public class MasterControlProgram
+public class MasterControlProgram implements Runnable
 {
     // -------------------------------------------------------------------------
     // Instance fields
@@ -77,6 +77,8 @@ public class MasterControlProgram
     private final Path programDataDirectory;
 
     private final String salonDirectory;
+    private final String systemUser;
+    private final String systemPass;
 
     // -------------------------------------------------------------------------
     // Constructor
@@ -97,12 +99,16 @@ public class MasterControlProgram
      *                             of the programDataDirectory
      * @throws SQLException if ParticipantManager table initialisation fails
      */
-    public MasterControlProgram( Path        programDataDirectory,
-                                 String      salonDirectory)
+    public MasterControlProgram( Path   programDataDirectory,
+                                 String salonDirectory,
+                                 String systemUser,
+                                 String systemPass )
             throws SQLException
     {
         this.programDataDirectory = programDataDirectory;
         this.salonDirectory = salonDirectory;
+        this.systemUser = systemUser;
+        this.systemPass = systemPass;
         Path pd = programDataDirectory.toAbsolutePath();
         this.participantManager  = new ParticipantManager( programDataDirectory );
         this.contributionManager = new ContributionManager( participantManager, programDataDirectory.resolve( salonDirectory ));
@@ -116,6 +122,46 @@ public class MasterControlProgram
     public void setQueue( QueueDeQueue qdq )
     {
         queuer = qdq;
+    }
+
+    // -------------------------------------------------------------------------
+    // Service thread
+    // -------------------------------------------------------------------------
+
+    /**
+     * Entry point for the MCP service thread.
+     *
+     * <p>Loops indefinitely, blocking on {@link QueueDeQueue#getSubmission()}
+     * until a {@link Submission} is available, then calling
+     * {@link #processSubmission(Submission)} on the current thread. Exits
+     * cleanly when the thread is interrupted (e.g. on application shutdown).</p>
+     *
+     * <p>Exceptions from {@link #processSubmission} that escape its own
+     * internal catch blocks — currently only {@link SQLException} and
+     * {@link IOException} propagated from {@link #prompt} — are logged and
+     * discarded so that a single failed submission does not kill the thread.</p>
+     */
+    @Override
+    public void run()
+    {
+        while ( !Thread.currentThread().isInterrupted() )
+        {
+            try
+            {
+                processSubmission( queuer.getSubmission() );
+            }
+            catch ( InterruptedException e )
+            {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            catch ( SQLException | IOException e )
+            {
+                log.warning( "MasterControlProgram.run: unhandled exception: "
+                        + e.getMessage() );
+            }
+        }
+        log.info( "MasterControlProgram service thread exiting." );
     }
 
     // -------------------------------------------------------------------------
@@ -188,7 +234,7 @@ public class MasterControlProgram
                     ex.getMessage() );
             return;
         }
-        // If the submission also has a modelId send a new context to the selected mode.
+        // If the submission also has a modelId send a new context to the selected model.
         if ( null != submission.modelId ) try
         {
             prompt( submission );
@@ -241,37 +287,47 @@ public class MasterControlProgram
 
 
     /**
-     * Returns the provider-level system instruction for the given AIClient
-     * subclass, resolved from the repository using a two-level fallback:
+     * Returns the system instruction for the given model, resolved from the
+     * repository using a three-level fallback:
      *
      * <ol>
+     *   <li>Per-model file named in {@code models.system_instruction} —
+     *       model-specific behavioral overrides.</li>
      *   <li>Root {@code /{className}.md} — global provider behavior,
-     *       system administrator scope</li>
+     *       system administrator scope.</li>
      *   <li>Root {@code /default.md} — fallback if no provider-specific
-     *       file exists at root level</li>
+     *       file exists at root level.</li>
      * </ol>
      *
-     * <p>Returns {@code null} if neither file exists, which causes
-     * {@link GenerationConfig.Builder#instruction} to silently skip this
-     * layer.</p>
+     * <p>Returns an empty string if none of the three files exists, which
+     * causes {@link GenerationConfig.Builder#instruction} to silently skip
+     * this layer.</p>
      *
-     * <p>The class name is the simple (unqualified) name of the concrete
-     * AIClient subclass: {@code ClaudeClient}, {@code GeminiClient}, etc.</p>
-     *
-     * @param className the simple class name of the target AIClient subclass
-     * @return the provider-level instruction string, or {@code null} if
-     *         not found
+     * @param modelParticipantId the model id used to look up the ModelRecord
+     * @return the resolved instruction string; never null
      */
-    private String getSystemInstruction( String className )
+    private String getSystemInstruction( int modelParticipantId, String username, String password )
+            throws SQLException
     {
-        try (FileStore fileReader = FileStore.build( programDataDirectory, null, null ))
+        try (FileStore fileReader = FileStore.build( programDataDirectory, username, password ))
         {
-            String content = fileReader.read( className + ".md" );
+            String content = null;
+
+            // Layer 1: per-model file from models.system_instruction
+            ModelRecord model = participantManager.findModel( modelParticipantId );
+            if (null != model && null != model.systemInstruction)
+            {
+                content = fileReader.read( model.systemInstruction );
+            }
             if (null == content)
+            {
+                // Layer 2: default.md
                 content = fileReader.read( "default.md" );
-            return content;
+            }
+            return null != content ? content : "";
         }
     }
+
 
     // -------------------------------------------------------------------------
     // prompt() — dispatch LLM call
@@ -292,10 +348,10 @@ public class MasterControlProgram
     {
         InvocationContext invocation = participantManager.getInvocationForModel(
                 submission.participantId, submission.modelId, null );
-        int modelParticipantId = null == participantManager.findModelByName( submission.modelId )
+        int modelParticipantId = (null == participantManager.findModelByName( submission.modelId ))
                              ? 0
                              : participantManager.findModelByName( submission.modelId ).modelId;
-        AIResponse response;
+        List<AIResponsePair> response;
         if (null == invocation)
         {
             // record scar
@@ -334,7 +390,8 @@ public class MasterControlProgram
             // Build GenerationConfig: three instruction layers in order.
             // Builder.instruction() silently skips null and blank values.
             GenerationConfig.Builder builder = GenerationConfig.builder();
-            builder.instruction( getSystemInstruction( llm.getClass().getSimpleName() ) );
+
+            builder.instruction( getSystemInstruction( modelParticipantId, systemUser, systemPass ) );
             builder.instruction( participantManager.buildRosterInstruction( submission.salonId ) );
             builder.instruction( getSalonInstruction( sp, llm.getClass().getSimpleName() ) );
             builder.instruction( submission.customInstruction );
@@ -342,7 +399,7 @@ public class MasterControlProgram
             toolDefinitionManager.getEnabledTools().forEach( builder::tool );
 
             response = llm.send( request, builder.build(), submission.modelId,
-                    new UserCredentials( invocation.apiKey, null, null ));
+                    invocation.apiKey, fileReader );
         }
         /*
         TODO: If tool call, deal with it here.
@@ -350,14 +407,47 @@ public class MasterControlProgram
         /*
         TODO: if response is null or caught an exception, create a scar.
          */
-        ContributionRecord aiContribution = contributionManager.forAiResponse(
-                submission.salonId,
-                participantManager.findModelByName( response.modelId ).modelId,
-                response );
-        contributionManager.add( aiContribution );
-        List<Acknowledgement> acks =
-                contributionManager.acknowledge( submission.salonId, -1, 0 );
-        queuer.broadcast( acks );
+        for (int i = 0; i < response.size(); i++ )
+        {
+            AIResponsePair pair = response.get( i );
+            AIResponse r = pair.assistantTurn;
+            ContributionRecord aiContribution;
+            if (null != r.toolCallId && !r.toolCallId.isBlank())
+            {
+                aiContribution = contributionManager.forToolCall(
+                        submission.salonId, r.modelParticipantId,
+                        r.toolName, r.toolCallId,
+                        r.argumentsJson, r.responseText,
+                        r.responseId );
+            }
+            else
+            {
+                aiContribution = contributionManager.forAiResponse(
+                        submission.salonId, r.modelParticipantId,
+//                        participantManager.findModelByName(
+//                                r.modelId ).modelId,
+                        r );
+            }
+            contributionManager.add( aiContribution );
+//            if (pair.assistantTurn.responseText)
+            {
+                List<Acknowledgement> acks =
+                        contributionManager.acknowledge( submission.salonId, -1, 0 );
+                queuer.broadcast( acks );
+            }
+            ToolResultPart tr = pair.userTurn;
+            if (null != tr)
+            {
+                aiContribution = contributionManager.forToolResult(
+                        submission.salonId, tr.participantId,
+                        tr.toolName, tr.toolCallId, tr.resultJson,
+                        null, null );
+                contributionManager.add( aiContribution );
+                List<Acknowledgement> acks =
+                        contributionManager.acknowledge( submission.salonId, -1, 0 );
+                queuer.broadcast( acks );
+            }
+        }
     }
 
     /**
@@ -373,4 +463,8 @@ public class MasterControlProgram
         // For MVP stub: persist the human contribution directly and broadcast.
         return 0;
     }
+
+    /** Logger for this class. */
+    private static final java.util.logging.Logger log =
+            java.util.logging.Logger.getLogger( MasterControlProgram.class.getName() );
  }

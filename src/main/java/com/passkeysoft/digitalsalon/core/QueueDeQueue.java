@@ -3,9 +3,9 @@ package com.passkeysoft.digitalsalon.core;
 import com.passkeysoft.digitalsalon.dto.Acknowledgement;
 import com.passkeysoft.digitalsalon.dto.Submission;
 
-import java.io.IOException;
-import java.sql.SQLException;
 import java.util.List;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
 
 /**
  * Mediates between the HTTP layer ({@link Tron}) and the service layer
@@ -29,6 +29,8 @@ import java.util.List;
  *   <li>Construct {@link QueueDeQueue}{@code (tron, mcp)}</li>
  *   <li>Call {@link Tron#setQueue(QueueDeQueue)}</li>
  *   <li>Call {@link MasterControlProgram#setQueue(QueueDeQueue)}</l->
+ *   <li>Construct {@link QueueDeQueue}{@code (capacity, tron, mcp)}</li>
+ *   <li>Start the MCP service thread ({@code new Thread(mcp, "mcp-service").start()})</li>
  *   <li>Call {@link Tron#start()}</li>
  * </ol>
  * </p>
@@ -41,6 +43,13 @@ public class QueueDeQueue implements Broadcaster
     /** The service layer — owns contribution persistence and LLM dispatch. */
     private final MasterControlProgram mcp;
 
+    /**
+     * Bounded submission queue. Submissions are placed here by HTTP handler
+     * threads via {@link #submit} and drained by the MCP service thread via
+     * {@link #getSubmission}.
+     */
+    private final BlockingQueue<Submission> queue;
+
     // -------------------------------------------------------------------------
     // Constructor
     // -------------------------------------------------------------------------
@@ -48,13 +57,17 @@ public class QueueDeQueue implements Broadcaster
     /**
      * Constructs a QueueDeQueue wiring Tron and MCP together.
      *
+     * @param capacity the maximum number of pending submissions the queue will
+     *                 hold; submissions offered when the queue is full are
+     *                 rejected immediately
      * @param tron the Tron instance that implements the SSE broadcast
      * @param mcp  the MasterControlProgram that processes submissions
      */
-    public QueueDeQueue( TronFacade tron, MasterControlProgram mcp )
+    public QueueDeQueue( int capacity, TronFacade tron, MasterControlProgram mcp )
     {
         this.tron = tron;
         this.mcp  = mcp;
+        this.queue = new LinkedBlockingQueue<>( capacity );
         tron.setQueue( this );
         mcp.setQueue( this );
     }
@@ -76,7 +89,10 @@ public class QueueDeQueue implements Broadcaster
     }
 
     @Override
-    public void sendError( String salonId, int participantId, String message ) { tron.sendError( salonId, participantId, message );}
+    public void sendError( String salonId, int participantId, String message )
+    {
+        tron.sendError( salonId, participantId, message );
+    }
 
     // -------------------------------------------------------------------------
     // Submit
@@ -99,38 +115,28 @@ public class QueueDeQueue implements Broadcaster
      */
     public int submit( Submission submission )
     {
-        try
+        if ( !queue.offer( submission ) )
         {
-            mcp.processSubmission( submission );
+            tron.sendError( submission.salonId, submission.participantId,
+                    "Server is busy — please try again in a moment." );
+            return -1;
         }
-        catch ( SQLException | IOException e )
-        {
-            System.err.println( "QueueDeQueue.submit: failed to process submission: "
-                    + e.getMessage() );
-        }
-        return 0;
+        return queue.size();
     }
 
     // -------------------------------------------------------------------------
-    // GetSubmission (future use)
+    // GetSubmission
     // -------------------------------------------------------------------------
 
     /**
      * Blocks until a submission is available in the queue and returns it.
-     *
-     * <p>Not yet implemented. Reserved for the service thread that will
-     * replace the synchronous {@link #submit(Submission)} call in a later
-     * iteration.</p>
-     *
-     * <p>TODO: implement using {@link java.util.concurrent.BlockingQueue#take()}.</p>
+     * Called by the MCP service thread in its processing loop.
      *
      * @return the next submission to process
      * @throws InterruptedException if the thread is interrupted while waiting
      */
     public Submission getSubmission() throws InterruptedException
     {
-        throw new UnsupportedOperationException(
-                "QueueDeQueue.getSubmission() not yet implemented. "
-                + "Service thread is deferred to a later iteration." );
+        return queue.take();
     }
 }
