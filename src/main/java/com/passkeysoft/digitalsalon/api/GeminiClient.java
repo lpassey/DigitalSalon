@@ -447,6 +447,7 @@ public class GeminiClient extends AIClient
     @Override
     protected String getEndpointUrl( String modelId, String apiKey )
     {
+
         return endpoint + modelId + GEMINI_GENERATE_SUFFIX
                 + "?key=" + apiKey;
     }
@@ -673,13 +674,15 @@ public class GeminiClient extends AIClient
                     dataPart.inlineData = new GeminiInlineData( mimeType,
                             Base64.getEncoder().encodeToString( fileBytes ) );
                     turn0Parts.add( dataPart );
-                    String labelText = "The name of this inline data is "
-                            + fileRef.localFilePath;
-                    turn0Parts.add( new GeminiPart( labelText ) );
 
                     contents.add( new GeminiContent( ROLE.user, turn0Parts ) );
+                    String labelText = "ATTACHMENT_METADATA: The preceding binary data is the file '"
+                            + fileRef.localFilePath +"'.";
+                    turn0Parts.add( new GeminiPart( labelText ) );
+
                     contents.add( new GeminiContent( ROLE.model,
-                            new ArrayList<>( List.of( new GeminiPart( fileRef.localFilePath + " Read" )))));
+                            new ArrayList<>( List.of( new GeminiPart( "[SYSTEM_EVENT: File '"
+                                    + fileRef.localFilePath + "' successfully cached to working memory.]" )))));
                 }
                 break; // one file per turn 0
             }
@@ -709,43 +712,8 @@ public class GeminiClient extends AIClient
                 // native GeminiParts so Gemini can read the actual content.
                 for (Part part : exchange.parts)
                 {
-                    /*
-                    if (part instanceof FileReferencePart fileRef )
-                    {
-                        if (exchange == aiRequest.exchanges.getLast())
-                        {
-                            if (fileRef.remoteKey != null)
-                            {
-                                GeminiPart gp = new GeminiPart();
-                                gp.fileData = new GeminiFileData( fileRef.mimeType, fileRef.remoteKey );
-                                geminiPartsCache.add( gp );
-                                geminiPartsCache.add( new GeminiPart(
-                                        "ATTACHMENT_METADATA: The preceding file is identified as '"
-                                                + fileRef.localFilePath + "'" ) );
-                            }
-                            else
-                            {
-                                int index = exchange.parts.indexOf(part);
-                                TextPart tp = new TextPart( part.participantId, part.timestamp, part.contributionId,
-                                        "The following text references: ["
-                                                + fileRef.localFilePath + "]" );
-//                                exchange.parts.add( index + 1, tp );
-                                geminiPartsCache.add( new GeminiPart(
-                                        "The following text references: ["
-                                                + fileRef.localFilePath + "]" ) );
-                            }
-                        }
-                        else
-                        {
-                            geminiPartsCache.add( new GeminiPart(
-                                    "CONTEXT_REINFORCEMENT: This prompt references the file '"
-                                            + fileRef.localFilePath + "'" ) );
-                        }
-                    }
-                    else
-                    */
-                    if (part instanceof ToolResultPart toolResult
-                            && nativeToolCallIds.contains( toolResult.toolCallId ))
+                    if (   part instanceof ToolResultPart toolResult
+                        && nativeToolCallIds.contains( toolResult.toolCallId ))
                     {
                         // Tool results from other models must appear as native
                         // function_response parts so Gemini's tool call
