@@ -7,6 +7,7 @@ import com.passkeysoft.digitalsalon.persistence.ParticipantRecord;
 import com.passkeysoft.digitalsalon.svn.FileStore;
 import io.javalin.http.Context;
 import io.javalin.http.HttpStatus;
+import jakarta.mail.MessagingException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,6 +17,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Properties;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -53,15 +57,21 @@ public class SalonController
 
     private final String wwwRoot;
 
+    private final Properties smtpConfig;
+
+    private static final Logger log = Logger.getLogger( Tron.class.getName() );
+
     // ==================================
     // Constructor
     //===================================
 
-    public SalonController( ParticipantManager participantManager, Path programDataDirectory, String wwwRoot )
+    public SalonController( ParticipantManager participantManager, Path programDataDirectory,
+            String wwwRoot, Properties smtpConfig  )
     {
         this.participantManager = participantManager;
         this.programDataDirectory = programDataDirectory;
         this.wwwRoot = wwwRoot;
+        this.smtpConfig = smtpConfig;
     }
 
     // -------------------------------------------------------------------------
@@ -128,26 +138,36 @@ public class SalonController
         for (Path salonDir : ordered)
         {
             String salonId = salonDir.getFileName().toString();
-            if (!salonId.startsWith( "." ))
-                try (FileStore reader = FileStore.build( salonDir, null, null ))
+            if (!salonId.startsWith( "." )) // exclude hidden files, if any.
+            {
+                String shortDesc = "";
+                String longDesc = "";
+
+                try // (FileStore reader = FileStore.build( salonDir, null, null ))
                 {
-                    String shortDesc = reader.read( ".salon/short-description.html" );
-                    String longDesc = reader.read( ".salon/description.html" );
+                    shortDesc = Files.readString(
+                            salonDir.resolve( ".salon/short-description.html" ) );
+                } catch (IOException ignore) {}    // couldn't read the file, just move on
+                try
+                {
+                    longDesc = Files.readString(
+                            salonDir.resolve( ".salon/description.html" ) );
+                } catch (IOException ignore) {}    // couldn't read the file, just move on
 
-                    if (null == shortDesc) shortDesc = "<span>" + salonId + "</span>";
-                    if (null == longDesc) longDesc = "";
+                if (null == shortDesc || shortDesc.isBlank())
+                    shortDesc = "<span>" + salonId + "</span>";
 
-                    salonList.append( "\n  <details>\n" )
-                            .append( "    <summary><a href='/salon/" )
-                            .append( salonId.replace( " ", "%20" ) )
-                            .append( "'><strong style='font-size:large'>" )
-                            .append( salonId ).append( "</strong></a>:\n" )
-                            .append( shortDesc )
-                            .append( "</summary>\n" )
-                            .append( "    <div class='long'>" ).append( longDesc )
-                            .append( "</div>\n" )
-                            .append( "  </details><br />\n" );
-                }
+                salonList.append( "\n  <details>\n" )
+                        .append( "    <summary><a href='/salon/" )
+                        .append( salonId.replace( " ", "%20" ) )
+                        .append( "'><strong style='font-size:large'>" )
+                        .append( salonId ).append( "</strong></a>:\n" )
+                        .append( shortDesc )
+                        .append( "</summary>\n" )
+                        .append( "    <div class='long'>" ).append( longDesc )
+                        .append( "</div>\n" )
+                        .append( "  </details><br />\n" );
+            }
         }
         // Read the template
         String template = Files.readString(
@@ -224,8 +244,6 @@ public class SalonController
         String salonId = salonName.replaceAll( "[/\\\\:*?\"<>|\\x00]", "" ).strip();
 
         Path salonDir = programDataDirectory.resolve( "salons" ).resolve( salonId );
-        Path dotSalon = salonDir.resolve( ".salon" );
-
         if (Files.exists( salonDir ))
         {
             ctx.html( "<script>alert('A Salon with that name already exists.');</script>" );
@@ -233,6 +251,7 @@ public class SalonController
         }
 
         // Create directory structure.
+        Path dotSalon = salonDir.resolve( ".salon" );
         Files.createDirectories( dotSalon );
 
         // Write storageUri file if a VCS URI was supplied (bare parent URI, used
@@ -241,33 +260,26 @@ public class SalonController
         {
             Files.writeString( salonDir.resolve( "storageUri" ), vcsUri.strip() );
         }
-
-        try (FileStore storage = FileStore.build( salonDir, vcsUsername, vcsPassword ))
+        else
         {
-            // Write short description file.
-            if (null != shortDesc && !shortDesc.isBlank())
-            {
-                storage.write( Path.of( salonId ).resolve( ".salon/short-description.html" ),
-                        shortDesc.getBytes( UTF_8 ) );
-            }
-
-            // Insert salon_participants record for the creator as admin.
-            participantManager.addSalonParticipant(
-                    salonId,
-                    participantId,
-                    (null == vcsUsername || vcsUsername.isBlank()) ? null : vcsUsername,
-                    (null == vcsPassword || vcsPassword.isBlank()) ? null : vcsPassword,
-                    SalonParticipantRecord.ROLE_ADMIN );
-
-            // Overwrite storageUri with the Salon-scoped URI now that the
-            // Salon directory exists in the repository.
-            if (null != vcsUri && !vcsUri.isBlank())
-            {
-                Files.writeString( salonDir.resolve( "storageUri" ),
-                        vcsUri.strip() + "/" + salonId );
-            }
-            ctx.json( "{\"redirect\": \"/salon/" + salonId.replace( " ", "%20" ) + "\"}" );
+            Files.createDirectories( salonDir.resolve( "files" ) );
         }
+
+        // Write short description file.
+        if (null != shortDesc && !shortDesc.isBlank())
+        {
+            Files.writeString( dotSalon.resolve( "short-description.html" ),
+                    shortDesc );
+        }
+
+        // Insert salon_participants record for the creator as admin.
+        participantManager.addSalonParticipant(
+                salonId,
+                participantId,
+                (null == vcsUsername || vcsUsername.isBlank()) ? null : vcsUsername,
+                (null == vcsPassword || vcsPassword.isBlank()) ? null : vcsPassword,
+                SalonParticipantRecord.ROLE_ADMIN );
+        ctx.json( "{\"redirect\": \"/salon/" + salonId.replace( " ", "%20" ) + "\"}" );
     }
 
     /**
@@ -572,6 +584,21 @@ public class SalonController
 
         participantManager.updateSalonParticipant( salonId, targetId,
                 target.vcsUsername, target.vcsPassword, SalonParticipantRecord.ROLE_PARTICIPANT );
+        try
+        {
+            ParticipantRecord requester = participantManager.findParticipant( targetId );
+            new Mailer( smtpConfig ).sendEmail( requester.email,
+                    "You've been approved to join " + salonId,
+                    "Your request to join the " + salonId + " Salon has been approved! Welcome!" );
+        }
+        catch (MessagingException e)
+        {
+            // Infrastructure/SMTP fault, not the requester's — approval already
+            // succeeded, so log loudly rather than fail the request.
+            log.log( Level.SEVERE, "handlePostApproveParticipant: failed to notify "
+                    + targetId + " of approval", e );
+        }
+
         ctx.json( "{\"success\":true}" );
     }
 

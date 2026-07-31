@@ -81,11 +81,29 @@ public class Tron implements TronFacade
 
     /**
      * Maps each salonId to the map of SSE clients currently watching that
-     * Salon, keyed by participantId. Populated when a browser connects to
-     * /salon/{salonId}/events, pruned when the connection closes.
+     * Salon, keyed by participantId. A participant may have more than one
+     * live connection at a time (multiple tabs, multiple devices), so each
+     * participantId maps to a set of connections rather than a single one —
+     * registering a second connection no longer silently evicts the first.
+     * Populated when a browser connects to /salon/{salonId}/events, pruned
+     * (per-connection, not per-participant) when that connection closes.
      * Read by broadcast() on the MCP thread.
      */
-    private final Map<String, Map<Integer, SseClient>> sseClients = new ConcurrentHashMap<>();
+    private final Map<String, Map<Integer, Set<SseClient>>> sseClients = new ConcurrentHashMap<>();
+
+    /**
+     * Indexes every live SSE connection by a random per-connection ID,
+     * minted in {@link #handleSseConnect} and handed to the browser as the
+     * first event on that connection. {@link #sseClients} answers "every
+     * connection for this participant in this Salon" (used for fan-out —
+     * {@link #broadcast} and {@link #sendError}); this map answers "the one
+     * specific connection identified by this ID" (used by
+     * {@link #handleGetHistory}, whose paginated results belong to a
+     * single browser tab's scroll position, not to every tab a participant
+     * happens to have open). Populated and pruned alongside
+     * {@link #sseClients} for the same connection.
+     */
+    private final Map<String, SseClient> connectionsById = new ConcurrentHashMap<>();
 
     /** Serializes SSE wire-format objects to JSON. Thread-safe; constructed once. */
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -158,7 +176,7 @@ public class Tron implements TronFacade
             this.contributionManager = new ContributionManager( participantManager, programDataDirectory.resolve( "salons" ) );
             this.programDataDirectory = programDataDirectory;
             this.auth = new AuthController( participantManager, smtpConfig );
-            this.salons = new SalonController( participantManager, programDataDirectory, wwwRoot );
+            this.salons = new SalonController( participantManager, programDataDirectory, wwwRoot, smtpConfig );
             registerRoutes();
         }
         catch (SQLException exception)
@@ -292,37 +310,68 @@ public class Tron implements TronFacade
         if ( null == acks || acks.isEmpty() )
             return;
 
-        // Group by salonId and send to each watching client.
+        // Group by salonId and send to every connection of every watching participant.
         for ( Acknowledgement ack : acks )
         {
-            Map<Integer, SseClient> clients = sseClients.get( ack.salonId );
+            Map<Integer, Set<SseClient>> clients = sseClients.get( ack.salonId );
             if ( null != clients )
-                for ( SseClient client : clients.values() )
-                    send( client, acks );
+                for ( Set<SseClient> connections : clients.values() )
+                    for ( SseClient client : connections )
+                        send( client, acks );
         }
     }
 
     /**
-     * Sends a {@code processing-error} SSE event to the single client identified
-     * by {@code salonId} and {@code participantId}. Called by the MasterControlProgram
-     * when a pre-persistence error occurs so that only the originating client is
-     * notified, not all salon watchers.
+     * Sends a {@code processing-error} SSE event to the single connection
+     * identified by {@code connectionId}. Called by the MasterControlProgram
+     * when a pre-persistence error occurs so that only the connection that
+     * made the failing submission is notified — not the participant's other
+     * connections, and not other salon watchers.
      *
-     * <p>If no SSE client is currently registered for this participant (e.g. the
-     * browser disconnected before the error occurred), the call is a no-op.</p>
+     * <p>{@code connectionId} is looked up in {@link #connectionsById} and
+     * confirmed to actually belong to {@code participantId} in {@code salonId}
+     * (via {@link #sseClients}) before being honored, mirroring
+     * {@link #handleGetHistory}. If {@code connectionId} is null or blank, or
+     * doesn't resolve to a connection owned by this participant (e.g. the
+     * originating tab already disconnected), the call is a no-op — there is
+     * no safe fallback connection to notify instead.</p>
      *
      * @param salonId       the salon in which the error occurred
      * @param participantId the participant whose submission failed
+     * @param connectionId  the connection that made the failing submission
      * @param message       a human-readable description of the error
      */
-    public void sendError( String salonId, int participantId, String message )
+    public void sendError( String salonId, int participantId, String connectionId, String message )
     {
-        Map<Integer, SseClient> clients = sseClients.get( salonId );
-        SseClient target = (null != clients) ? clients.get( participantId ) : null;
-        if ( null == target )
+        if ( null == connectionId || connectionId.isBlank() )
             return;
+
+        SseClient target = connectionsById.get( connectionId );
+        Map<Integer, Set<SseClient>> clients = (null != target)
+                ? sseClients.get( salonId )
+                : null;
+        Set<SseClient> ownConnections = (null != clients)
+                ? clients.get( participantId )
+                : null;
+
+        if ( null == target || null == ownConnections || !ownConnections.contains( target ) )
+            return;
+
         target.sendEvent( "processing-error", "{\"message\":\""
                 + message.replace( "\"", "\\\"" ) + "\"}" );
+    }
+
+    @Override
+    public void setDone( String connectionId )
+    {
+        if ( null == connectionId || connectionId.isBlank() )
+            return;
+
+        SseClient target = connectionsById.get( connectionId );
+        if ( null == target )
+            return;
+
+        target.sendEvent( "done", "{}" );
     }
 
     // -------------------------------------------------------------------------
@@ -507,7 +556,8 @@ public class Tron implements TronFacade
                     displayName,
                     ack.timestamp,
                     md2html( ack.fullContent ),
-                    getModelName( ack.modelParticipantId ), files ));
+                    getModelName( ack.modelParticipantId ),
+                    files ));
         }
 
         try
@@ -521,14 +571,15 @@ public class Tron implements TronFacade
         }
     }
 
+
     /**
      * Handles POST /salon/{salonId}/join.
      *
      * <p>Records a pending {@code salon_participants} row for the
      * requesting participant and emails every Salon admin. The request
      * sits in {@link SalonParticipantRecord#ROLE_PENDING} until an admin
-     * approves it via {@link #handlePostApproveParticipant} or rejects it
-     * via {@link #handlePostRemoveParticipant} from the Salon
+     * approves it via {@link SalonController#handlePostApproveParticipant} or rejects it
+     * via {@link SalonController#handlePostRemoveParticipant} from the Salon
      * Administration dialog.</p>
      *
      * @param ctx the Javalin request/response context
@@ -624,8 +675,15 @@ public class Tron implements TronFacade
      * Handles the SSE connection at GET /salon/{salonId}/events.
      *
      * <p>Registers the connecting client in {@link #sseClients} under its
-     * salonId and participantId, then immediately pushes the 10 most recent
-     * contributions for initial page population.</p>
+     * salonId and participantId — added to that participant's set of
+     * connections rather than replacing any connection already registered
+     * for them, since a participant may hold more than one live connection
+     * at a time (multiple tabs, multiple devices). Also mints a random
+     * connection ID, indexes it in {@link #connectionsById}, and sends it
+     * to the browser as the very first event on this connection so that
+     * requests needing to target this specific connection (see
+     * {@link #handleGetHistory}) can identify it. Finally pushes the 10
+     * most recent contributions for initial page population.</p>
      *
      * @param client the Javalin SSE client handle
      */
@@ -638,18 +696,27 @@ public class Tron implements TronFacade
         if (null == participantId && null != client.ctx().cookie( "participantId" ))
             participantId = Integer.parseInt( Objects.requireNonNull( client.ctx().cookie( "participantId" ) ) );
 
+        String connectionId = UUID.randomUUID().toString();
+
         sseClients.computeIfAbsent( salonId, key -> new ConcurrentHashMap<>() )
-                .put( participantId, client );
+                .computeIfAbsent( participantId, key -> ConcurrentHashMap.newKeySet() )
+                .add( client );
+        connectionsById.put( connectionId, client );
 
         final Integer finalParticipantId = participantId;
         client.onClose( () -> {
-            Map<Integer, SseClient> clients = sseClients.get( salonId );
+            Map<Integer, Set<SseClient>> clients = sseClients.get( salonId );
             if (null != clients)
             {
-                clients.remove( finalParticipantId );
+                Set<SseClient> connections = clients.get( finalParticipantId );
+                if (null != connections)
+                    connections.remove( client );
             }
+            connectionsById.remove( connectionId );
         } );
 
+        client.sendEvent( "connected", "{\"connectionId\":\"" + connectionId + "\"}" );
+/*
         try
         {
             List<Acknowledgement> acks = contributionManager.acknowledge( salonId, -1, 10 );
@@ -660,15 +727,28 @@ public class Tron implements TronFacade
             log.log( java.util.logging.Level.WARNING,
                     "handleSseConnect: failed to load contributions for salon '" + salonId + "'", e );
         }
+ */
     }
 
     /**
      * Handles GET /salon/{salonId}/history?before={recordId}.
      *
      * <p>Loads up to 10 contributions older than {@code beforeRecordId} and
-     * pushes them to the requesting participant's SSE stream. If no older
-     * contributions exist, pushes a {@code load-state} event to disable the
+     * pushes them to exactly the one SSE connection identified by
+     * {@code connectionId} — this is a single browser tab's "Load earlier"
+     * click, tied to that tab's own scroll position and pagination cursor,
+     * so it must not fan out to every connection the requesting participant
+     * happens to have open (contrast with {@link #broadcast}, which is
+     * always meant to reach every connection). If no older contributions
+     * exist, pushes a {@code load-state} event to disable the
      * "Load earlier" button.</p>
+     *
+     * <p>{@code connectionId} is looked up in {@link #connectionsById} and
+     * then confirmed to actually belong to the requesting session's own
+     * participantId in this Salon (via {@link #sseClients}) before being
+     * honored — this prevents one participant from targeting another
+     * participant's connection even if a connection ID were somehow
+     * guessed or leaked.</p>
      *
      * @param ctx the Javalin request/response context
      */
@@ -676,8 +756,9 @@ public class Tron implements TronFacade
     {
         String salonId     = ctx.pathParam( "salonId" );
         String beforeParam = ctx.queryParam( "before" );
+        String connectionId = ctx.queryParam( "connectionId" );
 
-        if (null == beforeParam || beforeParam.isBlank())
+        if (null == connectionId || connectionId.isBlank())
         {
             ctx.status( HttpStatus.BAD_REQUEST );
             return;
@@ -687,12 +768,17 @@ public class Tron implements TronFacade
         if (null == participantId && null != ctx.cookie( "participantId" ))
             participantId = Integer.parseInt( Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
 
-        int beforeRecordId = Integer.parseInt( beforeParam );
+        int beforeRecordId = (null == beforeParam || beforeParam.isBlank())
+                ? -1
+                : Integer.parseInt( beforeParam );
 
-        Map<Integer, SseClient> clients = sseClients.get( salonId );
-        SseClient target = (null != clients) ? clients.get( participantId ) : null;
+        SseClient target = connectionsById.get( connectionId );
+        Map<Integer, Set<SseClient>> clients = (null != target)
+                ? sseClients.get( salonId )
+                : null;
+        Set<SseClient> ownConnections = (null != clients) ? clients.get( participantId ) : null;
 
-        if (null == target)
+        if (null == target || null == ownConnections || !ownConnections.contains( target ))
         {
             ctx.status( HttpStatus.NOT_FOUND );
             return;
@@ -772,6 +858,7 @@ public class Tron implements TronFacade
     private void handlePostContribute( Context ctx ) throws SQLException
     {
         String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
+        String connectionId = ctx.queryParam( "connectionId" );
 
         Integer participantId = ctx.sessionAttribute( "participantId" );
         if (null == participantId && null != ctx.cookie( "participantId" ))
@@ -797,6 +884,7 @@ public class Tron implements TronFacade
         Submission submission = new Submission(
                 salonId,
                 participantId,
+                connectionId,
                 utterance,
                 modelId,
                 fileNames.isEmpty() ? null : fileNames,

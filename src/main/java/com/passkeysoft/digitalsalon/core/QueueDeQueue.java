@@ -89,11 +89,16 @@ public class QueueDeQueue implements Broadcaster
     }
 
     @Override
-    public void sendError( String salonId, int participantId, String message )
+    public void sendError( String salonId, int participantId, String connectionId, String message )
     {
-        tron.sendError( salonId, participantId, message );
+        tron.sendError( salonId, participantId, connectionId, message );
     }
 
+    @Override
+    public void setDone( String connectionId )
+    {
+        tron.setDone( connectionId );
+    }
     // -------------------------------------------------------------------------
     // Submit
     // -------------------------------------------------------------------------
@@ -118,6 +123,7 @@ public class QueueDeQueue implements Broadcaster
         if ( !queue.offer( submission ) )
         {
             tron.sendError( submission.salonId, submission.participantId,
+                    submission.connectionId,
                     "Server is busy — please try again in a moment." );
             return -1;
         }

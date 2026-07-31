@@ -14,6 +14,7 @@ import com.passkeysoft.digitalsalon.svn.FileStore;
 
 import java.io.IOException;
 import java.net.http.HttpClient;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -231,7 +232,7 @@ public class MasterControlProgram implements Runnable
                     "MasterControlProgram.processSubmission: acknowledge failed: "
                             + ex.getMessage() );
             queuer.sendError( submission.salonId, submission.participantId,
-                    ex.getMessage() );
+                    submission.connectionId, ex.getMessage() );
             return;
         }
         // If the submission also has a modelId send a new context to the selected model.
@@ -242,6 +243,10 @@ public class MasterControlProgram implements Runnable
         catch (ClientInstantiationException ignoreForNow )
         {
             // TODO: solve this problem at the very least we must record a scar
+        }
+        else
+        {
+            queuer.setDone( submission.connectionId );
         }
     }
 
@@ -274,15 +279,18 @@ public class MasterControlProgram implements Runnable
         if (null == sp)
             return null;
         Path salonDir = programDataDirectory.resolve( salonDirectory ).resolve( sp.salonId );
-        try ( FileStore fileReader = FileStore.build( salonDir, sp.vcsUsername, sp.vcsPassword ) )
+        String content = "";
+        try
         {
-            String content = fileReader.read( ".salon/" + className + ".md" );
-            if ( null == content )
-                content = fileReader.read( ".salon/default.md" );
-            else if (content.indexOf( '\r' ) >= 0)
+            content = Files.readString( salonDir.resolve(  className + ".md" ) );
+        } catch (IOException ignore ) {}    // couldn't read the file, just move on
+        if ( content.isBlank() ) try
+        {
+            content = Files.readString( salonDir.resolve( "default.md" ) );
+        } catch (IOException ignore ) {}    // ditto
+        if (content.indexOf( '\r' ) >= 0)
                 content = content.replace( "\r\n\r\n", "\n" );
-            return content;
-        }
+        return content;
     }
 
 
@@ -432,7 +440,7 @@ public class MasterControlProgram implements Runnable
 //            if (pair.assistantTurn.responseText)
             {
                 List<Acknowledgement> acks =
-                        contributionManager.acknowledge( submission.salonId, -1, 0 );
+                        contributionManager.acknowledge( submission.salonId, -1, 1 );
                 queuer.broadcast( acks );
             }
             ToolResultPart tr = pair.userTurn;
@@ -444,7 +452,7 @@ public class MasterControlProgram implements Runnable
                         null, null );
                 contributionManager.add( aiContribution );
                 List<Acknowledgement> acks =
-                        contributionManager.acknowledge( submission.salonId, -1, 0 );
+                        contributionManager.acknowledge( submission.salonId, -1, 1 );
                 queuer.broadcast( acks );
             }
         }

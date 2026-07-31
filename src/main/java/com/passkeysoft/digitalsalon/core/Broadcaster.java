@@ -32,5 +32,7 @@ public interface Broadcaster
      */
     void broadcast( List<Acknowledgement> acknowledgements );
 
-    void sendError( String salonId, int participantId, String message );
+    void sendError( String salonId, int participantId, String connectionId, String message );
+
+    void setDone( String connectionId );
 }
