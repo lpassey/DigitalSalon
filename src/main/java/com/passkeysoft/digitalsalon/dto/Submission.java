@@ -18,16 +18,21 @@ import java.util.List;
 public class Submission
 {
     /**
-     * The Salon this contribution belongs to. Used by the MCP to route
-     * the submission to the correct ContributionManager.
-     */
-    public final String salonId;
-
-    /**
      * The participant submitting this contribution. Must correspond to
      * a registered participant in the ParticipantManager.
      */
     public final int participantId;
+
+    /**
+     * The connection identifier that this contributiont arrived on.
+     */
+    public final String connectionId;
+
+    /**
+     * The Salon this contribution belongs to. Used by the MCP to route
+     * the submission to the correct ContributionManager.
+     */
+    public final String salonId;
 
     /**
      * The natural language text of the contribution. May be null if
@@ -54,9 +59,9 @@ public class Submission
      * submission.
      */
     public final String customInstruction;
-    
+
     public final boolean useWebSearch;
-    
+
     /**
      * Constructs a PendingSubmission with all parameters.
      *
@@ -69,6 +74,7 @@ public class Submission
      */
     public Submission( String salonId,
                               int    participantId,
+                              String connectionId,
                               String utterance,
                               String modelName,
                               List<String> fileNames,
@@ -77,10 +83,11 @@ public class Submission
     {
         this.salonId           = salonId;
         this.participantId     = participantId;
+        this.connectionId      = connectionId;
         this.utterance         = utterance;
         this.modelId           = modelName;
-        this.fileNames          = fileNames;
-        this.useWebSearch       = useWebSearch;
+        this.fileNames         = fileNames;
+        this.useWebSearch      = useWebSearch;
         this.customInstruction = customInstruction;
     }
 }
