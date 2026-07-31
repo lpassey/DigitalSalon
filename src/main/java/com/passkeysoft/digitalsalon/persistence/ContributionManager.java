@@ -744,7 +744,12 @@ public class ContributionManager
         {
             sql = "SELECT * FROM contributions ORDER BY record_id DESC LIMIT 1";
             List<ContributionRecord> r = record.findWhere( sql );
-            startRecordId = r.getFirst().recordId;
+            if (!r.isEmpty())
+                startRecordId = r.getFirst().recordId;
+            else
+            {
+                // No entries whatsoever. Now what?
+            }
         }
         else
             startRecordId--;
