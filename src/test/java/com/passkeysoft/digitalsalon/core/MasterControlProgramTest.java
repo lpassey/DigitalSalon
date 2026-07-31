@@ -62,6 +62,7 @@ public class MasterControlProgramTest
 
     static final String SALON_ID    = "test-salon-shared";
     static int PARTICIPANT_ID = 10;
+    static String CONNECTION_ID ="some random string";
     static public int MODEL_ID    = 11;
 
     // -------------------------------------------------------------------------
@@ -108,9 +109,14 @@ public class MasterControlProgramTest
         }
 
         @Override
-        public void sendError( String salonId, int participantId, String message )
+        public void sendError( String salonId, int participantId, String connectionId, String message )
         {
             lastErrorMessage = message;
+        }
+
+        @Override
+        public void setDone( String connectionId )
+        {
         }
 
         @Override
@@ -148,6 +154,7 @@ public class MasterControlProgramTest
 
         // and model type and participantId.
         MODEL_ID = pm.addModel(  MODEL_CLAUDE, "MockAIClient", ENDPOINT, ANTHROPIC_FILES_ENDPOINT );
+        pm.updateModelInstructions( MODEL_ID, Path.of("default.md" ));
         PARTICIPANT_ID = pm.registerHumanParticipant( "alice-ashford", "password",
                 "Alice Ashford", "alice@example.com", null, "HUMAN" );
         pm.addParticipantModel( PARTICIPANT_ID, MODEL_CLAUDE, "", API_KEY, true );
@@ -167,7 +174,7 @@ public class MasterControlProgramTest
     {
         mcp = new MasterControlProgram(
                 PROGRAM_DATA_DIR,
-                "salons");
+                "salons", null, null );
 
         pm = new ParticipantManager( PROGRAM_DATA_DIR );
 
@@ -189,6 +196,7 @@ public class MasterControlProgramTest
         Submission submission = new Submission(
                 SALON_ID,
                 PARTICIPANT_ID,
+                CONNECTION_ID,
                 "Does the sorting algorithm exhibit morphogenetic properties?",
                 null,   // no model invocation
                 null,   // no file
@@ -214,6 +222,7 @@ public class MasterControlProgramTest
         Submission submission = new Submission(
                 SALON_ID,
                 PARTICIPANT_ID,
+                CONNECTION_ID,
                 "A follow-up observation about the methodology.",
                 null,
                 null,
@@ -239,6 +248,7 @@ public class MasterControlProgramTest
         Submission submission = new Submission(
                 SALON_ID,
                 PARTICIPANT_ID,
+                CONNECTION_ID,
                 "Claude, please assess the falsifiability of the main claim.",
                 MODEL_CLAUDE,
                 null,
@@ -300,6 +310,7 @@ public class MasterControlProgramTest
         mcp.processSubmission( new Submission(
                 SALON_ID,
                 PARTICIPANT_ID,
+                CONNECTION_ID,
                 "A contribution with no model request.",
                 null,
                 null,
@@ -331,6 +342,7 @@ public class MasterControlProgramTest
         mcp.processSubmission( new Submission(
                 SALON_ID,
                 PARTICIPANT_ID,
+                CONNECTION_ID,
                 "Claude, what do you make of this?",
                 MODEL_CLAUDE,
                 null,
@@ -367,6 +379,7 @@ public class MasterControlProgramTest
         mcp.processSubmission( new Submission(
                 SALON_ID,
                 9,
+                CONNECTION_ID,
                 "This participant has no model association.",
                 "unknown",
                 null,
@@ -400,6 +413,7 @@ public class MasterControlProgramTest
             mcp.processSubmission( new Submission(
                     SALON_ID,
                     PARTICIPANT_ID,
+                    CONNECTION_ID,
                     "Claude, assess this claim.",
                     MODEL_CLAUDE,
                     null,
@@ -436,6 +450,7 @@ public class MasterControlProgramTest
         mcp.processSubmission( new Submission(
                 SALON_ID,
                 PARTICIPANT_ID,
+                CONNECTION_ID,
                 "Claude, evaluate this claim.",
                 MODEL_CLAUDE,
                 null,
@@ -477,6 +492,7 @@ public class MasterControlProgramTest
         mcp.processSubmission( new Submission(
                 SALON_ID,
                 PARTICIPANT_ID,
+                CONNECTION_ID,
                 "Claude, read appendix-a.pdf.",
                 MODEL_CLAUDE,
                 null,
@@ -513,6 +529,7 @@ public class MasterControlProgramTest
         int depth = qdq.submit( new Submission(
                 SALON_ID,
                 PARTICIPANT_ID,
+                CONNECTION_ID,
                 "A submission dispatched via the queue.",
                 null,
                 null,
@@ -549,14 +566,16 @@ public class MasterControlProgramTest
         QueueDeQueue qdq = new QueueDeQueue( 1, new MockTron(), mcp );
 
         int firstDepth = qdq.submit( new Submission(
-                SALON_ID, PARTICIPANT_ID, "First — fills the queue.",
+                SALON_ID, PARTICIPANT_ID,
+                CONNECTION_ID, "First — fills the queue.",
                 null, null, false, null ) );
 
         assertEquals( 1, firstDepth,
                 "First submit must return queue depth of 1" );
 
         int secondDepth = qdq.submit( new Submission(
-                SALON_ID, PARTICIPANT_ID, "Second — queue already full.",
+                SALON_ID, PARTICIPANT_ID,
+                CONNECTION_ID, "Second — queue already full.",
                 null, null, false, null ) );
 
         assertEquals( -1, secondDepth,
@@ -577,7 +596,8 @@ public class MasterControlProgramTest
         QueueDeQueue qdq = new QueueDeQueue( 3, new MockTron(), mcp );
 
         Submission submission = new Submission(
-                SALON_ID, PARTICIPANT_ID, "Depth test.",
+                SALON_ID, PARTICIPANT_ID,
+                CONNECTION_ID, "Depth test.",
                 null, null, false, null );
 
         assertEquals( 1, qdq.submit( submission ),
@@ -634,9 +654,12 @@ public class MasterControlProgramTest
         mcpThread.setDaemon( true );
         mcpThread.start();
 
-        qdq.submit( new Submission( SALON_ID, PARTICIPANT_ID, "First.",  null, null, false, null ) );
-        qdq.submit( new Submission( SALON_ID, PARTICIPANT_ID, "Second.", null, null, false, null ) );
-        qdq.submit( new Submission( SALON_ID, PARTICIPANT_ID, "Third.",  null, null, false, null ) );
+        qdq.submit( new Submission( SALON_ID, PARTICIPANT_ID,
+                CONNECTION_ID, "First.",  null, null, false, null ) );
+        qdq.submit( new Submission( SALON_ID, PARTICIPANT_ID,
+                CONNECTION_ID, "Second.", null, null, false, null ) );
+        qdq.submit( new Submission( SALON_ID, PARTICIPANT_ID,
+                CONNECTION_ID, "Third.",  null, null, false, null ) );
 
         assertTrue( broadcastLatch.await( 10, TimeUnit.SECONDS ),
                 "All three broadcasts must complete within 10 seconds" );
