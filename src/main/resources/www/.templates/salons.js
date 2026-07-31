@@ -145,7 +145,12 @@ const keyInputs = document.querySelectorAll('#api-key-list input[data-original]'
       if (input.value.trim() === '')
       {
         input.value = input.dataset.original;
+        editProfileState.hasKeyModifications = keyFieldsAreDirty();
+        updateSaveButton();
       }
+    });
+    input.addEventListener('input', function ()
+    {
       editProfileState.hasKeyModifications = keyFieldsAreDirty();
       updateSaveButton();
     });
