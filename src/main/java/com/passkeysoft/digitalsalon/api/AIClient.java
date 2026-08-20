@@ -427,6 +427,8 @@ public abstract class AIClient
      */
     protected abstract String getEndpointUrl( String modelName, String apiKey );
 
+//    protected abstract int flushCache( );
+
     /**
      * Translates a generic {@link AIRequest} and a {@link GenerationConfig}
      * into the provider's JSON wire-format request body.
@@ -438,13 +440,54 @@ public abstract class AIClient
      * @param apiKey           the provider API key
      * @return the provider-specific JSON request body string
      */
-    protected abstract String
+    protected
+//    abstract
+    String
     buildRequestBody( AIRequest        aiRequest,
             GenerationConfig generationConfig,
             String           modelName,
             int              modelParticipantId,
             String           apiKey,
-            FileStore        fileStore );
+            FileStore        fileStore )
+    {
+        // Step 1: Walk exchanges, routing model-role turns directly and
+        // accumulating user-role turns in a cache for collapse.
+        // File references and tool results from cached exchanges are
+        // accumulated separately so Gemini can read the actual content.
+        List<Exchange>      exchangeCache   = new ArrayList<>();
+
+        // Tracks tool call IDs issued by the target model in this request.
+        // Used to determine whether a ToolResultPart should be emitted
+        // natively or go into the XML narrative.
+        Set<String> nativeToolCallIds = new HashSet<>();
+
+        // Turn 0: pre-scan the last exchange for a FileReferencePart and inject
+        // file content as the very first message, before all conversation history.
+        // This maximises attention-span visibility (selective amnesia pattern).
+        Exchange ultimateExchange = aiRequest.exchanges.getLast();
+        for (Part part : ultimateExchange.parts )
+        {
+            if (part instanceof FileReferencePart fileRef)
+            {
+                byte[] fileBytes =
+                        fileStore.readBytes( fileRef.localFilePath );
+//                addFileToContext( this, fileBytes, fileRef.localFilePath, fileRef.mimeType )
+            }
+        }
+        // Step 2. Walk through every exchange and build a list of messages for each.
+        for ( Exchange exchange : aiRequest.exchanges.subList( 0, aiRequest.exchanges.size() - 1 ) )
+        {
+            ROLE role = projectRole( exchange, modelParticipantId );
+
+            if ( ROLE.assistant.equals( role ))
+            {
+                // Flush accumulated user-role cache before this assistant turn.
+//                flushCache();
+            }
+        }
+        return null;
+//        return toJson( request );
+    }
 
     /**
      * Builds the provider HTTP request from a serialized request body.
@@ -546,18 +589,50 @@ public abstract class AIClient
     // Protected helpers
     // -------------------------------------------------------------------------
 
+    protected enum ROLE { user, assistant, system }
+
     /**
-     * Reads the raw bytes of a file referenced by a salon-relative path of
-     * the form {@code "{salonId}/{filename}"}. Constructs a {@link FileStore}
-     * rooted at {@code {programDataDirectory}/salons/{salonId}} and reads
-     * the remainder of the path from it.
-     *
-     * <p>Returns null if the file cannot be read for any reason. Never throws.</p>
-     *
-     * @param localFilePath  the salon-relative path; must contain at least two
-     *                       components (salonId and filename)
-     * @return the file bytes, or null on any failure
-     */
+         * Projects the Chat Completions role for an Exchange.
+         *
+         * <p>{@link AiResponsePart} or {@link ToolCallPart} with matching
+         * {@code participantId} / {@code modelId} → {@code "assistant"}.
+         * Everything else → {@code "user"} (collapsed into the transcript).</p>
+         *
+         * <p>Note: {@link ToolCallPart#participantId} equals {@code modelId}
+         * per §4.25. The ownership check uses {@code participantId} directly —
+         * see the comment in GeminiClient.projectRole() for the full explanation
+         * of why modelId is not used here.</p>
+         *
+         * @param exchange      the Exchange to project a role for
+         * @param targetModelId the model being invoked
+         * @return {@code "assistant"} or {@code "user"}
+         */
+        ROLE projectRole( Exchange exchange, int targetModelId )
+        {
+            for ( Part part : exchange.parts )
+            {
+                if ( part instanceof AiResponsePart aiPart
+                        && targetModelId == aiPart.participantId )
+                    return ROLE.assistant;
+                if ( part instanceof ToolCallPart tcp
+                        && targetModelId == tcp.participantId )
+                    return ROLE.assistant;
+            }
+            return ROLE.user;
+        }
+
+        /**
+         * Reads the raw bytes of a file referenced by a salon-relative path of
+         * the form {@code "{salonId}/{filename}"}. Constructs a {@link FileStore}
+         * rooted at {@code {programDataDirectory}/salons/{salonId}} and reads
+         * the remainder of the path from it.
+         *
+         * <p>Returns null if the file cannot be read for any reason. Never throws.</p>
+         *
+         * @param localFilePath  the salon-relative path; must contain at least two
+         *                       components (salonId and filename)
+         * @return the file bytes, or null on any failure
+         */
     protected byte[] readFileBytes( String localFilePath,
             FileStore fileStore )
     {
