@@ -1517,40 +1517,7 @@ public class OpenAiClient extends AIClient
             //   "properties": { "path": { "type": "string",
             //                             "description": "..." } },
             //   "required": [ "path" ] }
-            Map<String, Object> parameters;
-            if ( td.arguments != null )
-            {
-                parameters = new LinkedHashMap<>();
-                parameters.put( "type", "object" );
-
-                if (   td.arguments.parameters != null
-                        && !td.arguments.parameters.isEmpty() )
-                {
-                    Map<String, Object> properties = new LinkedHashMap<>();
-                    for ( Map.Entry<String, ToolDefinition.InputSchema.ParameterDescriptor>
-                            entry : td.arguments.parameters.entrySet() )
-                    {
-                        Map<String, String> propDef = new LinkedHashMap<>();
-                        propDef.put( "type", entry.getValue().type );
-                        if (   entry.getValue().description != null
-                                && !entry.getValue().description.isBlank() )
-                            propDef.put( "description", entry.getValue().description );
-                        properties.put( entry.getKey(), propDef );
-                    }
-                    parameters.put( "properties", properties );
-                }
-
-                if (   td.arguments.required != null
-                        && !td.arguments.required.isEmpty() )
-                    parameters.put( "required", td.arguments.required );
-            }
-            else
-            {
-                // No schema defined — emit minimal object schema.
-                parameters = Map.of( "type", "object", "properties", Map.of() );
-            }
-
-            tools.add( new ChatTool( td.name, td.description, parameters ) );
+            tools.add( new ChatTool( td.name, td.description, null ) );
         }
         return tools;
     }

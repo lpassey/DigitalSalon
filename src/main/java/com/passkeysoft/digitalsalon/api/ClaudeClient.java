@@ -10,16 +10,17 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.passkeysoft.digitalsalon.dto.*;
 
 import com.passkeysoft.digitalsalon.svn.FileStore;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
-import java.util.logging.Logger;
 
 import static com.passkeysoft.digitalsalon.api.ClaudeClient.ClaudeBlock.text;
 import static com.passkeysoft.digitalsalon.api.MimeTypeDetector.isText;
@@ -148,7 +149,8 @@ import static com.passkeysoft.digitalsalon.dto.GenerationConfig.ToolChoice.NONE;
 @SuppressWarnings("StringBufferReplaceableByString")
 public class ClaudeClient extends AIClient
 {
-    private Logger log;
+//    enum ROLE { user, assistant }
+
     // =========================================================================
     // Wire-format inner classes &mdash; declared before fields per §4.19
     // =========================================================================
@@ -457,7 +459,11 @@ public class ClaudeClient extends AIClient
         public String   description;
 
         @JsonProperty( "input_schema" )
-        public ToolDefinition.InputSchema inputSchema;
+        public JsonNode inputSchema;
+
+        @JsonProperty( "output_schema" )
+        public JsonNode outputSchema;
+
 
         ClaudeTool() {}
     }
@@ -819,8 +825,8 @@ public class ClaudeClient extends AIClient
         // accumulating user-role turns in a cache for XML collapse.
         // File references from cached exchanges are accumulated separately
         // so Claude receives native document blocks alongside the XML narrative.
-        List<Exchange>          exchangeCache = new ArrayList<>();
-        List<ClaudeBlock>       docBlockCache = new ArrayList<>();
+        List<Exchange>      exchangeCache = new ArrayList<>();
+        List<ClaudeBlock>   docBlockCache = new ArrayList<>();
         List<ClaudeMessage> messages = new ArrayList<>();
 
         // Tracks tool call IDs issued by the target model in this request.
@@ -876,15 +882,17 @@ public class ClaudeClient extends AIClient
                 }
             }
         }
+        /* special for claude, because it can't be trusted to follow system instructions. */
         if ( null != generationConfig && !generationConfig.systemInstructions.isEmpty() )
             messages.addAll( ensureInitExchange(
                     apiKey, modelId, generationConfig.systemInstructions ) );
 
+
         for ( Exchange exchange : aiRequest.exchanges.subList( 0, aiRequest.exchanges.size() - 1 ) )
         {
-            String role = projectRole( exchange, modelParticipantId );
+            ROLE role = projectRole( exchange, modelParticipantId );
 
-            if ( "assistant".equals( role ) )
+            if ( ROLE.assistant.equals( role ) )
             {
                 // Flush accumulated user-role cache before this assistant turn.
                 flushCache( exchangeCache, docBlockCache, messages );
@@ -893,7 +901,9 @@ public class ClaudeClient extends AIClient
                 // identified as native when encountered later.
                 for ( Part part : exchange.parts )
                 {
-                    if ( part instanceof ToolCallPart tc && tc.toolCallId != null )
+                    if (   part instanceof ToolCallPart tc
+                        && tc.toolCallId != null
+                        && tc.participantId == modelParticipantId )
                         nativeToolCallIds.add( tc.toolCallId );
                 }
 
@@ -937,8 +947,23 @@ public class ClaudeClient extends AIClient
             messages.add( new ClaudeMessage( "assistant",
                     List.of( text( "[SYSTEM: Context reconstructed. Awaiting next contribution.]" ) ) ) );
         }
-        exchangeCache.add( ultimateExchange );
+        if (  ultimateExchange.parts.getFirst() instanceof ToolResultPart tr
+                && nativeToolCallIds.contains( tr.toolCallId ) )
+        {
+            // The matching tool call was made by this model &mdash;
+            // emit the result natively to avoid double-billing
+            // for potentially large tool result content.
+            // The exchange is NOT added to the XML cache.
+            docBlockCache.add( ClaudeBlock.toolResult(
+                    tr.toolCallId, tr.resultJson ) );
+        }
+        else
+        {
+            exchangeCache.add( ultimateExchange );
+        }
         flushCache( exchangeCache, docBlockCache, messages );
+
+
         // Step 2: Ensure the first message is user role.
         if ( messages.isEmpty() )
         {
@@ -967,13 +992,13 @@ public class ClaudeClient extends AIClient
                 : DEFAULT_MAX_TOKENS;
 
             // System instruction goes at the top level, not as a message.
-            request.system = new ArrayList<>();
-            if (!generationConfig.systemInstructions.isEmpty())
-            {
-                generationConfig.systemInstructions.forEach( instruction -> {
-                    request.system.add( text( instruction) );
-                } );
-            }
+//            request.system = new ArrayList<>();
+//            if (!generationConfig.systemInstructions.isEmpty())
+//            {
+//                generationConfig.systemInstructions.forEach( instruction -> {
+//                    request.system.add( text( instruction) );
+//                } );
+//            }
 
             // Sampling parameters.
             request.temperature = generationConfig.temperature;
@@ -1015,10 +1040,224 @@ public class ClaudeClient extends AIClient
                         + "an alternative source for the same content." );
             }
             // Tool choice policy.
-            if (generationConfig.toolChoice != null && !generationConfig.toolChoice.equals( NONE ) )
+            if (   generationConfig.toolChoice != null
+                && !generationConfig.toolChoice.equals( NONE ) )
+            {
                 request.toolChoice = buildToolChoice( generationConfig );
+            }
+            request.system = new ArrayList<>();
+            if (!generationConfig.systemInstructions.isEmpty())
+                generationConfig.systemInstructions.forEach(
+                        instruction -> request.system.add( text( instruction ) ) );
         }
         return toJson( request );
+    }
+
+
+    // Returns {mergedText, overlapLengthAsString}; overlapLength is -1 if no overlap found.
+    private static String[] tryMerge( String a, String b )
+    {
+        NormalizedText normA = normalize( a );
+        NormalizedText normB = normalize( b );
+
+        int[] match = longestCommonSubstring( normA.text, normB.text );
+        int matchLength = match[ 0 ];
+
+        if (matchLength == 0)
+        {
+            return new String[] { a + " " + b, "-1" };
+        }
+
+        int startA = match[ 1 ];
+        int startB = match[ 2 ];
+
+        int origStartA = normA.origIndex[ startA ];
+        int origEndA = normA.origIndex[ startA + matchLength - 1 ] + 1;
+        int origStartB = normB.origIndex[ startB ];
+        int origEndB = normB.origIndex[ startB + matchLength - 1 ] + 1;
+
+        String prefixA = a.substring( 0, origStartA );
+        String suffixA = a.substring( origEndA );
+        String prefixB = b.substring( 0, origStartB );
+        String suffixB = b.substring( origEndB );
+
+        String sharedText = (origEndA - origStartA >= origEndB - origStartB)
+                ? a.substring( origStartA, origEndA )
+                : b.substring( origStartB, origEndB );
+
+        // Prefer whichever prefix/suffix is longer, on the assumption that a
+        // shorter (possibly empty) one just means that string starts/ends at
+        // the shared text rather than carrying extra context.
+        String chosenPrefix = prefixA.length() >= prefixB.length() ? prefixA : prefixB;
+        String chosenSuffix = suffixA.length() >= suffixB.length() ? suffixA : suffixB;
+
+        return new String[] { chosenPrefix + sharedText + chosenSuffix, String.valueOf( matchLength ) };
+    }
+
+    // Standard O(n*m) DP longest-common-substring; returns {length, startInX, startInY}.
+    private static int[] longestCommonSubstring( String x, String y )
+    {
+        int[][] table = new int[ x.length() + 1 ][ y.length() + 1 ];
+        int bestLength = 0, bestEndX = 0, bestEndY = 0;
+
+        for (int i = 1; i <= x.length(); i++)
+        {
+            for (int j = 1; j <= y.length(); j++)
+            {
+                if (x.charAt( i - 1 ) == y.charAt( j - 1 ))
+                {
+                    table[ i ][ j ] = table[ i - 1 ][ j - 1 ] + 1;
+                    if (table[ i ][ j ] > bestLength)
+                    {
+                        bestLength = table[ i ][ j ];
+                        bestEndX = i;
+                        bestEndY = j;
+                    }
+                }
+            }
+        }
+
+        return new int[] { bestLength, bestEndX - bestLength, bestEndY - bestLength };
+    }
+
+//    private static int overlapLength( String head, String tail )
+//    {
+//        int max = Math.min( head.length(), tail.length() );
+//        for (int len = max; len > 0; len--)
+//        {
+//            if (head.regionMatches( head.length() - len, tail, 0, len )) return len;
+//        }
+//        return 0;
+//    }
+
+    // Builds a normalized (lowercased, quote-unified, hyphen-linebreak-collapsed,
+    // whitespace-collapsed) copy of the string, with an index map back to the
+    // original string's character positions.
+    private static NormalizedText normalize( String original )
+    {
+        StringBuilder normalized = new StringBuilder();
+        List< Integer > origIndexList = new ArrayList<>();
+
+        int i = 0;
+        while (i < original.length())
+        {
+            char c = original.charAt( i );
+
+            if ('-' == c && i + 1 < original.length() && Character.isWhitespace( original.charAt( i + 1 ) ))
+            {
+                int j = i + 1;
+                while (j < original.length() && Character.isWhitespace( original.charAt( j ) ))
+                {
+                    j++;
+                }
+                i = j;
+                continue;
+            }
+
+            char normalizedChar = Character.toLowerCase( unifyPunctuation( c ) );
+
+            if (Character.isWhitespace( normalizedChar ))
+            {
+                normalizedChar = ' ';
+                if (!normalized.isEmpty() && ' ' == normalized.charAt( normalized.length() - 1 ))
+                {
+                    i++;
+                    continue;
+                }
+            }
+
+            normalized.append( normalizedChar );
+            origIndexList.add( i );
+            i++;
+        }
+
+        int[] origIndex = new int[ origIndexList.size() ];
+        for (int k = 0; k < origIndex.length; k++)
+        {
+            origIndex[ k ] = origIndexList.get( k );
+        }
+
+        return new NormalizedText( normalized.toString(), origIndex );
+    }
+
+    private static char unifyPunctuation( char c )
+    {
+        if ('\u2018' == c || '\u2019' == c) return '\'';
+        if ('\u201C' == c || '\u201D' == c) return '"';
+        return c;
+    }
+
+    private static final class NormalizedText
+    {
+        final String text;
+        final int[] origIndex;
+
+        NormalizedText( String text, int[] origIndex )
+        {
+            this.text = text;
+            this.origIndex = origIndex;
+        }
+    }
+
+    public static String mergeWithOverlap( String textA, String textB )
+    {
+        List< String > fragments = new ArrayList<>();
+        splitOnEllipsis( textA, fragments );
+        splitOnEllipsis( textB, fragments );
+
+        while (fragments.size() > 1)
+        {
+            int bestI = -1, bestJ = -1, bestOverlap = -1;
+            String bestMerged = null;
+
+            for (int i = 0; i < fragments.size(); i++)
+            {
+                for (int j = 0; j < fragments.size(); j++)
+                {
+                    if (i == j) continue;
+
+                    String[] result = tryMerge( fragments.get( i ), fragments.get( j ) );
+                    int overlapScore = Integer.parseInt( result[ 1 ] );
+                    if (overlapScore > bestOverlap)
+                    {
+                        bestOverlap = overlapScore;
+                        bestI = i;
+                        bestJ = j;
+                        bestMerged = result[ 0 ];
+                    }
+                }
+            }
+
+            if (bestOverlap <= 0) break;
+
+            List< String > next = new ArrayList<>();
+            for (int k = 0; k < fragments.size(); k++)
+            {
+                if (k != bestI && k != bestJ) next.add( fragments.get( k ) );
+            }
+            next.add( bestMerged );
+            fragments = next;
+        }
+
+        StringBuilder joined = new StringBuilder();
+        for (String fragment : fragments)
+        {
+            if (!joined.isEmpty())
+                joined.append( " " );
+            joined.append( fragment );
+        }
+        return joined.toString();
+    }
+
+    private static void splitOnEllipsis( String input, List< String > fragments )
+    {
+        for (String piece : input.split( "\\.\\.\\." ))
+        {
+            if (!piece.trim().isEmpty())
+            {
+                fragments.add( piece.trim() );
+            }
+        }
     }
 
     // Replaces the existing block-iteration loop in parseResponse().
@@ -1029,12 +1268,11 @@ public class ClaudeClient extends AIClient
             String responseId,
             ClaudeUsage usage,
             FileStore fileStore )
-            throws JsonProcessingException
     {
         String thoughtSignature = null;
         List<AIResponsePair> pairs    = new ArrayList<>();
         StringBuilder        preamble = new StringBuilder();
-        List<ClaudeCitation> allCitations = new ArrayList<>();
+        //        List<ClaudeCitation> allCitations = new ArrayList<>();
 
         int i = 0;
 
@@ -1046,23 +1284,61 @@ public class ClaudeClient extends AIClient
                 i++;
                 continue;
             }
+            if (null != block.toolUseId)
+            {
+                ToolResultPart userTurn;
+                // This is a response to an earlier tool use. find it and add this block.
+                for (AIResponsePair pair : pairs)
+                {
+                    if (block.toolUseId.equals( pair.assistantTurn.toolCallId ))
+                    {
+                        switch (pair.assistantTurn.toolName)
+                        {
+                            case "code_execution" -> userTurn = buildCodeExecutionResultPart( block,
+                                    modelParticipantId,
+                                    modelId, fileStore );
+                            case "web_fetch" ->
+                                    userTurn = buildWebFetchResultPart( block, modelParticipantId,
+                                            modelId,
+                                            fileStore );
+                            case "web_search" ->
+                                    userTurn =
+                                        buildWebSearchResultPart( block,  preamble, modelParticipantId, modelId, fileStore );
+                            default -> userTurn = null; // make this real
+                        }
+                        pair.userTurn = userTurn;
+                        break;
+                    }
 
-            switch ( block.type )
+                    // the matching assistant.
+                }
+            }
+            else switch ( block.type )
             {
                 case "text" ->
                 {
                     if ( null != block.citations )
                     {
-                        block.citations.getFirst().text = block.text;
-                        allCitations.addAll( block.citations );
+                        // special block.
+                        // start by adding the text as a blockquote.
+                        ClaudeCitation cite = block.citations.getFirst();
+                        String cited = cite.citedText;
+//                        if (cited.endsWith( "..." ))
+//                        {
+//                            cited = cited.substring( 0, cited.length() - 3 ).stripTrailing();
+//                        }
+
+                        preamble.append( "\n\n> " ).append( mergeWithOverlap( block.text,  cited ));
+                        preamble.append( " [" ).append( cite.title ).append( "] (" );
+                        preamble.append( cite.url ).append( ")\n" );
+//                        allCitations.addAll( block.citations );
                     }
-                    if ( null != block.text )
+                    else if ( null != block.text )
                     {
                         if ( !preamble.isEmpty() )
                             preamble.append( "\n" );
                         preamble.append( block.text );
                     }
-                    i++;
                 }
                 case "thinking" ->
                 {
@@ -1070,13 +1346,16 @@ public class ClaudeClient extends AIClient
                     // The thinking text itself is not included in responseText.
                     if ( block.signature != null )
                         thoughtSignature = block.signature;
-                    i++;
                 }
                 case "server_tool_use" ->
                 {
-                    i = handleServerTool( blocks, i, preamble,
-                            modelParticipantId, modelId, pairs, fileStore );
+                    AIResponse assistantTurn = AIResponse.forToolCalls(
+                            modelParticipantId, modelId,
+                            block.id, block.name, toJson( block.input ),
+                            preamble.isEmpty() ? null : preamble.toString(),
+                            null, null, 0, 0, 0 );
                     preamble.setLength( 0 );
+                    pairs.add( new AIResponsePair( assistantTurn, null ) );
                 }
                 case "tool_use" ->
                 {
@@ -1097,11 +1376,11 @@ public class ClaudeClient extends AIClient
                             return pairs;       // tool use must be last.
                         }
                     }
-                    i++;
                 }
-                default -> i++;   // skip tool_result and code_execution_tool_result
+//                default -> i++;   // skip tool_result and code_execution_tool_result
                 // at top level — consumed inside handleServerTool
             }
+            i++;
         }
 
         // Whatever text accumulated after the last tool exchange is the final response.
@@ -1112,21 +1391,6 @@ public class ClaudeClient extends AIClient
                 thoughtSignature, responseId, usage.inputTokens, usage.outputTokens, usage.cacheReadInputTokens );
         pairs.add( new AIResponsePair( finalResponse, null ));
         pairs = collapseWebSearch( pairs );     // This removes the web_search tool pair, and adds the sources to the grounding data.
-
-        // Build supported-claims section from citations collected across all text blocks.
-        if ( !allCitations.isEmpty() )
-        {
-            StringBuilder claims = new StringBuilder( finalResponse.groundingMetadata )
-                    .append( "\n**Supported claims:**\n" );
-            for ( ClaudeCitation c : allCitations )
-            {
-                // TODO: When we want advanced summaries of search results, this is
-                //  where to put them.
-                claims.append( "- \"" ).append( c.text ).append( "\" \u2014 [" )
-                        .append( c.title ).append( "](" ).append( c.url ).append( ")\n" );
-            }
-            finalResponse.groundingMetadata = claims.toString();
-        }
         return pairs;
      }
 
@@ -1207,8 +1471,7 @@ public class ClaudeClient extends AIClient
 
         // Use forward slashes in the stored path for cross-platform consistency.
         String localPath = "fetch/" + baseName + "." + ext;
-
-             fileStore.write( Path.of( localPath ), data );
+        fileStore.write( Path.of( localPath ), data );
 
         // Metadata only — raw content is in the FileStore, not in the database record.
         Map<String, Object> meta = new LinkedHashMap<>();
@@ -1277,7 +1540,8 @@ public class ClaudeClient extends AIClient
     }
 
 
-    private ToolResultPart buildWebSearchResultPart( ClaudeBlock resultBlock, int modelParticipantId,
+    private ToolResultPart buildWebSearchResultPart( ClaudeBlock resultBlock, StringBuilder preamble,
+            int modelParticipantId,
             String modelId, FileStore fileStore )
     {
         List<ClaudeCitation> results = MAPPER.convertValue(
@@ -1290,7 +1554,7 @@ public class ClaudeClient extends AIClient
         try
         {
             contents = MAPPER.writeValueAsString( results );
-       }
+        }
         catch (JsonProcessingException e)
         {
             contents = resultBlock.content.toString();
@@ -1299,9 +1563,12 @@ public class ClaudeClient extends AIClient
                 "web_search_tool_result", resultBlock.toolUseId, contents, false  );
     }
 
+    /* DEAD CODE retained in case it may need to be revived.
+
+
     // Returns the index of the first unconsumed block after this tool exchange.
     // Builds one AIResponsePair and appends it to pairs.
-    private int handleServerTool( List<ClaudeBlock> blocks,
+    private void handleServerTool( List<ClaudeBlock> blocks,
             int startIndex,
             StringBuilder preamble,
             int modelParticipantId,
@@ -1309,11 +1576,12 @@ public class ClaudeClient extends AIClient
             List<AIResponsePair> pairs, FileStore fileStore )
             throws JsonProcessingException
     {
-        ClaudeBlock toolUseBlock = blocks.get( startIndex );
-        String      toolId       = toolUseBlock.id;
-        String      toolName     = toolUseBlock.name;
+        ClaudeBlock block     = blocks.get( startIndex );
+        String      toolId       = block.id;
+        String      toolName     = block.name;
         int         i            = startIndex + 1;
 
+        // scan the list of blocks for the tool result matching the tool id. maybe only one.
         while ( i < blocks.size() )
         {
             ClaudeBlock next = blocks.get( i );
@@ -1321,9 +1589,13 @@ public class ClaudeClient extends AIClient
 
             if ( "server_tool_use".equals( next.type ) )
             {
-                // Nested tool use
-                i = handleServerTool( blocks, i, preamble, modelParticipantId, modelId, pairs, fileStore );
-               preamble.setLength( 0 );
+                AIResponse assistantTurn = AIResponse.forToolCalls(
+                        modelParticipantId, modelId,
+                        toolId, toolName, toJson( block.input ),
+                        preamble.isEmpty() ? null : preamble.toString(),
+                        null, null, 0, 0, 0 );
+
+                pairs.add( new AIResponsePair( assistantTurn, null ) );
             }
             else if ( toolId.equals( next.toolUseId ) )
             {
@@ -1340,22 +1612,23 @@ public class ClaudeClient extends AIClient
 
                 AIResponse assistantTurn = AIResponse.forToolCalls(
                         modelParticipantId, modelId,
-                        toolId, toolName, toJson( toolUseBlock.input ),
+                        toolId, toolName, toJson( block.input ),
                         preamble.isEmpty() ? null : preamble.toString(),
                         null, null, 0, 0, 0 );
 
                 pairs.add( new AIResponsePair( assistantTurn, userTurn ) );
-                return i + 1;
+//                return; //  i + 1;
             }
-            else
+//            else
             {
                 i++;
             }
         }
 
         // Sentinel: reached end of blocks without finding the matching result.
-        return blocks.size();
+//        return blocks.size();
     }
+*/
 
     /**
      * Parses an Anthropic Messages API JSON response into a canonical
@@ -1370,6 +1643,22 @@ public class ClaudeClient extends AIClient
             int modelParticipantId, String modelId, FileStore fileStore )
     {
         String rawResponseBody = httpResponse.body();   //the raw JSON string from Anthropic
+        /*
+        if (   rawResponseBody.contains( "\"citations\": [" )
+            || rawResponseBody.contains( "web_search_tool_result" ))
+        {
+            try
+            {
+                Path debugFile = Files.createTempFile( "claude-websearch-", ".json" );
+                Files.writeString( debugFile, rawResponseBody, StandardCharsets.UTF_8 );
+//                log.info( "parseResponse: saved web-search response sample to " + debugFile );
+            }
+            catch ( IOException e )
+            {
+//                log.warning( "parseResponse: failed to save web-search response sample: " + e.getMessage() );
+            }
+        }
+         */
         try
         {
             // Check for error response first
@@ -1418,7 +1707,6 @@ public class ClaudeClient extends AIClient
             String toolName = null;
             String toolId   = null;
             String toolArgs = null;
-
             return parseBlocks( response.content, modelParticipantId, modelId, response.id, response.usage, fileStore );
         }
         catch ( Exception exception )
@@ -1509,6 +1797,7 @@ public class ClaudeClient extends AIClient
 
     /**
      * Uploads a file to the Anthropic Files API and returns the file ID.
+     * Required by AIClient interface. part of the upload process, which may be deprecated.
      *
      * <p>Uses a {@code multipart/form-data} POST to
      * {@code https://api.anthropic.com/v1/files}. The
@@ -1739,10 +2028,14 @@ public class ClaudeClient extends AIClient
         return Collections.unmodifiableList( allFiles );
     }
 
+    /**
+     * Required by AiClient interface. part of the upload process, which may be deprecated.
+     * @param fileReference
+     * @param apiKey
+     */
     @Override
     public void deleteFile( String fileReference, String apiKey )
     {
-
     }
 
     // =========================================================================
@@ -1778,20 +2071,20 @@ public class ClaudeClient extends AIClient
      * ToolCallPart with matching modelId &rarr; assistant.
      * Everything else &rarr; user (will be collapsed into XML narrative).
      */
-    private String projectRole( Exchange exchange, int targetModelId )
-    {
-        for ( Part part : exchange.parts )
-        {
-            if ( part instanceof AiResponsePart aiPart
-                    && targetModelId == aiPart.participantId )
-                return "assistant";
-            if ( part instanceof ToolCallPart tcp
-                    && targetModelId == tcp.participantId )
-                // For ToolCallParts the participantId is the modelId
-                return "assistant";
-        }
-        return "user";
-    }
+//    private ROLE projectRole( Exchange exchange, int targetModelId )
+//    {
+//        for ( Part part : exchange.parts )
+//        {
+//            if ( part instanceof AiResponsePart aiPart
+//                    && targetModelId == aiPart.participantId )
+//                return ROLE.assistant;
+//            if ( part instanceof ToolCallPart tcp
+//                    && targetModelId == tcp.participantId )
+//                // For ToolCallParts the participantId is the modelId
+//                return ROLE.assistant;
+//        }
+//        return ROLE.user;
+//    }
 
 
     // =========================================================================
@@ -1985,12 +2278,25 @@ public class ClaudeClient extends AIClient
             ClaudeTool tool = new ClaudeTool();
             tool.name        = td.name;
             tool.description = td.description;
-            tool.inputSchema = Objects.requireNonNullElseGet( td.arguments,
-                    // Minimal schema -- tool call without parameters.
-                    () -> new ToolDefinition.InputSchema(
-                    "object",
-                    Map.of(),   // No parameters
-                    List.of() ) );
+            try
+            {
+                tool.inputSchema = MAPPER.readTree( td.inputSchema );
+            }
+            catch ( JsonProcessingException ignore )
+            {
+                // Never, never, NEVER throw runtime exceptions.
+                tool.inputSchema = MAPPER.createObjectNode();
+            }
+
+            if (null != td.outputSchema) try
+            {
+                tool.outputSchema = MAPPER.readTree( td.outputSchema );
+            }
+            catch ( JsonProcessingException ignore )
+            {
+                // Never, never, NEVER throw runtime exceptions.
+            }
+
             tools.add( tool );
         }
         return tools;
@@ -2062,15 +2368,5 @@ public class ClaudeClient extends AIClient
             case "invalid_request_error" -> "INVALID_REQUEST";
             default                      -> "INVALID_REQUEST";
         };
-    }
-
-
-    // =========================================================================
-    // Private helpers
-    // =========================================================================
-
-    private static int nvl( Integer value )
-    {
-        return null != value ? value : 0;
     }
 }

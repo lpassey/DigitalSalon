@@ -4,10 +4,19 @@ import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.JsonSerializer;
+import com.fasterxml.jackson.databind.SerializerProvider;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.passkeysoft.digitalsalon.dto.*;
 
 import com.passkeysoft.digitalsalon.svn.FileStore;
+import java.io.IOException;
 import java.net.URI;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -88,7 +97,7 @@ import java.time.Duration;
  */
 public class GeminiClient extends AIClient
 {
-    enum ROLE { user, model }
+//    enum ROLE { user, model }
 
     // -------------------------------------------------------------------------
     // Constants
@@ -158,11 +167,32 @@ public class GeminiClient extends AIClient
         }
     }
 
+    static class GeminiRoleSerializer extends JsonSerializer<ROLE>
+    {
+        @Override
+        public void serialize( ROLE role, JsonGenerator gen, SerializerProvider provider )
+                throws IOException
+        {
+            gen.writeString( ROLE.assistant == role ? "model" : "user" );
+        }
+    }
+
+    static class GeminiRoleDeserializer extends JsonDeserializer<ROLE>
+    {
+        @Override
+        public ROLE deserialize( JsonParser parser, DeserializationContext context )
+                throws IOException
+        {
+            return "model".equals( parser.getText() ) ? ROLE.assistant : ROLE.user;
+        }
+    }
+
     @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiContent
     {
-        GeminiContent() {}
+        @JsonSerialize( using = GeminiRoleSerializer.class )
+        @JsonDeserialize( using = GeminiRoleDeserializer.class )
         public ROLE             role;
         public List<GeminiPart> parts;
 
@@ -171,6 +201,8 @@ public class GeminiClient extends AIClient
             this.role  = role;
             this.parts = parts;
         }
+
+        GeminiContent() {}
     }
 
     @JsonIgnoreProperties( ignoreUnknown = true )
@@ -290,9 +322,9 @@ public class GeminiClient extends AIClient
     @JsonInclude( JsonInclude.Include.NON_NULL )
     static class GeminiFunctionDeclaration
     {
-        public String              name;
-        public String              description;
-        public Map<String, Object> parameters;
+        public String  name;
+        public String  description;
+        public String  parameters;
     }
 
     @JsonIgnoreProperties( ignoreUnknown = true )
@@ -641,8 +673,8 @@ public class GeminiClient extends AIClient
         // accumulating user-role turns in a cache for XML collapse.
         // File references and tool results from cached exchanges are
         // accumulated separately so Gemini can read the actual content.
-        List<GeminiContent> contents        = new ArrayList<>();
         List<Exchange>      exchangeCache   = new ArrayList<>();
+        List<GeminiContent> contents        = new ArrayList<>();
         List<GeminiPart>    geminiPartsCache = new ArrayList<>();
 //        List<FileReferencePart> fileRefCache = new ArrayList<>();
 
@@ -661,17 +693,15 @@ public class GeminiClient extends AIClient
             {
                 byte[] fileBytes =
                         fileStore.readBytes( fileRef.localFilePath );
-//                        readFileBytes( fileRef.localFilePath,
-//                        credentials.vcsUsername, credentials.vcsPassword );
                 // don't do anything until we get the file contents
                 if (null != fileBytes)
                 {
                     List<GeminiPart> turn0Parts = new ArrayList<>();
-                    String mimeType = MimeTypeDetector.getMimeType(
-                            fileBytes,
-                            Path.of( fileRef.localFilePath ).getFileName().toString() );
+//                    String mimeType = MimeTypeDetector.getMimeType(
+//                            fileBytes,
+//                            Path.of( fileRef.localFilePath ).getFileName().toString() );
                     GeminiPart dataPart = new GeminiPart();
-                    dataPart.inlineData = new GeminiInlineData( mimeType,
+                    dataPart.inlineData = new GeminiInlineData( fileRef.mimeType,
                             Base64.getEncoder().encodeToString( fileBytes ) );
                     turn0Parts.add( dataPart );
 
@@ -680,7 +710,7 @@ public class GeminiClient extends AIClient
                             + fileRef.localFilePath +"'.";
                     turn0Parts.add( new GeminiPart( labelText ) );
 
-                    contents.add( new GeminiContent( ROLE.model,
+                    contents.add( new GeminiContent( ROLE.assistant,
                             new ArrayList<>( List.of( new GeminiPart( "[SYSTEM_EVENT: File '"
                                     + fileRef.localFilePath + "' successfully cached to working memory.]" )))));
                 }
@@ -690,19 +720,21 @@ public class GeminiClient extends AIClient
         for ( Exchange exchange : aiRequest.exchanges.subList( 0, aiRequest.exchanges.size() - 1 ) )
         {
             ROLE role  = projectRole( exchange, modelParticipantId );
-            if (role == ROLE.model )
+            if (role == ROLE.assistant )
             {
                 // Flush the accumulated user-role cache before this model turn.
                 flushCache( exchangeCache, geminiPartsCache, contents );
                 for (Part part : exchange.parts )
                 {
-                    if (part instanceof ToolCallPart tc && tc.toolCallId != null )
+                    if (   part instanceof ToolCallPart tc
+                        && tc.toolCallId != null
+                        && tc.participantId == modelParticipantId )
                         nativeToolCallIds.add( tc.toolCallId );
                 }
                 // Translate this model-role exchange directly to GeminiContent.
-                List<GeminiPart> parts = buildGeminiParts( exchange, ROLE.model, gemini3 );
+                List<GeminiPart> parts = buildGeminiParts( exchange, ROLE.assistant, gemini3 );
                 if (!parts.isEmpty() )
-                    contents.add( new GeminiContent( ROLE.model, new ArrayList<>( parts ) ) );
+                    contents.add( new GeminiContent( ROLE.assistant, new ArrayList<>( parts ) ) );
             }
             else
             {
@@ -738,7 +770,7 @@ public class GeminiClient extends AIClient
         if (0 < flushCache( exchangeCache, geminiPartsCache, contents ))
         {
             // we flushed a user turn, so we need a synthetic system turn before the last user message
-            contents.add( new GeminiContent( ROLE.model,
+            contents.add( new GeminiContent( ROLE.assistant,
                     new ArrayList<>( List.of( new GeminiPart(
                     "[SYSTEM: Context reconstructed. Awaiting next contribution.]"
              )))));
@@ -752,7 +784,7 @@ public class GeminiClient extends AIClient
             contents.add( new GeminiContent( ROLE.user,
                     List.of( new GeminiPart( "[System: empty conversation]" ) ) ) );
         }
-        else if (ROLE.model.equals( contents.getFirst().role ) )
+        else if (ROLE.assistant.equals( contents.getFirst().role ) )
         {
             contents.addFirst( new GeminiContent( ROLE.user,
                     List.of( new GeminiPart(
@@ -1086,27 +1118,27 @@ code JSON
     // Private — role projection
     // -------------------------------------------------------------------------
 
-    /**
-     * Projects the Gemini role for an Exchange.
-     * AiResponsePart with matching modelId → model.
-     * ToolCallPart with matching modelId → model.
-     * Everything else → user.
-     */
-    private ROLE projectRole( Exchange exchange, int targetModelId )
-    {
-        for (Part part : exchange.parts )
-        {
-            if (part instanceof AiResponsePart aiPart
-                    && targetModelId == aiPart.modelId )
-                return ROLE.model;
-
-            if (  part instanceof ToolCallPart tcp
-                && targetModelId == tcp.participantId )
-                // For ToolCallParts the participantId is the modelId
-                return ROLE.model;
-        }
-        return ROLE.user;
-    }
+//    /**
+//     * Projects the Gemini role for an Exchange.
+//     * AiResponsePart with matching modelId → model.
+//     * ToolCallPart with matching modelId → model.
+//     * Everything else → user.
+//     */
+//    private ROLE projectRole( Exchange exchange, int targetModelId )
+//    {
+//        for (Part part : exchange.parts )
+//        {
+//            if (part instanceof AiResponsePart aiPart
+//                    && targetModelId == aiPart.modelId )
+//                return ROLE.model;
+//
+//            if (  part instanceof ToolCallPart tcp
+//                && targetModelId == tcp.participantId )
+//                // For ToolCallParts the participantId is the modelId
+//                return ROLE.model;
+//        }
+//        return ROLE.user;
+//    }
 
 
     // -------------------------------------------------------------------------
@@ -1255,7 +1287,7 @@ code JSON
         for (int i = contents.size() - 1; i >= 0; i-- )
         {
             GeminiContent content = contents.get( i );
-            if (!ROLE.model.equals( content.role ) ) continue;
+            if (!ROLE.assistant.equals( content.role ) ) continue;
 
             for (GeminiPart part : content.parts )
             {
@@ -1323,40 +1355,7 @@ code JSON
                 GeminiFunctionDeclaration decl = new GeminiFunctionDeclaration();
                 decl.name        = td.name;
                 decl.description = td.description;
-
-                if (td.arguments != null )
-                {
-                    // Translate InputSchema to the Gemini wire-format parameters map:
-                    // { "type": "object",
-                    //   "properties": { "path": { "type": "string",
-                    //                             "description": "..." } },
-                    //   "required": [ "path" ] }
-                    Map<String, Object> parameters = new LinkedHashMap<>();
-                    parameters.put( "type", "object" );
-
-                    if (  td.arguments.parameters != null
-                            && !td.arguments.parameters.isEmpty() )
-                    {
-                        Map<String, Object> properties = new LinkedHashMap<>();
-                        for (Map.Entry<String, ToolDefinition.InputSchema.ParameterDescriptor>
-                                entry : td.arguments.parameters.entrySet() )
-                        {
-                            Map<String, String> propDef = new LinkedHashMap<>();
-                            propDef.put( "type", entry.getValue().type );
-                            if (  entry.getValue().description != null
-                                    && !entry.getValue().description.isBlank() )
-                                propDef.put( "description", entry.getValue().description );
-                            properties.put( entry.getKey(), propDef );
-                        }
-                        parameters.put( "properties", properties );
-                    }
-
-                    if (  td.arguments.required != null
-                            && !td.arguments.required.isEmpty() )
-                        parameters.put( "required", td.arguments.required );
-
-                    decl.parameters = parameters;
-                }
+                decl.parameters = td.inputSchema;
                 declarations.put( td.name, decl );
             }
         }
@@ -1392,7 +1391,7 @@ code JSON
                 if (!properties.isEmpty() )
                     parameters.put( "required", new ArrayList<>( properties.keySet() ) );
 
-                decl.parameters = parameters;
+                decl.parameters = null; // JSON.   parameters;
                 declarations.put( name, decl );
             }
         }

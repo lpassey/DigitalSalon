@@ -292,7 +292,7 @@ public class ChatCompletionsClient extends AIClient
 
         public ChatToolFunction function;
 
-        ChatTool( String name, String description, Map<String, Object> parameters )
+        ChatTool( String name, String description, String parameters )
         {
             this.type     = "function";
             this.function = new ChatToolFunction( name, description, parameters );
@@ -306,12 +306,12 @@ public class ChatCompletionsClient extends AIClient
     {
         ChatToolFunction() {}
 
-        public String              name;
-        public String              description;
-        public Map<String, Object> parameters;
+        public String name;
+        public String description;
+        public String parameters;
 
         ChatToolFunction( String name, String description,
-                          Map<String, Object> parameters )
+                          String parameters )
         {
             this.name        = name;
             this.description = description;
@@ -611,9 +611,10 @@ public class ChatCompletionsClient extends AIClient
             String           apiKey,
             FileStore        fileStore )
     {
-        List<ChatMessage> messages          = new ArrayList<>();
         List<Exchange>    exchangeCache     = new ArrayList<>();
+        List<ChatMessage> messages          = new ArrayList<>();
         List<ChatMessage> nativeToolResults = new ArrayList<>();
+
         // Tracks tool call IDs issued by the target model. Used to determine
         // whether a ToolResultPart should be emitted natively or go into
         // the transcript.
@@ -631,7 +632,7 @@ public class ChatCompletionsClient extends AIClient
               + "files are relevant to that contribution. Refer only to files "
               + "that are present in the current context." );
             systemMessage.content = String.join( "\n\n", generationConfig.systemInstructions );
-            messages.add( systemMessage );
+            messages.addFirst( systemMessage );
         }
 
         // --- Step 1: File injection pre-scan ---
@@ -643,10 +644,10 @@ public class ChatCompletionsClient extends AIClient
             if (part instanceof FileReferencePart fileRef)
             {
                 // Read the file bytes from the Salon's FileStore.
-                byte[] fileContent = fileStore.readBytes( fileRef.localFilePath );
-                if (fileContent != null)
+                byte[] fileBytes = fileStore.readBytes( fileRef.localFilePath );
+                if (fileBytes != null)
                 {
-                    String mimetype = getMimeTypeByMagicNumber( fileContent );
+                    String mimetype = getMimeTypeByMagicNumber( fileBytes );
                     if (null == mimetype)
                         mimetype = getMimeTypeByExtension( fileRef.localFilePath );
 
@@ -670,7 +671,7 @@ public class ChatCompletionsClient extends AIClient
                         }
                         else
                         {
-                            content = convertPdfToHtml( fileContent );
+                            content = convertPdfToHtml( fileBytes );
                             if (content != null && !content.isBlank())
                             {
                                 // 3. Cache the .html version back to FileStore (best-effort)
@@ -682,12 +683,12 @@ public class ChatCompletionsClient extends AIClient
                     }
                     if (null == content || content.isBlank())
                     {
-                        if (isText( mimetype ) || looksLikeText( fileContent ))
+                        if (isText( mimetype ) || looksLikeText( fileBytes ))
                         {
                             // TODO: This assumes UTF-8. UTF-16 and other encodings
                             //  will be misclassified or incorrectly decoded unless
                             //  encoding detection is added.
-                            content = new String( fileContent, StandardCharsets.UTF_8 );
+                            content = new String( fileBytes, StandardCharsets.UTF_8 );
                         }
                     }
                     if (null != content)
@@ -716,7 +717,7 @@ public class ChatCompletionsClient extends AIClient
 
         for ( Exchange exchange : aiRequest.exchanges.subList( 0, aiRequest.exchanges.size() - 1 ) )
         {
-            String role = projectRole( exchange, modelParticipantId );
+            ROLE role = projectRole( exchange, modelParticipantId );
 
             if ( "assistant".equals( role ) )
             {
@@ -1302,19 +1303,19 @@ public class ChatCompletionsClient extends AIClient
      * @param targetModelId the model being invoked
      * @return {@code "assistant"} or {@code "user"}
      */
-    String projectRole( Exchange exchange, int targetModelId )
-    {
-        for ( Part part : exchange.parts )
-        {
-            if ( part instanceof AiResponsePart aiPart
-                    && targetModelId == aiPart.modelId )
-                return "assistant";
-            if ( part instanceof ToolCallPart tcp
-                    && targetModelId == tcp.participantId )
-                return "assistant";
-        }
-        return "user";
-    }
+//    String projectRole( Exchange exchange, int targetModelId )
+//    {
+//        for ( Part part : exchange.parts )
+//        {
+//            if ( part instanceof AiResponsePart aiPart
+//                    && targetModelId == aiPart.participantId )
+//                return "assistant";
+//            if ( part instanceof ToolCallPart tcp
+//                    && targetModelId == tcp.participantId )
+//                return "assistant";
+//        }
+//        return "user";
+//    }
 
 
     // =========================================================================
@@ -1475,19 +1476,7 @@ public class ChatCompletionsClient extends AIClient
             if ( td.name == null || td.name.isBlank() )
                 continue;
 
-            Map parameters = null;
-            if ( td.arguments != null )
-            {
-                try
-                {
-                    parameters = td.arguments.parameters;
-                }
-                catch ( Exception ignored ) { /* fall through to minimal schema */ }
-            }
-            if ( parameters == null )
-                parameters = Map.of( "type", "object", "properties", Map.of() );
-
-            tools.add( new ChatTool( td.name, td.description, parameters ) );
+            tools.add( new ChatTool( td.name, td.description, td.inputSchema ));
         }
         return tools;
     }
