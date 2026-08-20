@@ -1,11 +1,15 @@
 package com.passkeysoft.digitalsalon.core;
 
+import com.passkeysoft.digitalsalon.api.ClaudeClient;
 import com.passkeysoft.digitalsalon.api.MockAIClient;
+import com.passkeysoft.digitalsalon.api.MockHttpClient;
 import com.passkeysoft.digitalsalon.dto.*;
 import com.passkeysoft.digitalsalon.persistence.*;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+
+import com.passkeysoft.digitalsalon.tool.FileAccessTool;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -17,7 +21,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.List;
-import java.util.Map;
 import java.util.stream.Stream;
 
 import static com.passkeysoft.digitalsalon.api.ClaudeClientTest.ANTHROPIC_FILES_ENDPOINT;
@@ -117,6 +120,7 @@ public class MasterControlProgramTest
         @Override
         public void setDone( String connectionId )
         {
+
         }
 
         @Override
@@ -138,7 +142,7 @@ public class MasterControlProgramTest
 
         Files.deleteIfExists( PROGRAM_DATA_DIR.resolve( "participant.db" ) );
         Files.deleteIfExists( SALON_DIR.resolve( "contribution.db" ) );
-        Files.deleteIfExists( PROGRAM_DATA_DIR.resolve( "tool.db" ) );
+//        Files.deleteIfExists( PROGRAM_DATA_DIR.resolve( "mcp/tool.db" ) );
 
         try ( Stream<Path> paths = Files.list( SALON_DIR ) )
         {
@@ -297,8 +301,8 @@ public class MasterControlProgramTest
     }
 
     // -------------------------------------------------------------------------
-// Test 6: processSubmission — no modelId broadcasts one Acknowledgement
-// -------------------------------------------------------------------------
+    // Test 6: processSubmission — no modelId broadcasts one Acknowledgement
+    // -------------------------------------------------------------------------
 
     @Test
     @Order( 6 )
@@ -328,9 +332,9 @@ public class MasterControlProgramTest
     }
 
 
-// -------------------------------------------------------------------------
-// Test 7: processSubmission — with modelId does not broadcast
-// -------------------------------------------------------------------------
+    // -------------------------------------------------------------------------
+    // Test 7: processSubmission — with modelId does not broadcast
+    // -------------------------------------------------------------------------
 
     @Test
     @Order( 7 )
@@ -465,11 +469,11 @@ public class MasterControlProgramTest
                         .contains( "Focus exclusively on falsifiability." ),
                 "Custom instruction must appear in GenerationConfig.systemInstructions" );
     }
-
+    
     // -------------------------------------------------------------------------
-// Test 11: enabled tools in tool.db propagate to GenerationConfig.tools
-// -------------------------------------------------------------------------
-
+    // Test 11: enabled tools in tool.db propagate to GenerationConfig.tools
+    // -------------------------------------------------------------------------
+    
     @Test
     @Order( 11 )
     void prompt_enabledTools_propagateToGenerationConfig()
@@ -477,18 +481,52 @@ public class MasterControlProgramTest
     {
         lastBroadcast = null;
         MockAIClient.lastConfig = null;
-
+        
         // Register a tool directly against tool.db — the MCP's ToolDefinitionManager
         // reads the same database and will include it in getEnabledTools().
         ToolDefinitionManager tdm = new ToolDefinitionManager( PROGRAM_DATA_DIR );
-        tdm.addTool( new ToolDefinition(
-                "read_file",
-                "Reads a file from the Salon working directory.",
-                new ToolDefinition.InputSchema( "object",
-                        Map.of( "filename", new ToolDefinition.InputSchema.ParameterDescriptor(
-                                "string", "The name of the file to read." ) ),
-                        List.of( "filename" ) ) ) );
+        ToolDefinitionManager.ToolClassRecord fileAccessClass = tdm.addToolClass(
+                "com.passkeysoft.digitalsalon.tool.MockTool",
+                "Mock Tool",
+                "For testing only",
+                "${salonId}" );
 
+        tdm.addToolDefinition( new ToolDefinition(
+                fileAccessClass,
+                "mock",
+                "Yet another mock",
+                FileAccessTool.readInputSchema, null ));
+
+        mcp.processSubmission( new Submission(
+                SALON_ID,
+                PARTICIPANT_ID,
+                CONNECTION_ID,
+                "Claude, read appendix.pdf.",
+                MODEL_CLAUDE,
+                null,
+                false,
+                null ) );
+        
+        assertNotNull( MockAIClient.lastConfig,
+                "send() must have been called" );
+        assertNotNull( MockAIClient.lastConfig.tools,
+                "tools must not be null when enabled tools exist" );
+        assertTrue( MockAIClient.lastConfig.tools.stream()
+                        .anyMatch( t -> "read_file".equals( t.name ) ),
+                "read_file tool must appear in GenerationConfig.tools" );
+    }
+    
+    // -------------------------------------------------------------------------
+    // Test 11: enabled tools in tool.db propagate to GenerationConfig.tools
+    // -------------------------------------------------------------------------
+    
+    @Test
+    @Order( 12 )
+    void prompt_enabledTools_ExcuteTools()
+            throws SQLException, IOException
+    {
+        lastBroadcast = null;
+        MockAIClient.lastConfig = null;
         mcp.processSubmission( new Submission(
                 SALON_ID,
                 PARTICIPANT_ID,
@@ -498,22 +536,22 @@ public class MasterControlProgramTest
                 null,
                 false,
                 null ) );
-
+        String request = MockAIClient.lastRequest;
         assertNotNull( MockAIClient.lastConfig,
                 "send() must have been called" );
         assertNotNull( MockAIClient.lastConfig.tools,
                 "tools must not be null when enabled tools exist" );
         assertTrue( MockAIClient.lastConfig.tools.stream()
-                        .anyMatch( t -> "read_file".equals( t.name ) ),
+                        .anyMatch( t -> "mock".equals( t.name ) ),
                 "read_file tool must appear in GenerationConfig.tools" );
     }
-
+    
     // -------------------------------------------------------------------------
     // Test 12: submit() — queued submission is processed on MCP thread
     // -------------------------------------------------------------------------
 
     @Test
-    @Order( 12 )
+    @Order( 13 )
     void submit_queuedSubmission_isProcessedOnMcpThread()
             throws InterruptedException
     {
@@ -558,7 +596,7 @@ public class MasterControlProgramTest
     // -------------------------------------------------------------------------
 
     @Test
-    @Order( 13 )
+    @Order( 14 )
     void submit_queueFull_returnsMinus1AndCallsSendError()
     {
         lastErrorMessage = null;
@@ -590,7 +628,7 @@ public class MasterControlProgramTest
     // -------------------------------------------------------------------------
 
     @Test
-    @Order( 14 )
+    @Order( 15 )
     void submit_returnsQueueDepthOnSuccess()
     {
         QueueDeQueue qdq = new QueueDeQueue( 3, new MockTron(), mcp );
@@ -614,7 +652,7 @@ public class MasterControlProgramTest
     // -------------------------------------------------------------------------
 
     @Test
-    @Order( 15 )
+    @Order( 16 )
     void mcpThread_interrupted_exitsCleanly()
             throws InterruptedException
     {
@@ -640,7 +678,7 @@ public class MasterControlProgramTest
     // -------------------------------------------------------------------------
 
     @Test
-    @Order( 16 )
+    @Order( 17 )
     void submit_multipleSubmissions_processedInFifoOrder()
             throws InterruptedException
     {
