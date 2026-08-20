@@ -1,9 +1,13 @@
 package com.passkeysoft.digitalsalon.api;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.passkeysoft.digitalsalon.dto.*;
 
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
+import com.passkeysoft.digitalsalon.persistence.ToolDefinitionManager;
 import com.passkeysoft.digitalsalon.svn.FileStore;
+import com.passkeysoft.digitalsalon.tool.FileAccessTool;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -22,7 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import static com.passkeysoft.digitalsalon.api.GeminiClient.ROLE.*;
+import static com.passkeysoft.digitalsalon.api.AIClient.ROLE.user;
 import static com.passkeysoft.digitalsalon.api.TestSalonFixtures.*;
 import static com.passkeysoft.digitalsalon.persistence.ContributionManager.DEFAULT_SYSTEM_INSTRUCTION;
 import static org.junit.jupiter.api.Assertions.*;
@@ -39,6 +43,57 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestMethodOrder( MethodOrderer.OrderAnnotation.class )
 public class GeminiClientTest
 {
+    /*
+    {
+  "tools": [
+    {
+      "functionDeclarations": [
+        {
+          "name": "ReadFile",
+          "description": "Reads and returns the complete text contents of a specified file from the filesystem.",
+          "parameters": {
+            "type": "OBJECT",
+            "properties": {
+              "filePath": {
+                "type": "STRING",
+                "description": "The absolute or relative path to the file to be read."
+              },
+              "encoding": {
+                "type": "STRING",
+                "description": "The text encoding of the file."
+              }
+            },
+            "required": [
+              "filePath"
+            ]
+          }
+        },
+        {
+          "name": "WriteFile",
+          "description": "Writes or overwrites text content to a specified file on the filesystem.",
+          "parameters": {
+            "type": "OBJECT",
+            "properties": {
+              "filePath": {
+                "type": "STRING",
+                "description": "The target path where the file should be created or overwritten."
+              },
+              "content": {
+                "type": "STRING",
+                "description": "The raw string content to write into the file."
+              }
+            },
+            "required": [
+              "filePath",
+              "content"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
+     */
     // -------------------------------------------------------------------------
     // Model constants — local because model names are configuration
     // -------------------------------------------------------------------------
@@ -61,6 +116,9 @@ public class GeminiClientTest
 
     static GenerationConfig defaultConfig;
     static GeminiClient     client;
+
+    static ToolDefinitionManager.ToolClassRecord toolClass =
+            new ToolDefinitionManager.ToolClassRecord( TEST_DATA_DIR );
 
     static String customEndpoint = "https://custom.example.com/v1beta/models/";
     private static final String SALON_ID = "gemini-client";
@@ -95,16 +153,10 @@ public class GeminiClientTest
         TestSalonFixtures.initialize( TestSalonFixtures.PROVIDER.GEMINI, SALON_ID );
         ToolDefinition readFile =
                 new ToolDefinition(
+                        toolClass,
                         "ReadFile",
                         "Reads a file from the working directory.",
-                        new ToolDefinition.InputSchema(
-                                "object",
-                                java.util.Map.of( "filename",
-                                        new ToolDefinition
-                                                .InputSchema.ParameterDescriptor(
-                                                "string",
-                                                "The name of the file to read." ) ),
-                                java.util.List.of( "filename" ) ) );
+                        FileAccessTool.readInputSchema, null );
 
         defaultConfig = GenerationConfig.builder()
                 .instruction( DEFAULT_SYSTEM_INSTRUCTION )
@@ -249,7 +301,7 @@ public class GeminiClientTest
                 AIClient.MAPPER.readValue( json,
                         GeminiClient.GeminiGenerateContentRequest.class );
 
-        assertEquals( GeminiClient.ROLE.user, parsed.contents.getFirst().role,
+        assertEquals( user, parsed.contents.getFirst().role,
                 "First content turn must be user" );
     }
 
@@ -265,7 +317,7 @@ public class GeminiClientTest
                         GeminiClient.GeminiGenerateContentRequest.class );
 
         List<GeminiClient.GeminiContent> contents = parsed.contents;
-        assertEquals( GeminiClient.ROLE.user, contents.getLast().role,
+        assertEquals( user, contents.getLast().role,
                 "Last content turn must be user" );
     }
 
@@ -698,4 +750,109 @@ public class GeminiClientTest
                     "Mandatory file annotation must appear in the ultimate exchange turn" );
         }
     }
+
+    /**
+     * Verifies that a tool_use response naming svn_status -- the real tool
+     * registered by ToolDefinitionManagerTest -- round-trips correctly
+     * through parseBlocks(), including its actual argument shape
+     * (repo_path), not a generic placeholder argument.
+     */
+    @Test
+    @Order( 32 )
+    void parseResponse_toolUseResponse_svnStatus_extractsToolCallWithRepoPath()
+    {
+        String svnStatusToolUseJson = """
+                {
+                  "candidates": [
+                  {
+                    "content": 
+                    {
+                      "role": "model",
+                      "parts": 
+                      [
+                        {
+                          "function_call" :
+                          {
+                            "id": "toolu_01SvnStatusExample",
+                            "name": "svn_status",
+                            "args":
+                            {
+                              "repo_path": "C:/projects/digitalsalon"
+                            }
+                          } 
+                        }
+                      ]
+                    },
+                    "finishReason": "STOP"
+                  } ],
+                  "model_version": "gemini-flash",
+                  "usage_metadata": {},
+                  "responseId": "resp_abc123"
+                }
+                """;
+
+        HttpResponse<String> httpResponse = mockResponse( 200, svnStatusToolUseJson );
+
+        List<AIResponsePair> responses = client.parseResponse( httpResponse, GEMINI_FLASH_PID, MODEL_GEMINI_FLASH, null );
+        AIResponse response = responses.getLast().assistantTurn;
+
+        assertFalse( response.isFailure() );
+        assertTrue( response.isToolCall() );
+        assertEquals( "toolu_01SvnStatusExample", response.toolCallId );
+        assertEquals( "svn_status", response.toolName );
+        assertTrue( response.argumentsJson.contains( "repo_path" ) );
+        assertTrue( response.argumentsJson.contains( "digitalsalon" ) );
+    }
+
+    @Test
+    @Order( 33 )
+    void buildRequestBody_toolCallResultFromTargetModel_appearsAsNativeMessagesNotCollapsed()
+            throws Exception
+    {
+        ContributionRecord call = contributionManager.forToolCall(
+                SALON_ID, GEMINI_FLASH_PID,
+                "svn_status", "toolu_same_model_001",
+                "{\"repo_path\":\"C:\\\\projects\\\\digitalsalon\"}",
+                null, "resp_same_model_001" );
+        contributionManager.add( call );
+
+        ContributionRecord result = contributionManager.forToolResult(
+                SALON_ID, 0,
+                "svn_status", "toolu_same_model_001",
+                "{\"content\":[{\"type\":\"text\",\"text\":\"M file.txt\"}],\"isError\":false}",
+                null, null );
+        contributionManager.add( result );
+
+//        AIRequest request = TestSalonFixtures.buildWindowedRequest( 2 );
+        AIRequest request = TestSalonFixtures.buildFullRequest();
+        assertNotNull( request );
+
+//        ClaudeClient client = clientReturning( 200, TEXT_RESPONSE_JSON );
+
+        String json = client.buildRequestBody( request, defaultConfig,
+                MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, "test-api-key", null );
+
+        ObjectMapper mapper = new ObjectMapper();
+        JsonNode root = mapper.readTree( json );
+        JsonNode messages = root.get( "contents" );
+        int last = messages.size() - 1;
+
+        JsonNode userMessage      = messages.get( last );
+        JsonNode assistantMessage = messages.get( last - 1 );
+
+        assertEquals( "user", userMessage.get( "role" ).asText(),
+                "Last message must be the tool_result, as a user-role message" );
+        assertEquals( "assistant", assistantMessage.get( "role" ).asText(),
+                "Second-to-last message must be the tool_use, as an assistant-role message" );
+
+        JsonNode toolUseBlock = assistantMessage.get( "content" ).get( 0 );
+        assertEquals( "tool_use", toolUseBlock.get( "type" ).asText() );
+        assertEquals( "toolu_same_model_001", toolUseBlock.get( "id" ).asText() );
+        assertEquals( "svn_status", toolUseBlock.get( "name" ).asText() );
+
+        JsonNode toolResultBlock = userMessage.get( "content" ).get( 0 );
+        assertEquals( "tool_result", toolResultBlock.get( "type" ).asText() );
+        assertEquals( "toolu_same_model_001", toolResultBlock.get( "tool_use_id" ).asText() );
+    }
+
 }

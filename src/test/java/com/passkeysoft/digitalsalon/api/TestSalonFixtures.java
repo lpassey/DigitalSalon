@@ -37,7 +37,7 @@ import static com.passkeysoft.digitalsalon.api.GeminiClientTest.GEMINI_FILE_BASE
  *   <li>Human statement requesting Claude</li>
  *   <li>Claude AI response (no thought_signature)</li>
  *   <li>Human statement requesting the target model to read a file</li>
- *   <li>Target model tool call (ReadFile)</li>
+ *   <li>Target model tool call (read_file)</li>
  *   <li>System tool result</li>
  *   <li>Target model AI response after tool call</li>
  *   <li>Human offensive comment (triggers scar)</li>
@@ -455,12 +455,12 @@ public class TestSalonFixtures
                 targetPid, null );
         contributionManager.add( r );
 
-        // 7. Target model tool call (ReadFile).
+        // 7. Target model tool call (read_file).
         // modelId on the ToolCallPart will be targetModel, so each client's
         // ownership check correctly identifies this as an owned call.
         r = contributionManager.forToolCall(
                 SALON_ID, targetPid,
-                "ReadFile", TOOL_CALL_ID,
+                "read_file", TOOL_CALL_ID,
                 "{\"args\":{\"filename\":\"appendix-a.pdf\"}}", "",
                  getResponseId() );
         contributionManager.add( r );
@@ -470,7 +470,7 @@ public class TestSalonFixtures
         // result; the originating model is irrelevant at this point.
         r = contributionManager.forToolResult(
                 SALON_ID, 0,
-                "ReadFile", TOOL_CALL_ID, "Appendix A: convergence proof...",
+                "read_file", TOOL_CALL_ID, "Appendix A: convergence proof...",
                 null, null );
 
         contributionManager.add( r  );
