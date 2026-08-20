@@ -298,11 +298,11 @@ public class ContributionRecord extends Record<ContributionRecord>
     /**
      * Returns true if this contribution is a tool call from an LLM.
      * A tool call must have a name, must come from an LLM (modelId
-     * non-null), and must carry a responseId.
+     * non-zero), and must carry a responseId.
      */
     public boolean isToolCall()
     {
-        return toolCallName != null && modelId == 0 && responseId != null;
+        return toolCallName != null && modelId != 0 && responseId != null;
     }
 
     /**
@@ -625,19 +625,14 @@ public class ContributionRecord extends Record<ContributionRecord>
      * @param replacementRecordId the {@code record_id} of the replacement
      * @return the number of rows updated (1 if successful)
      * @throws SQLException          if the update fails
-     * @throws IllegalStateException if already superseded
      */
     public int supersede( int replacementRecordId ) throws SQLException
     {
-        if ( supersededById != -1 )
-        {
-            throw new IllegalStateException(
-                    "Contribution " + recordId + " is already superseded by "
-                    + supersededById + ". Cannot supersede twice." );
-        }
         supersededById = replacementRecordId;
         String sql = "UPDATE contributions SET superseded_by_id = ?"
                 + " WHERE record_id = ?";
+        // a replacement record should be hidden.
+        executeUpdate( sql, 0, replacementRecordId );
         return executeUpdate( sql, replacementRecordId, recordId );
     }
 

@@ -71,7 +71,7 @@ import static java.sql.DriverManager.getConnection;
 public abstract class Record<T extends Record<T>>
 {
     private static final String JDBC_PREFIX = "jdbc:sqlite:";
-    
+
     /**
      * The SQLite AUTOINCREMENT primary key for this record.
      *
@@ -83,11 +83,18 @@ public abstract class Record<T extends Record<T>>
      * ({@code -1}) and UPDATE (positive value).</p>
      */
     protected int recordId = -1;
+
+    // a rare exception to the rule.
+    public int getRecordId() {
+        return recordId;
+    }
+    
+    protected Path programDataDirectory;
     
     // -------------------------------------------------------------------------
     // Abstract contract — subclasses must implement all of these
     // -------------------------------------------------------------------------
-    
+
     /**
      * Returns the filesystem path to the SQLite database file for this
      * record type. The database file will be created if it does not exist
@@ -96,7 +103,7 @@ public abstract class Record<T extends Record<T>>
      * @return absolute path to the SQLite database file
      */
     protected abstract Path getDatabasePath();
-    
+
     /**
      * Returns the name of the table this record class manages.
      * There is exactly one table per database file.
@@ -104,7 +111,7 @@ public abstract class Record<T extends Record<T>>
      * @return table name
      */
     protected abstract String getTableName();
-    
+
     /**
      * Returns the SQL CREATE TABLE statement for this record type's table.
      * Must include IF NOT EXISTS so that it is safe to call on every
@@ -113,7 +120,7 @@ public abstract class Record<T extends Record<T>>
      * @return CREATE TABLE SQL string
      */
     protected abstract String getCreateTableSql();
-    
+
     /**
      * Returns the SQL INSERT statement for inserting a new row.
      * Parameter placeholders must correspond to the hydration order in
@@ -125,7 +132,7 @@ public abstract class Record<T extends Record<T>>
      * @return INSERT SQL string with parameter placeholders
      */
     protected abstract String getInsertSql();
-    
+
     /**
      * Hydrates the INSERT PreparedStatement by binding the current instance
      * field values to its placeholders. The binding order must match the
@@ -139,7 +146,7 @@ public abstract class Record<T extends Record<T>>
      */
     protected abstract void hydrateInsertStatement( PreparedStatement statement )
             throws SQLException;
-    
+
     /**
      * Returns the SQL UPDATE statement for updating an existing row.
      * Parameter placeholders must correspond to the hydration order in
@@ -157,7 +164,7 @@ public abstract class Record<T extends Record<T>>
      * @throws UnsupportedOperationException if this record type is immutable
      */
     protected abstract String getUpdateSql();
-    
+
     /**
      * Hydrates the UPDATE PreparedStatement by binding the current instance
      * field values to its placeholders. The binding order must match the
@@ -175,7 +182,7 @@ public abstract class Record<T extends Record<T>>
      */
     protected abstract void hydrateUpdateStatement( PreparedStatement statement )
             throws SQLException;
-    
+
     /**
      * Maps the current row of the given ResultSet to a new instance of
      * this record type. The ResultSet cursor is already positioned at the
@@ -190,16 +197,16 @@ public abstract class Record<T extends Record<T>>
      * @throws SQLException if a column access operation fails
      */
     protected abstract T mapRow( ResultSet resultSet ) throws SQLException;
-    
+
     protected String getPrimaryKeyColumn()
     {
         return "record_id";
     }
-    
+
     // -------------------------------------------------------------------------
     // Connection management
     // -------------------------------------------------------------------------
-    
+
     /**
      * Opens a JDBC connection to this record type's SQLite database file.
      * The caller is responsible for closing the connection. Connections are
@@ -219,11 +226,11 @@ public abstract class Record<T extends Record<T>>
         }
         return connection;
     }
-    
+
     // -------------------------------------------------------------------------
     // Schema management
     // -------------------------------------------------------------------------
-    
+
     /**
      * Ensures that this record type's table exists in its database file,
      * creating it if necessary. Safe to call on every application startup.
@@ -238,11 +245,11 @@ public abstract class Record<T extends Record<T>>
             statement.execute( getCreateTableSql() );
         }
     }
-    
+
     // -------------------------------------------------------------------------
     // Public write entry point
     // -------------------------------------------------------------------------
-    
+
     /**
      * Persists this record to the database.
      *
@@ -272,11 +279,11 @@ public abstract class Record<T extends Record<T>>
         else
             update();
     }
-    
+
     // -------------------------------------------------------------------------
     // Private write operation — INSERT, called only by save()
     // -------------------------------------------------------------------------
-    
+
     /**
      * Inserts this record as a new row in the database table.
      * After a successful insert, {@code recordId} is updated to reflect
@@ -295,7 +302,7 @@ public abstract class Record<T extends Record<T>>
         {
             hydrateInsertStatement( statement );
             statement.executeUpdate();
-            
+
             try ( ResultSet generatedKeys = statement.getGeneratedKeys() )
             {
                 if ( generatedKeys.next() )
@@ -305,11 +312,11 @@ public abstract class Record<T extends Record<T>>
             }
         }
     }
-    
+
     // -------------------------------------------------------------------------
     // Protected write operation — UPDATE, overridable by subclasses
     // -------------------------------------------------------------------------
-    
+
     /**
      * Updates the existing row for this record in the database table.
      * The row is identified by {@code recordId}. Field values are written
@@ -334,11 +341,11 @@ public abstract class Record<T extends Record<T>>
             statement.executeUpdate();
         }
     }
-    
+
     // -------------------------------------------------------------------------
     // Protected write operation — targeted mutations beyond save()
     // -------------------------------------------------------------------------
-    
+
     /**
      * Executes an arbitrary UPDATE or DELETE statement with the provided
      * SQL and parameter values. Intended for use by subclasses that need
@@ -365,11 +372,11 @@ public abstract class Record<T extends Record<T>>
             return statement.executeUpdate();
         }
     }
-    
+
     // -------------------------------------------------------------------------
     // Read operations
     // -------------------------------------------------------------------------
-    
+
     /**
      * Retrieves all rows from this record type's table, mapped to instances
      * of the concrete subclass.
@@ -381,7 +388,7 @@ public abstract class Record<T extends Record<T>>
     {
         String sql = "SELECT * FROM " + getTableName();
         List<T> results = new ArrayList<>();
-        
+
         try ( Connection connection = openConnection();
               Statement statement = connection.createStatement();
               ResultSet resultSet = statement.executeQuery( sql ) )
@@ -393,7 +400,7 @@ public abstract class Record<T extends Record<T>>
         }
         return results;
     }
-    
+
     /**
      * Retrieves a single row by its integer primary key ({@code record_id}),
      * returned as an Optional to force callers to handle the not-found case
@@ -408,12 +415,12 @@ public abstract class Record<T extends Record<T>>
     {
         String sql = "SELECT * FROM " + getTableName()
                 + " WHERE "+ getPrimaryKeyColumn() + " = ?";
-        
+
         try ( Connection connection = openConnection();
               PreparedStatement statement = connection.prepareStatement( sql ) )
         {
             statement.setInt( 1, recordId );
-            
+
             try ( ResultSet resultSet = statement.executeQuery() )
             {
                 if ( resultSet.next() )
@@ -424,7 +431,7 @@ public abstract class Record<T extends Record<T>>
         }
         return Optional.empty();
     }
-    
+
     /**
      * Executes an arbitrary SELECT query with the provided SQL and parameter
      * values, mapping each result row to an instance of the concrete
@@ -440,7 +447,7 @@ public abstract class Record<T extends Record<T>>
             throws SQLException
     {
         List<T> results = new ArrayList<>();
-        
+
         try ( Connection connection = openConnection();
               PreparedStatement statement = connection.prepareStatement( sql ) )
         {
@@ -448,7 +455,7 @@ public abstract class Record<T extends Record<T>>
             {
                 statement.setObject( index + 1, parameters[index] );
             }
-            
+
             try ( ResultSet resultSet = statement.executeQuery() )
             {
                 while ( resultSet.next() )
