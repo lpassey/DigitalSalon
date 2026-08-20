@@ -11,8 +11,10 @@ import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager.InvocationContext;
 import com.passkeysoft.digitalsalon.persistence.ToolDefinitionManager;
 import com.passkeysoft.digitalsalon.svn.FileStore;
+import com.passkeysoft.digitalsalon.tool.McpToolInstance;
 
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
 import java.net.http.HttpClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -21,6 +23,9 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The Master Control Program — the service layer of the Digital Salon.
@@ -150,6 +155,7 @@ public class MasterControlProgram implements Runnable
             try
             {
                 processSubmission( queuer.getSubmission() );
+                Thread.sleep(100 );
             }
             catch ( InterruptedException e )
             {
@@ -243,6 +249,12 @@ public class MasterControlProgram implements Runnable
         catch (ClientInstantiationException ignoreForNow )
         {
             // TODO: solve this problem at the very least we must record a scar
+            log.log( java.util.logging.Level.SEVERE,
+                    "processSubmission: persist/acknowledge failed for salon "
+                            + submission.salonId + ", participant " + submission.participantId, ignoreForNow );
+            queuer.sendError( submission.salonId, submission.participantId,
+                    submission.connectionId, ignoreForNow.getMessage() );
+
         }
         else
         {
@@ -335,12 +347,107 @@ public class MasterControlProgram implements Runnable
             return null != content ? content : "";
         }
     }
-
-
+    
+    /**
+     * Runs {@link McpToolInstance#execute} on a dedicated virtual thread and enforces
+     * {@code timeout}, so that no {@code McpToolInstance} subclass needs to
+     * implement interrupt-checking itself to be safely cancellable.
+     *
+     * <p>This is the only way {@code execute()} should ever be invoked —
+     * {@code execute()} is {@code protected} specifically so that a caller
+     * outside this package cannot bypass this method and call it directly.</p>
+     *
+     * <p><b>Honest limitation:</b> Java cannot forcibly stop a running
+     * thread. If {@code execute()} blocks on interruptible I/O (NIO file
+     * or network operations, {@code Thread.sleep}, blocking queue calls),
+     * interrupting it on timeout works automatically and the underlying
+     * call aborts on its own. If {@code execute()} is doing uninterrupted,
+     * non-blocking CPU work — a tight loop that never checks
+     * {@code Thread.isInterrupted()} and never calls anything blocking —
+     * interrupting it has no effect, and this method can only stop
+     * <em>waiting</em> for it and return an error; the underlying thread
+     * may continue running in the background until it finishes on its own
+     * or the JVM exits. There is no complete solution to this in the JVM;
+     * a tool doing heavy CPU-bound work should still check
+     * {@code Thread.isInterrupted()} periodically as a matter of good
+     * practice, not because it is required to be safely cancellable for
+     * ordinary I/O-bound tools.</p>
+     *
+     * @param toolName  the name of the tool being invoked
+     * @param arguments the JSON arguments string for the tool call
+     * @param sandbox   the sandbox string for this tool class
+     * @param timeout   how long to wait for {@code execute()} before
+     *                  abandoning it
+     * @return whatever {@code execute()} returned
+     * @throws RuntimeException if {@code execute()} threw (the original
+     *         exception is rethrown directly if unchecked, or wrapped if
+     *         checked), or if the timeout elapsed
+     */
+    private String runTool( String className, String toolName, String arguments,
+            String sandbox, Duration timeout )
+            throws ClassNotFoundException, NoSuchMethodException, InvocationTargetException, InstantiationException,
+                   IllegalAccessException
+    {
+        {
+            Class<?> clazz = Class.forName( className );
+            Object instance = clazz.getDeclaredConstructor().newInstance();
+            
+            McpToolInstance tool = (McpToolInstance) instance;
+            ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+            Future<String> future = executor.submit( () -> tool.execute( toolName, arguments, sandbox ) );
+            try
+            {
+                return future.get( timeout.toMillis(), TimeUnit.MILLISECONDS );
+            }
+            catch (TimeoutException e)
+            {
+                future.cancel( true );
+                return McpToolInstance.toErrorResult(
+                        "Tool '" + toolName + "' did not complete within " + timeout );
+            }
+            catch (ExecutionException e)
+            {
+                return McpToolInstance.toErrorResult( e.getCause().getMessage() );
+            }
+            catch (InterruptedException e)
+            {
+                Thread.currentThread().interrupt();
+                future.cancel( true );
+                return McpToolInstance.toErrorResult( "Interrupted while waiting for tool '" + toolName + "'" );
+            }
+            finally
+            {
+                executor.shutdownNow();
+            }
+        }
+    }
+    
+    private static final Pattern VARIABLE_PATTERN = Pattern.compile( "\\$\\{([^}]+)\\}" );
+    static String resolveVariables( String template, Map<String, String> vars )
+    {
+        if ( null == template ) return "";
+        
+        Matcher matcher = VARIABLE_PATTERN.matcher( template );
+        StringBuilder result = new StringBuilder();
+        
+        while ( matcher.find() )
+        {
+            String value;
+            String name = matcher.group( 1 );
+            if (null != vars && vars.containsKey( name ))
+                value = vars.get( name );
+            else
+                value = System.getenv( name );
+            matcher.appendReplacement( result, Matcher.quoteReplacement( null == value ? "" : value ) );
+        }
+        matcher.appendTail( result );
+        return result.toString();
+    }
+    
     // -------------------------------------------------------------------------
     // prompt() — dispatch LLM call
     // -------------------------------------------------------------------------
-
+    
     /**
      * Dispatches an LLM call for the given submission. Called by
      * {@link #processSubmission} when {@code submission.modelId} is non-null.
@@ -398,62 +505,103 @@ public class MasterControlProgram implements Runnable
             // Build GenerationConfig: three instruction layers in order.
             // Builder.instruction() silently skips null and blank values.
             GenerationConfig.Builder builder = GenerationConfig.builder();
-
+            
             builder.instruction( getSystemInstruction( modelParticipantId, systemUser, systemPass ) );
             builder.instruction( participantManager.buildRosterInstruction( submission.salonId ) );
             builder.instruction( getSalonInstruction( sp, llm.getClass().getSimpleName() ) );
             builder.instruction( submission.customInstruction );
             builder.useWebSearch( submission.useWebSearch );
-            toolDefinitionManager.getEnabledTools().forEach( builder::tool );
-
+            toolDefinitionManager.getTools( true ).forEach( builder::tool );
+            
             response = llm.send( request, builder.build(), submission.modelId,
                     invocation.apiKey, fileReader );
-        }
-        /*
-        TODO: If tool call, deal with it here.
-         */
-        /*
+         /*
         TODO: if response is null or caught an exception, create a scar.
          */
-        for (int i = 0; i < response.size(); i++ )
-        {
-            AIResponsePair pair = response.get( i );
-            AIResponse r = pair.assistantTurn;
-            ContributionRecord aiContribution;
-            if (null != r.toolCallId && !r.toolCallId.isBlank())
+            for (int i = 0; i < response.size(); i++)
             {
-                aiContribution = contributionManager.forToolCall(
-                        submission.salonId, r.modelParticipantId,
-                        r.toolName, r.toolCallId,
-                        r.argumentsJson, r.responseText,
-                        r.responseId );
-            }
-            else
-            {
-                aiContribution = contributionManager.forAiResponse(
-                        submission.salonId, r.modelParticipantId,
-//                        participantManager.findModelByName(
-//                                r.modelId ).modelId,
-                        r );
-            }
-            contributionManager.add( aiContribution );
-//            if (pair.assistantTurn.responseText)
-            {
-                List<Acknowledgement> acks =
-                        contributionManager.acknowledge( submission.salonId, -1, 1 );
-                queuer.broadcast( acks );
-            }
-            ToolResultPart tr = pair.userTurn;
-            if (null != tr)
-            {
-                aiContribution = contributionManager.forToolResult(
-                        submission.salonId, tr.participantId,
-                        tr.toolName, tr.toolCallId, tr.resultJson,
-                        null, null );
+                AIResponsePair pair = response.get( i );
+                AIResponse r = pair.assistantTurn;
+                ContributionRecord aiContribution;
+                if (null != r.toolCallId && !r.toolCallId.isBlank())
+                {
+                    aiContribution = contributionManager.forToolCall(
+                            submission.salonId, r.modelParticipantId,
+                            r.toolName, r.toolCallId,
+                            r.argumentsJson, r.responseText,
+                            r.responseId );
+                    // Save The tool Call
+                    contributionManager.add( aiContribution );
+                    // Now build the tool response.
+// 2. Call ToolDefinitionManager to get the ToolDefinition of the
+//    requested tool.
+                    ToolDefinition tool = toolDefinitionManager.getTool( r.toolName );
+
+// 3. From the resolved ToolDefinition, get classRecord.className and
+//    classRecord.sandbox (field names per the tool_classes schema —
+                    String className = tool.classRecord.className;
+
+// 4. Resolve ${var} substitutions in the sandbox string
+                    Map<String, String> vars = Map.of( "salonId", submission.salonId );
+                    String sandbox = resolveVariables( tool.classRecord.sandbox, vars );
+
+// 6. Call instance.runTool( r.toolName, r.argumentsJson, resolvedSandbox,
+//    TOOL_TIMEOUT )
+                    try
+                    {
+                        String result = runTool( className, r.toolName, r.argumentsJson, sandbox,
+                                Duration.ofSeconds( 10, 00000 ) );
+// 8. On success, runTool()'s return value is the tool result JSON string —
+//    persist via contributionManager.forToolResult(...), same as the
+//    existing ToolResultPart handling below for tr.resultJson. Likely
+//    the same code path, not a new one.
+                        aiContribution = contributionManager.forToolResult( submission.salonId, 0,
+                                r.toolName,
+                                r.toolCallId, result, "", null );
+                        
+                        // Remember the tool result
+                        contributionManager.add( aiContribution );
+                        
+                        request = contributionManager.buildRequest(
+                                submission.salonId,
+                                ContributionManager.ContextWindowPolicy.FULL_HISTORY, 0 );
+                        response = llm.send( request, builder.build(), submission.modelId,
+                                invocation.apiKey, fileReader );
+                        i = -1;
+                        continue;
+                    }
+                    catch (ClassNotFoundException | InvocationTargetException | NoSuchMethodException
+                           | InstantiationException | IllegalAccessException e)
+                    {
+                        System.out.println( e.getMessage() );
+                        // Create a scar
+                    }
+                }
+                else
+                {
+                    aiContribution = contributionManager.forAiResponse(
+                            submission.salonId, r.modelParticipantId,
+                            r );
+                }
                 contributionManager.add( aiContribution );
-                List<Acknowledgement> acks =
-                        contributionManager.acknowledge( submission.salonId, -1, 1 );
-                queuer.broadcast( acks );
+//            if (pair.assistantTurn.responseText)
+                {
+                    List<Acknowledgement> acks =
+                            contributionManager.acknowledge( submission.salonId, -1, 1 );
+                    queuer.broadcast( acks );
+                }
+                ToolResultPart tr = pair.userTurn;
+                if (null != tr)
+                {
+                    aiContribution = contributionManager.forToolResult(
+                            submission.salonId, tr.participantId,
+                            tr.toolName, tr.toolCallId, tr.resultJson,
+                            null, null );
+                    contributionManager.add( aiContribution );
+                    List<Acknowledgement> acks =
+                            contributionManager.acknowledge( submission.salonId, -1, 1 );
+                    queuer.broadcast( acks );
+                }
             }
         }
     }

@@ -6,26 +6,20 @@ import io.javalin.http.Context;
 import io.javalin.http.HttpStatus;
 import jakarta.mail.MessagingException;
 import jakarta.mail.SendFailedException;
+import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Random;
 import java.util.logging.Level;
-import java.util.logging.Logger;
 
 
-class AuthController
+class AuthController extends BaseController
 {
-    private final ParticipantManager participantManager;
-    private final Mailer mailer;
-    private final Properties smtpConfig;
-    private static final Logger log = Logger.getLogger( Tron.class.getName() );
-
-    public AuthController( ParticipantManager participantManager, Properties smtpConfig )
+    public AuthController( Path programDataDirectory, String wwwRoot, Properties smtpConfig )
+            throws SQLException
     {
-        this.participantManager = participantManager;
-        this.smtpConfig = smtpConfig;
-        this.mailer = new Mailer( smtpConfig );
+        super (programDataDirectory, wwwRoot, smtpConfig );
     }
 
     // -------------------------------------------------------------------------
@@ -102,7 +96,6 @@ class AuthController
                         + "document.getElementById('login-error').textContent='Invalid username or password.';"
                         + "document.getElementById('login-error').style.display='block';"
                         + "</script>" );
-                return;
             }
         }
         catch(SQLException e)

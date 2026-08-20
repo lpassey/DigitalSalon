@@ -1,14 +1,22 @@
 package com.passkeysoft.digitalsalon.core;
 
+import jakarta.activation.DataHandler;
 import jakarta.mail.Authenticator;
 import jakarta.mail.Message;
 import jakarta.mail.MessagingException;
+import jakarta.mail.Multipart;
 import jakarta.mail.PasswordAuthentication;
 import jakarta.mail.SendFailedException;
 import jakarta.mail.Session;
 import jakarta.mail.Transport;
+import jakarta.mail.internet.MimeBodyPart;
+import jakarta.mail.internet.MimeMultipart;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
+
+import jakarta.mail.util.ByteArrayDataSource;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Properties;
 import java.util.logging.Logger;
 
@@ -141,6 +149,54 @@ public class Mailer
                 InternetAddress.parse( toAddress ) );
         message.setSubject( subject );
         message.setText( body );
+
+        Transport.send( message );
+    }
+
+    /**
+     * Sends a single email with one file attachment through the configured
+     * SMTP session. Otherwise identical to {@link #sendEmail} — see that
+     * method's Javadoc for the no-op-when-unconfigured behavior and the
+     * SendFailedException/MessagingException distinction callers should
+     * make.
+     *
+     * @param toAddress      a single recipient email address
+     * @param subject        the email subject line
+     * @param body           the email body, plain text
+     * @param attachmentData filesystem path to the file to attach
+     * @throws SendFailedException if the destination mail server rejected
+     *         the recipient outright — treat as a confirmed-bad address
+     * @throws MessagingException  for any other delivery failure, including
+     *         the attachment file being unreadable
+     */
+    public void sendEmailWithAttachment( String toAddress, String subject, String body,
+            byte[] attachmentData, String fileName )
+            throws MessagingException
+    {
+        if (!configured)
+        {
+            log.warning( "sendEmailWithAttachment: SMTP is not configured; "
+                    + "skipping email to " + toAddress );
+            return;
+        }
+
+        MimeMessage message = new MimeMessage( session );
+        message.setFrom( new InternetAddress( fromAddress ) );
+        message.setRecipients( Message.RecipientType.TO, InternetAddress.parse( toAddress ) );
+        message.setSubject( subject );
+
+        MimeBodyPart textPart = new MimeBodyPart();
+        textPart.setText( body );
+
+        MimeBodyPart attachmentPart = new MimeBodyPart();
+        attachmentPart.setDataHandler( new DataHandler(
+                    new ByteArrayDataSource( attachmentData, "text/plain"  )));
+        attachmentPart.setFileName( fileName );
+
+        Multipart multipart = new MimeMultipart();
+        multipart.addBodyPart( textPart );
+        multipart.addBodyPart( attachmentPart );
+        message.setContent( multipart );
 
         Transport.send( message );
     }

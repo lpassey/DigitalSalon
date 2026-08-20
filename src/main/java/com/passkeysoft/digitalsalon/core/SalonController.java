@@ -1,5 +1,9 @@
 package com.passkeysoft.digitalsalon.core;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.passkeysoft.digitalsalon.dto.Acknowledgement;
+import com.passkeysoft.digitalsalon.dto.Submission;
+import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 import com.passkeysoft.digitalsalon.persistence.ModelRecord;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager.SalonParticipantRecord;
@@ -7,36 +11,37 @@ import com.passkeysoft.digitalsalon.persistence.ParticipantRecord;
 import com.passkeysoft.digitalsalon.svn.FileStore;
 import io.javalin.http.Context;
 import io.javalin.http.HttpStatus;
+import io.javalin.http.sse.SseClient;
 import jakarta.mail.MessagingException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.Set;
 import java.util.logging.Level;
-import java.util.logging.Logger;
+import java.util.stream.Collectors;
 
-import static java.nio.charset.StandardCharsets.UTF_8;
-
-public class SalonController
+public class SalonController extends BaseController
 {
-    private static class SavePayload
+    static class SavePayload
     {
         public Integer            participantId;
         public String             salonId;
-        public String            defaultModelId;
+        public String             defaultModelId;
         public List<NewModelEntry>  newModels;
         public List<ModelKeyEntry>  additions;
         public List<ModelKeyEntry>  modifications;
         public List<String>         removals;
     }
 
-    private static class NewModelEntry
+    static class NewModelEntry
     {
         public String modelId;
         public String clientClass;
@@ -45,33 +50,21 @@ public class SalonController
         public String nickname = "";
     }
 
-    private static class ModelKeyEntry
+    static class ModelKeyEntry
     {
         public String modelId;
         public String apiKey;
     }
 
-    private final ParticipantManager participantManager;
-
-    private final Path programDataDirectory;
-
-    private final String wwwRoot;
-
-    private final Properties smtpConfig;
-
-    private static final Logger log = Logger.getLogger( Tron.class.getName() );
-
     // ==================================
     // Constructor
     //===================================
 
-    public SalonController( ParticipantManager participantManager, Path programDataDirectory,
+    public SalonController(  Path programDataDirectory,
             String wwwRoot, Properties smtpConfig  )
+            throws SQLException
     {
-        this.participantManager = participantManager;
-        this.programDataDirectory = programDataDirectory;
-        this.wwwRoot = wwwRoot;
-        this.smtpConfig = smtpConfig;
+        super( programDataDirectory, wwwRoot, smtpConfig );
     }
 
     // -------------------------------------------------------------------------
@@ -154,7 +147,7 @@ public class SalonController
                             salonDir.resolve( ".salon/description.html" ) );
                 } catch (IOException ignore) {}    // couldn't read the file, just move on
 
-                if (null == shortDesc || shortDesc.isBlank())
+                if ( shortDesc.isBlank())
                     shortDesc = "<span>" + salonId + "</span>";
 
                 salonList.append( "\n  <details>\n" )
@@ -283,258 +276,391 @@ public class SalonController
     }
 
     /**
-     * GET /participant/models
-     * Returns JSON with existing keys and available models.
+     * Handles POST /salon/{salonId}/join.
      *
-     * <p>By default, resolves and returns the caller's own models — the
-     * behavior the Salons list page's "Edit User Profile" dialog relies on.
-     * A caller may instead act on another participant's behalf (the Salon
-     * Administration dialog editing a member's profile) by supplying the
-     * {@code participantId} query parameter for the target and a
-     * {@code salonId} query parameter naming the Salon whose admin
-     * privileges authorize the request. The caller's own membership in
-     * that Salon must have {@code role = 'admin'}, mirroring the check in
-     * {@code Tron#handleGetSalonParticipants}, or the request is rejected
-     * before any model data is read.</p>
+     * <p>Records a pending {@code salon_participants} row for the
+     * requesting participant and emails every Salon admin. The request
+     * sits in {@link SalonParticipantRecord#ROLE_PENDING} until an admin
+     * approves it via {@link SalonController#handlePostApproveParticipant} or rejects it
+     * via {@link SalonController#handlePostRemoveParticipant} from the Salon
+     * Administration dialog.</p>
+     *
+     * @param ctx the Javalin request/response context
      */
-    void handleGetParticipantModels( Context ctx )
-            throws SQLException
+    void handlePostJoin( Context ctx )
     {
+        String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
+
         Integer participantId = ctx.sessionAttribute( "participantId" );
-        if (participantId == null && ctx.cookie( "participantId" ) != null)
-        {
+        if (null == participantId && null != ctx.cookie( "participantId" ))
             participantId = Integer.parseInt(
                     Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
-        }
-        if (participantId == null)
-        {
-            ctx.status( HttpStatus.UNAUTHORIZED ).json( "{\"error\":\"Not logged in\"}" );
+        if (null == participantId)
             return;
-        }
-
-        String targetParam = ctx.queryParam( "participantId" );
-        Integer targetParticipantId = (null == targetParam || targetParam.isBlank())
-                ? null : Integer.parseInt( targetParam );
-        if (null != targetParticipantId && !targetParticipantId.equals( participantId ))
+        try
         {
-/*        String salonId = ctx.queryParam( "salonId" );
+            ParticipantRecord participant = participantManager.findParticipant( participantId );
+            if (null == participant)
+                return;
 
-            if (null == salonId || salonId.isBlank())
+            log.info( "handlePostJoin: participant " + participantId
+                    + " asked to join salon '" + salonId + "'" );
+            participantManager.addSalonParticipant( salonId, participantId, null, null,
+                    "pending" );
+
+            List<SalonParticipantRecord> admins = participantManager.getSalonAdmins(
+                    salonId );
+            if (!admins.isEmpty())
             {
-                ctx.status( HttpStatus.FORBIDDEN ).json(
-                        "{\"error\":\"salonId required to act on another participant\"}" );
-                return;
+                for (SalonParticipantRecord admin : admins)
+                {
+                    participant = participantManager.findParticipant(
+                            admins.getFirst().participantId );
+                    try
+                    {
+                        mailer.sendEmail( participant.email, "New join request for " + salonId,
+                                "Participant " + participantId + " has requested to join " + salonId + "." );
+                    }
+                    catch (MessagingException e)
+                    {
+                        // Our SMTP configuration or network is at fault, not the
+                        // registrant. Keep the registration; make the failure loud
+                        // for the operator since the participant has no way to know
+                        // their code never arrived.
+                        log.log( Level.SEVERE, "handlePostJoin: failed to notify admin "
+                                + participant.displayName + " could not be sent due to a mail "
+                                +  " of join request from participant "
+                                + participantId, e );
+                    }
+                }
             }
-            SalonParticipantRecord caller =
-                    participantManager.getSalonParticipant( salonId, participantId );
-            if (null == caller || !SalonParticipantRecord.ROLE_ADMIN.equals( caller.role ))
-            {
-                ctx.status( HttpStatus.FORBIDDEN ).json(
-                        "{\"error\":\"not an admin of this salon\"}" );
-                return;
-            }
-*/
-            participantId = targetParticipantId;
         }
-
-        // Existing participant_models rows
-        List<ParticipantManager.ModelKeyRecord> existing = participantManager.getParticipantModels(participantId);
-
-        // Models that may be linked to this participant
-        List<ModelRecord> available = participantManager.getAvailableModels(participantId);
-
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put( "existing", existing );
-        result.put( "available", available );
-        ctx.json( result );
+        catch (SQLException ignore) {}
+        ctx.result( "Thank you for your interest, we'll get back to you shortly." );
     }
 
+
+    // -------------------------------------------------------------------------
+    // Salon conversation page
+    // -------------------------------------------------------------------------
+
     /**
-     * POST /participant/model/add
+     * Handles GET /salon/{salonId}.
      *
-     * <p>By default, applies the payload's changes to the caller's own
-     * models — the behavior the Salons list page's "Edit User Profile"
-     * dialog relies on. A caller may instead act on another participant's
-     * behalf by supplying {@code payload.participantId} for the target and
-     * {@code payload.salonId} naming the Salon whose admin privileges
-     * authorize the request, subject to the same admin check described on
-     * {@link #handleGetParticipantModels}.</p>
+     * <p>Serves the Salon conversation page. The page is a skeleton: an empty
+     * conversation panel, a header, and a script that opens an SSE connection
+     * to {@code /salon/{salonId}/events}. All conversation content arrives via
+     * that stream — the page itself carries no contributions.</p>
+     *
+     * <p>The page also carries the Edit User Profile dialog's markup and
+     * behavior, so a Salon admin can open it for another participant from
+     * the Salon Administration dialog. Rather than duplicate that dialog's
+     * logic, the same {@code salons.js} served to the Salons list page is
+     * read here and inlined via {@code %PROFILE_SCRIPTS%} — the two pages
+     * share one script, not two copies of it.</p>
+     *
+     * @param ctx the Javalin request/response context
      */
-    void handlePostAddParticipantModel( Context ctx )
+    void getConversation( Context ctx )
+            throws SQLException, IOException
     {
+        String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
+
+        // Resolve the authenticated participant from session or cookie.
         Integer participantId = ctx.sessionAttribute( "participantId" );
-        if (participantId == null && ctx.cookie( "participantId" ) != null)
+        if (null == participantId && null != ctx.cookie( "participantId" ))
+            participantId = Integer.parseInt( Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+
+        // Look up this participant's Salon membership, if any.
+        ParticipantManager.SalonParticipantRecord membership = null;
+        if (null != participantId)
+            membership = participantManager.getSalonParticipant(
+                    salonId, participantId );
+
+        boolean isAdmin = null != membership
+                && ParticipantManager.SalonParticipantRecord.ROLE_ADMIN.equals( membership.role );
+        boolean isParticipant = null != membership
+                && ParticipantManager.SalonParticipantRecord.ROLE_PARTICIPANT.equals( membership.role );
+        boolean isMember = null != membership;
+
+        // Read short description from .salon/short-description.html via FileStore.
+        String shortDesc = "";
+        try (FileStore store =
+                     FileStore.build( programDataDirectory.resolve( "salons" ).resolve( salonId ),
+                             null, null ))
         {
-            participantId = Integer.parseInt(
-                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+            String sd = store.read( ".salon/short-description.html" );
+            if (null != sd)
+                shortDesc = sd.trim();
         }
-        if (participantId == null)
+        String adminDisplayName = participantManager.getSalonAdminDisplayName( salonId );
+        if (null == adminDisplayName)
+            adminDisplayName = "";
+        else
+            adminDisplayName = "(" + adminDisplayName + ")";
+
+        // Build header buttons based on role. Admin/Join are mutually
+        // exclusive, and +Contribute is shown only for an admin or a full
+        // participant — a non-member (or any other role, e.g. "pending")
+        // gets Join and no +Contribute at all, not merely a disabled one.
+        String adminButton;
+        String contributeButton;
+        if ( isAdmin )
         {
-            ctx.status( HttpStatus.UNAUTHORIZED ).json(
-                    "{\"success\":false,\"error\":\"Not logged in\"}" );
-            return;
+            adminButton = "<button onclick=\"openAdminDialog()\">Admin</button>";
+            contributeButton = "<button onclick='openContributeDialog(true)'>+ Contribute</button>";
         }
-
-        SavePayload payload = ctx.bodyAsClass( SavePayload.class );
-
-        if (null != payload.participantId && !payload.participantId.equals( participantId ))
+        else if ( isParticipant )
         {
-            if (null == payload.salonId || payload.salonId.isBlank())
-            {
-                ctx.json( "{\"success\":false,\"message\":\"salonId required to act on another "
-                        + "participant\"}" );
-                return;
-            }
-            SalonParticipantRecord caller;
-            try
-            {
-                caller = participantManager.getSalonParticipant( payload.salonId, participantId );
-            }
-            catch (SQLException e)
-            {
-                ctx.json( "{\"success\":false,\"message\":\"Failed to verify admin authorization: "
-                        + e.getMessage() + "\"}" );
-                return;
-            }
-            if (null == caller || !SalonParticipantRecord.ROLE_ADMIN.equals( caller.role ))
-            {
-                ctx.json( "{\"success\":false,\"message\":\"Not an admin of this salon\"}" );
-                return;
-            }
-            participantId = payload.participantId;
-        }
-
-        // --- Step 1: new model definitions ---
-        List<String> failedModelIds = new ArrayList<>();
-        if (null != payload.newModels)
-        {
-            for (NewModelEntry m : payload.newModels)
-            {
-                try
-                {
-                    participantManager.addModel(
-                            m.modelId, m.clientClass, m.endpoint, m.filesEndpoint );
-                }
-                catch (SQLException e)
-                {
-                    System.err.println( "WARNING: handlePostSave: failed to add model "
-                            + m.modelId + ": " + e.getMessage() );
-                    failedModelIds.add( m.modelId );
-                }
-            }
-        }
-
-        // --- Step 2: new participant_models records ---
-        if (null != payload.additions)
-        {
-            for (ModelKeyEntry a : payload.additions)
-            {
-                if (failedModelIds.contains( a.modelId ))
-                {
-                    ctx.json( "{\"success\":false,\"message\":\"Failed to add model "
-                            + a.modelId + ": " + "\",\"refresh\":true}" );
-                    return; // model insert failed; can't link. Add nothing if any one is a failure.
-                }
-            }
-            for (ModelKeyEntry a : payload.additions) try
-            {
-                participantManager.addParticipantModel(
-                        participantId, a.modelId, a.modelId, a.apiKey, false );
-            }
-            catch (SQLException | IllegalArgumentException e)
-            {
-                ctx.json( "{\"success\":false,\"message\":\"Failed to add model "
-                        + a.modelId + ": " + e.getMessage() + "\",\"refresh\":true}" );
-                return;
-            }
-        }
-
-        // --- Step 3: API key modifications ---
-        if (null != payload.modifications)
-        {
-            for (ModelKeyEntry m : payload.modifications)
-            {
-                try
-                {
-                    ModelRecord model = participantManager.findModelByName( m.modelId );
-                    if (null == model)
-                    {
-                        ctx.json( "{\"success\":false,\"message\":\"Unknown model "
-                                + m.modelId + "\",\"refresh\":true}" );
-                        return;
-                    }
-                    participantManager.updateParticipantModelApiKey(
-                            participantId, model.modelId, m.modelId, m.apiKey );
-                }
-                catch (SQLException e)
-                {
-                    ctx.json( "{\"success\":false,\"message\":\"Failed to update key for "
-                            + m.modelId + ": " + e.getMessage() + "\",\"refresh\":true}" );
-                    return;
-                }
-            }
-        }
-
-        // --- Step 4: removals ---
-        if (null != payload.removals)
-        {
-            for (String modelId : payload.removals)
-            {
-                try
-                {
-                    ModelRecord model = participantManager.findModelByName( modelId );
-                    if (null == model)
-                    {
-                        ctx.json( "{\"success\":false,\"message\":\"Unknown model "
-                                + modelId + "\",\"refresh\":true}" );
-                        return;
-                    }
-                    participantManager.removeParticipantModel( participantId, model.modelId, modelId );
-                }
-                catch (SQLException e)
-                {
-                    ctx.json( "{\"success\":false,\"message\":\"Failed to remove model "
-                            + modelId + ": " + e.getMessage() + "\",\"refresh\":true}" );
-                    return;
-                }
-            }
-        }
-
-        // --- Step 5: default ---
-        if (null != payload.defaultModelId)
-        {
-            try
-            {
-                ModelRecord model = participantManager.findModelByName( payload.defaultModelId );
-                if (null == model)
-                {
-                    ctx.json( "{\"success\":false,\"message\":\"Unknown model "
-                            + payload.defaultModelId + "\",\"refresh\":true}" );
-                    return;
-                }
-
-                participantManager.setParticipantModelDefault(
-                        participantId, model.modelId, payload.defaultModelId );
-            }
-            catch (SQLException e)
-            {
-                ctx.json( "{\"success\":false,\"message\":\"Failed to set default model: "
-                        + e.getMessage() + "\",\"refresh\":true}" );
-                return;
-            }
-        }
-
-        // --- Step 6: response ---
-        if (!failedModelIds.isEmpty())
-        {
-            ctx.json( "{\"success\":true,\"warning\":\"One or more model definitions could "
-                    + "not be saved: " + String.join( ", ", failedModelIds )
-                    + ". All other changes were persisted.\"}" );
+            adminButton = "<button onclick=\"requestTranscript()\">Transcript</button>";
+            contributeButton = "<button onclick='openContributeDialog(true)'>+ Contribute</button>";
         }
         else
         {
-            ctx.json( "{\"success\":true}" );
+            adminButton = "<button onclick=\"requestJoin()\">Join</button>";
+            contributeButton = "";
         }
+        String fullContribButton = isMember
+                ? "<button type='button' onclick='openContributeDialog(false, document.getElementById(\"full-contribution-dialog\").dataset.modelId || null)'>+ Respond</button>"
+                : "";
+        String memberButton = "<button onclick=\"window.location.href='/salons'\">Leave</button>";
+        String page = Files.readString(
+                Path.of( wwwRoot ).resolve( ".templates" ).resolve( "contribution.html" ) );
+        String scripts = Files.readString(
+                Path.of( wwwRoot ).resolve( ".templates" ).resolve( "salons.js" ) );
+        String userProfile = Files.readString( Path.of( wwwRoot , ".templates", "apiKeyDialog.html" ));
+        String classes = """
+    <div><label>Client class<br/>
+        <select name="client_class" oninput="updateAddModelButton()">
+            <option value="">-- Select --</option>
+            <option>ChatCompletionsClient</option>
+            <option>ClaudeClient</option>
+            <option>DeepSeekClient</option>
+            <option>GeminiClient</option>
+            <option>OpenAIClient</option>
+            <option>OpenAIChatClient</option>
+        </select>
+        </label>
+    </div>
+    """;
+
+        page = page.replace( "%SALON%", salonId )
+                .replace( "%SALON_ENC%", salonId.replace( " ", "%20" ) )
+                .replace( "%DESC%", shortDesc )
+                .replace( "%OWNER%", adminDisplayName )
+                .replace( "%ADMIN_BTN%", adminButton )
+                .replace( "%MEMBER_BTN%", memberButton )
+                .replace( "%CONTRIBUTE_BTN%", contributeButton )
+                .replace( "%FULL_CONTRIB_BTN%", fullContribButton )
+                .replace( "%USER_PROFILE%", userProfile.replace( "%CLIENT_CLASSES%", classes ) )
+                .replace( "%SALON_SCRIPTS%", scripts );
+        ctx.header( "Cache-Control", "no-store" );
+        ctx.html( page );
+    }
+
+    /**
+     * Handles GET /salon/{salonId}/history?before={recordId}.
+     *
+     * <p>Loads up to 10 contributions older than {@code beforeRecordId} and
+     * pushes them to exactly the one SSE connection identified by
+     * {@code connectionId} — this is a single browser tab's "Load earlier"
+     * click, tied to that tab's own scroll position and pagination cursor,
+     * so it must not fan out to every connection the requesting participant
+     * happens to have open (contrast with {@link Tron#broadcast}, which is
+     * always meant to reach every connection). If no older contributions
+     * exist, pushes a {@code load-state} event to disable the
+     * "Load earlier" button.</p>
+     *
+     * <p>{@code connectionId} is looked up in {@link #connectionsById} and
+     * then confirmed to actually belong to the requesting session's own
+     * participantId in this Salon (via {@link #sseClients}) before being
+     * honored — this prevents one participant from targeting another
+     * participant's connection even if a connection ID were somehow
+     * guessed or leaked.</p>
+     *
+     * @param ctx the Javalin request/response context
+     */
+    void handleGetHistory( Context ctx ) throws SQLException, IOException
+    {
+        String salonId     = ctx.pathParam( "salonId" );
+        String beforeParam = ctx.queryParam( "before" );
+        String connectionId = ctx.queryParam( "connectionId" );
+
+        if (null == connectionId || connectionId.isBlank())
+        {
+            ctx.status( HttpStatus.BAD_REQUEST );
+            return;
+        }
+
+        Integer participantId = ctx.sessionAttribute( "participantId" );
+        if (null == participantId && null != ctx.cookie( "participantId" ))
+            participantId = Integer.parseInt( Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+
+        int beforeRecordId = (null == beforeParam || beforeParam.isBlank())
+                ? -1
+                : Integer.parseInt( beforeParam );
+
+        SseClient target = connectionsById.get( connectionId );
+        Map<Integer, Set<SseClient>> clients = (null != target)
+                ? sseClients.get( salonId )
+                : null;
+        Set<SseClient> ownConnections = (null != clients) ? clients.get( participantId ) : null;
+
+        if (null == target || null == ownConnections || !ownConnections.contains( target ))
+        {
+            ctx.status( HttpStatus.NOT_FOUND );
+            return;
+        }
+
+        List<Acknowledgement> acks =
+                contributionManager.acknowledge( salonId, beforeRecordId, 10 );
+
+        if (acks.isEmpty())
+            target.sendEvent( "load-state", "{\"has_more\": false}" );
+        else
+            send( target, acks );
+
+        ctx.status( HttpStatus.OK );
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Contribution dialog support endpoints
+    // -------------------------------------------------------------------------
+
+    /**
+     * Handles GET /salon/{salonId}/models.
+     *
+     * <p>Returns a JSON array of model IDs available to the authenticated
+     * participant, for populating the model selector in the contribution
+     * dialog.</p>
+     *
+     * @param ctx the Javalin request/response context
+     */
+    void handleGetModels( Context ctx ) throws SQLException, JsonProcessingException
+    {
+        Integer participantId = ctx.sessionAttribute( "participantId" );
+        if (null == participantId && null != ctx.cookie( "participantId" ))
+            participantId = Integer.parseInt(
+                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+
+        List<String> models = participantManager.getModelsForParticipant(
+                Objects.requireNonNull( participantId ) );
+        ctx.json( objectMapper.writeValueAsString( models ) );
+    }
+
+    /**
+     * Handles GET /salon/{salonId}/files.
+     *
+     * <p>Returns a JSON array of filenames available in the Salon's file
+     * store, for populating the file selector in the contribution dialog.
+     * Files in hidden directories ({@code .salon/}, {@code .system/}) are
+     * excluded by {@link FileStore#listFiles()}.</p>
+     *
+     * @param ctx the Javalin request/response context
+     */
+    void handleGetFiles( Context ctx ) throws IOException, JsonProcessingException
+    {
+        String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
+        Path   salonDir = programDataDirectory.resolve( "salons" ).resolve( salonId );
+
+        try (FileStore store = FileStore.build( salonDir, null, null ))
+        {
+            List<String> files = store.listFiles();
+            ctx.json( objectMapper.writeValueAsString( files ) );
+        }
+    }
+
+    /**
+     * Handles POST /salon/{salonId}/contribute.
+     *
+     * <p>Enqueues the submission to the MCP for processing. Returns the
+     * current queue depth so the client can display a position indicator.
+     * The actual contribution broadcast arrives via SSE when the MCP
+     * processes the submission.</p>
+     *
+     * <p>TODO: construct Submission and call mcp.submit() when the MCP
+     * service thread is implemented. Currently returns a stub response.</p>
+     *
+     * @param ctx the Javalin request/response context
+     */
+    void handlePostContribute( Context ctx )
+    {
+        String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
+        String connectionId = ctx.queryParam( "connectionId" );
+
+        Integer participantId = ctx.sessionAttribute( "participantId" );
+        if (null == participantId && null != ctx.cookie( "participantId" ))
+            participantId = Integer.parseInt(
+                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+
+        if (null == participantId)
+        {
+            ctx.json( "{\"redirect\": \"/?login=required&next=/salon/"
+                    + salonId.replace( " ", "%20" ) + "\"}" );
+            return;
+        }
+
+        String       utterance = ctx.formParam( "utterance" );
+        String       modelId   = ctx.formParam( "model_id" );
+        List<String> fileNames = ctx.formParams( "file_names" );
+        boolean useWebSearch = "true".equals( ctx.formParam( "use_web_search" ) );
+
+        // Empty string from the "None" option should be treated as null.
+        if (null != modelId && modelId.isBlank())
+            modelId = null;
+
+        Submission submission = new Submission(
+                salonId,
+                participantId,
+                connectionId,
+                utterance,
+                modelId,
+                fileNames.isEmpty() ? null : fileNames,
+                useWebSearch,
+                null );   // customInstruction — TODO: wire up instruction dialog
+
+        int queueDepth = queuer.submit( submission );
+        ctx.json( "{\"queue_depth\": " + queueDepth + "}" );
+    }
+
+    //===================================
+    // Salon administration
+    //=======================================
+
+    /**
+     * Handles GET /salon/{salonId}/participants.
+     *
+     * <p>Returns the Salon's full membership roster — every
+     * {@code salon_participants} row, whatever the role — as JSON, for the
+     * Salon Administration dialog. Admin-only: the caller's own
+     * membership on this Salon must have {@code role = 'admin'}, or the
+     * request is rejected without querying the roster.</p>
+     *
+     * @param ctx the Javalin request/response context
+     */
+    void handleGetSalonParticipants( Context ctx ) throws SQLException,
+            JsonProcessingException
+    {
+        String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
+
+        Integer participantId = ctx.sessionAttribute( "participantId" );
+        if (null == participantId && null != ctx.cookie( "participantId" ))
+            participantId = Integer.parseInt(
+                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+
+        SalonParticipantRecord caller = (null == participantId)
+                ? null
+                : participantManager.getSalonParticipant( salonId, participantId );
+        if (null == caller || !SalonParticipantRecord.ROLE_ADMIN.equals( caller.role ))
+        {
+            ctx.status( HttpStatus.FORBIDDEN );
+            return;
+        }
+
+        List<ParticipantManager.SalonRosterEntry> roster =
+                participantManager.getSalonRoster( salonId );
+        ctx.json( objectMapper.writeValueAsString( roster ) );
     }
 
     /**
@@ -587,7 +713,7 @@ public class SalonController
         try
         {
             ParticipantRecord requester = participantManager.findParticipant( targetId );
-            new Mailer( smtpConfig ).sendEmail( requester.email,
+            mailer.sendEmail( requester.email,
                     "You've been approved to join " + salonId,
                     "Your request to join the " + salonId + " Salon has been approved! Welcome!" );
         }
@@ -644,40 +770,120 @@ public class SalonController
         ctx.json( "{\"success\":true}" );
     }
 
-    /**
-     * POST /admin/model
-     * Adds a new model to the models table.
-     */
-    void handlePostAddModel( Context ctx )
-            throws SQLException
+    void handlePostRequestTranscript( Context ctx ) throws SQLException
     {
+        String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
+
         Integer participantId = ctx.sessionAttribute( "participantId" );
-        if (participantId == null && ctx.cookie( "participantId" ) != null)
-        {
+        if (null == participantId && null != ctx.cookie( "participantId" ))
             participantId = Integer.parseInt(
                     Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
-        }
-        if (participantId == null)
+        ParticipantRecord recipient = participantManager.findParticipant( participantId );
+        ParticipantRecord admin = participantManager.findParticipant(
+                participantManager.getSalonAdmins( salonId ).getFirst().participantId );
+        try
         {
-            ctx.status( HttpStatus.UNAUTHORIZED ).json(
-                    "{\"success\":false,\"error\":\"Not logged in\"}" );
-            return;
+            mailer.sendEmail( admin.email, "New transcript request for " + salonId,
+                    recipient.displayName + " has requested a transcript of the " + salonId + " Salon." );
+            ctx.json( "{\"success\":true}" );
         }
+        catch (MessagingException e)
+        {
+            // Our SMTP configuration or network is at fault, not the
+            // registrant. Keep the registration; make the failure loud
+            // for the operator since the participant has no way to know
+            // their code never arrived.
+            log.log( Level.SEVERE, "handlePostJoin: failed to notify admin "
+                    + recipient.displayName + " could not be sent due to a mail "
+                    +  " of join request from participant "
+                    + participantId, e );
+            ctx.json( "{\"success\":false,\"message\":\"Unable to notify " + admin.displayName
+                    + " of the transcript request \"}" );
+        }
+    }
 
-        String modelId = ctx.formParam( "model_id" );
-        String clientClass = ctx.formParam( "client_class" );
-        String endpoint = ctx.formParam( "endpoint" );
-        String filesEndpoint = ctx.formParam( "files_endpoint" );
 
-//        if (   null == modelId || modelId.isBlank()
-//            || clientClass == null || clientClass.isBlank()
-//            || endpoint == null || endpoint.isBlank())
-//        {
-//            ctx.json("{\"success\":false,\"message\":\"Model ID, client class, and endpoint are required\"}");
-//            return;
-//        }
+    /**
+     * Handles POST /salon/{salonId}/transcript.
+     *
+     * <p>Compiles every current (non-superseded) contribution in the Salon
+     * into a plain-text transcript. Tool calls and tool results are omitted
+     * as internal plumbing;
+     *
+     * @param ctx the Javalin request/response context
+     */
+    void handlePostExportTranscript( Context ctx ) throws SQLException
+    {
+        String salonName =   ctx.formParam( "salon_name" ).replace( '+', ' ' );
+        String destination = ctx.formParam( "destination" );
+        String destType =    ctx.formParam( "destination_type" );
 
-        participantManager.addModel( modelId, clientClass, endpoint, filesEndpoint );
-        ctx.json( "{\"success\":true,\"redirect\":\"/salons\"}" );
+        List<ContributionRecord> contributions = contributionManager.findAll( salonName );
+        Map<Integer, ContributionRecord> byRecordId = contributions
+                .stream()
+                .collect( Collectors
+                        .toMap( c -> c.getRecordId(), c -> c ) );
+
+        StringBuilder html = new StringBuilder( "<dl>\n" );
+        for ( ContributionRecord contribution : contributions )
+        {
+            if (contribution.supersededById == 0)
+                continue;
+            while (contribution.supersededById > 0 )
+                contribution = byRecordId.get( contribution.supersededById );
+            try
+            {
+                String displayName = participantManager.findParticipant(contribution.participantId ).displayName;
+                String utterance = contribution.getUtterance()
+                        .replaceFirst( "^\\[\\d+.*?UTC]\\s*", "" )
+                        .replace( "<<<", "" )
+                        .replace( ">>", "")
+                        .replace( "```", "\n")
+                        ;
+                html.append( "<dt><h3>" ).append( displayName ).append( "</h3></dt>\n" );
+                html.append( "<dd>" ).append( utterance ).append( "</dd>\n" );
+            }
+            catch (IOException ignore)
+            {}
+        }
+        html.append( "</dl>\n" );
+
+        SalonParticipantRecord admins = participantManager.getSalonAdmins( salonName ).getFirst();
+        String username = null == admins ? null : admins.vcsUsername;
+        String password = null == admins ? null : admins.vcsPassword;
+        Path   salonDir = programDataDirectory.resolve( "salons" ).resolve( salonName );
+
+        try (FileStore fileReader = FileStore.build( salonDir, username, password ))
+        {
+            String fileName = "email".equals( destType )
+                    ? "transcript_" + destination + "_" + Instant.now().toEpochMilli() + ".md"  // Instant.ofEpochMilli( )
+                    : destination;
+            fileReader.write( Path.of (fileName ), html.toString() );
+            if ("email".equals( destType ))
+            {
+                ParticipantRecord recipient = participantManager.findParticipant( Integer.parseInt( destination ) );
+                if (null == recipient || null == recipient.email || recipient.email.isBlank())
+                {
+                    ctx.json( "{ \"success\":false,\"message\":\"The selected participant has no "
+                            + "email address on file. The file was saved as " + fileName + "\"}" );
+                    return;
+                }
+                try
+                {
+                    mailer.sendEmailWithAttachment( recipient.email, "Salon Transcript: " + salonName,
+                            "Attached is the requested transcript for " + salonName + ".",
+                            fileReader.readBytes( fileName ), fileName );
+                }
+                catch (MessagingException e)
+                {
+                    log.log( Level.SEVERE, "handlePostExportTranscript: failed to email transcript to "
+                            + destination, e );
+                    ctx.json( "{\"success\":false,\"message\":\"Failed to email the transcript. "
+                            + "The file was saved as " + fileName + "\"}" );
+                    return;
+                }
+            }
+        }
+        ctx.json( "{\"success\":true}" );
     }
 }
