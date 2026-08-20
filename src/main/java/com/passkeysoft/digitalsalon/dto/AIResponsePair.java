@@ -4,7 +4,7 @@ public class AIResponsePair
 {
     public final AIResponse assistantTurn;
 
-    public final ToolResultPart userTurn;
+    public ToolResultPart userTurn;
 
     public AIResponsePair( AIResponse assistantTurn, ToolResultPart userTurn )
     {

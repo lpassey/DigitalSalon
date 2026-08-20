@@ -330,7 +330,7 @@ public class GenerationConfig
      */
     public static class Builder
     {
-        private Integer         maxOutputTokens = 8192;
+        private Integer         maxOutputTokens = 16384;
 
         /**
          * Mutually exclusive with topP and topK on Anthropic
