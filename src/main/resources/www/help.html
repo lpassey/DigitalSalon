@@ -67,9 +67,9 @@
   <h2>Contents</h2>
   <ol>
     <li><a href="#getting-started">Getting Started: Registering and Logging In</a></li>
-    <li><a href="#salon-list">Finding and Creating Salons</a></li>
-    <li><a href="#profile">Setting Up Your Profile: Linking AI Models</a></li>
+    <li><a href="#salon-list">Finding and Joining Salons</a></li>
     <li><a href="#inside-a-salon">Inside a Salon: Reading and Contributing</a></li>
+    <li><a href="#profile">Setting Up Your Profile: Linking AI Models</a></li>
     <li><a href="#contribute-dialog">The Contribute Dialog</a></li>
     <li><a href="#roles">Salon Roles: Admin and Member</a></li>
     <li><a href="#admin">Salon Administration</a></li>
@@ -121,63 +121,98 @@ part in a conversation, you need an account.</p>
 sent back to the home page with the Login dialog already open. Logging in successfully
 takes you straight to the page you were trying to reach.</p>
 
-<h2 id="salon-list">2. Finding and Creating Salons</h2>
-
-<p>Click <span class="ui">Show Salons</span> (or go to <span class="ui">/salons</span>)
+<h2 id="salon-list">2. Finding, Viewing and Joining Salons</h2>
+<p>Click <code class="ui">Show Salons</code> (or go to <code class="ui">/salons</code>)
 to see the list of Salons. Salons you already belong to are listed first. Each entry
-shows a short description; click its name, or expand the entry, to see a longer
-description and open the conversation.</p>
+shows a short description; click the short description to expand the entry and see
+a longer description and click the salon name to open the conversation.</p>
 
-<h3>Creating a new Salon</h3>
-<div class="step">
-  <p>Click <span class="ui">Create a new Salon</span> and fill in:</p>
-  <ul>
-    <li><span class="field">Salon name</span> — required</li>
-    <li><span class="field">Short description</span> — shown in the Salon list</li>
-    <li><span class="field">VCS URI</span>, <span class="field">SVN username</span>,
-      <span class="field">SVN password</span> (all optional) — only needed if the
-      Salon's files and history are to be stored in a Subversion repository rather
-      than locally</li>
-  </ul>
-  <p>Click <span class="ui">Create</span>. You become the Salon's admin and are taken
-  directly into the new conversation.</p>
-</div>
+<p>Once you have opened a Salon, you will be presented with a list of the last 10
+contributions to that Salon, together with the identity of the participant that
+added it. These contributions may be long, so each is collapsed into its first four
+lines. The <code class="ui">Show More</code> link will reveal the entire contribution. The
+<code class="ui">↑ Earlier</code> button at the top of the page will load the preceding 10
+contributions; when there are no earlier contributions the button will be disabled.</p>
 
-<p>As the Salon's admin, you'll manage participants and join requests from the
-<span class="ui">Admin</span> button in the Salon's header — see
-<a href="#admin">Salon Administration</a>.</p>
+<h3>Requesting membership</h3>
+<p>If you are not a participant in a Salon you cannot contribute to the discussion,
+although you may view all of the current contributions. Non-participants see two
+additional buttons at the top of the page: <code class="ui">Join</code> and
+<code class="ui">Leave</code>. Selecting <code class="ui">Leave</code> closes the
+Salon page and returns you to the list of available Salons.</p>
+
+<p>When you select <code class="ui">Join</code> the system sends an email to the
+Salon administrator with the email address you registered, indicating your interest.
+You will be presented with a brief message stating:</p>
+<blockquote>Thank you for your interest, we'll get back to you shortly.</blockquote>
+
+<p>When the Salon administrator receives the email he or she can log in to the system
+and improve your request [add link here], or he or she may reach out via email to
+gauge your interest and suitability. Once you have been approved for membership you
+will receive an email stating, </p>
+<blockquote>Your request to join the {Salon Name} Salon has been approved! Welcome!</blockquote>
 
 <h2 id="profile">3. Setting Up Your Profile: Linking AI Models</h2>
 
-<p>Before you can bring an AI model into a conversation, your account needs an API key
-for that model. From the Salon list page, click <span class="ui">Edit User Profile</span>.</p>
+<p>As an approved participant you can begin participating in the Salon conversation,
+  but before you can bring an AI model into a conversation, your account needs to
+  be linked to one or more AI models. Without one or more linked models you will
+  be reliant on other participants to bring an AI model into the conversation.</p>
+<p>AI is in its infancy and very few providers currently support non-commercial or
+non-profit uses. Therefore, it is virually impossible for the Digital Salon to
+operate without subscribing to various AI providers. Once subscribed you can purchase
+an API key that will allow you to engage an AI model in your contribution. A brief
+explanation of how to obtain an API key from various AI providers can be found at
+<a href="./apikeys.html">apikeys.html</a></p>
+<p>To link your account to an AI model, from the Salon list page, click
+  <code class="ui">Edit User Profile</code> and the <b>Edit User Profile</b> dialog
+  will appear.</p>
 
 <h3>Your API Keys</h3>
 <div class="step">
   <p>This section lists the models currently linked to your account. Each row shows the
   model name and a substitute API key. The substitute key shows the first 6
-    characters of the actual key, but no more. Each participant is expected to
-    maintain a record of their own API keys, as they cannot be recovered via
-    this user interface. Click the eye icon (👁️) clear the text field
-    preparatory to adding a new API key. Be cautious as a Salon administrator
-  may have assigned a model and API key on your behalf, and changing the key
-  map prevent you from interacting with that model in the future.</p>
-  <p>The radio button on the left marks your default model.</p><p>Click the
-  <span class="ui">−</span> button to unlink a model from your account.</p>
+  characters of the actual key, but no more.</p>
+
+  <p>You can use the associated text field
+  to change the API key for a model, but you cannot reveal the current key. Each
+  participant is expected to maintain a record of his or her own API keys, as they
+  cannot be recovered via this user interface. Be
+  cautious when changing the key as it will replace the key in your participant
+  record and no validation will be performed. Entering an invalid key may prevent
+  you from interacting with that model in the future.</p>
+
+  <p>If you are a new user you may discover that you already have an assigned model.
+  Frequently, when joining a Salon the administrator
+  will assign a model to you that is common to all the participants in that Salon.
+  Typically, this model is a low-power, low-cost model for which the Salon administrator
+  is willing to absorb the cost. It is probably not capable enough to respond
+  meaningfully to your contributions. The API key provided is obfuscated, and
+  belongs to the Salon administrator. You may replace it with your own API key,
+  but if you do not provide a valid key for that model, you will no longer be
+  able to engage with that model.</p>
+
+  <p>The radio button on the left marks your default model. The only impact of marking
+  a model as a default is that it will appear at the top of the list in the contribution
+  diaglog [add link].</p>
+
+  <p>Click the <code class="ui">−</code> button to unlink a model from your account.
+  Doing so will cause the API key associated with the model to be deleted from
+  the database.</p>
 </div>
 
 <h3>Add a Model</h3>
 <div class="step">
   <p>This section lists models that are already registered in the system but not yet
-  linked to your account. Click <span class="ui">+</span> next to a model to add it —
-  it moves up into <span class="field">Your API Keys</span> with an empty key field,
+  linked to your account. Click <code class="ui">+</code> next to a model to add it —
+  it moves up into <strong>Your API Keys</strong> with an empty key field,
   already focused, ready for you to paste in your API key.</p>
 </div>
 
 <h3>Add a new model (advanced)</h3>
 <div class="step">
   <p>If the model you want isn't listed at all, expand
-  <span class="ui">Add a new model (advanced)</span>. This registers a brand-new model
+  <code class="ui">Add a new model (advanced)</code>. This registers a brand-new model
   with the system so it becomes available to everyone, not just you. You'll need:</p>
   <ul>
     <li><span class="field">Model ID</span> — the model's name as the provider identifies
@@ -193,10 +228,10 @@ for that model. From the Salon list page, click <span class="ui">Edit User Profi
   <span class="field">Add a Model</span> above.</p>
 </div>
 
-<p>Nothing is saved until you click <span class="ui">Save</span> at the bottom of the
-dialog. The <span class="ui">Save</span> button stays disabled until you've made a
+<p>Nothing is saved or deleted until you click <code class="ui">Save</code> at the bottom of the
+dialog. The <code class="ui">Save</code> button stays disabled until you've made a
 change, and every linked model must have an API key filled in before you can save.
-Click <span class="ui">Cancel</span> at any time to discard your changes.</p>
+Click <code class="ui">Cancel</code> at any time to discard your changes.</p>
 
 <h2 id="inside-a-salon">4. Inside a Salon: Reading and Contributing</h2>
 
@@ -254,6 +289,25 @@ happened and your typed text is preserved so you can fix the problem and try aga
 
 <p>Once a model has responded, you may see a <span class="ui">+ Respond</span> button
 as well — use it to continue the conversation with the same model already selected.</p>
+
+<h3>Creating a new Salon</h3>
+<div class="step">
+  <p>Click <span class="ui">Create a new Salon</span> and fill in:</p>
+  <ul>
+    <li><span class="field">Salon name</span> — required</li>
+    <li><span class="field">Short description</span> — shown in the Salon list</li>
+    <li><span class="field">VCS URI</span>, <span class="field">SVN username</span>,
+      <span class="field">SVN password</span> (all optional) — only needed if the
+      Salon's files and history are to be stored in a Subversion repository rather
+      than locally</li>
+  </ul>
+  <p>Click <span class="ui">Create</span>. You become the Salon's admin and are taken
+    directly into the new conversation.</p>
+</div>
+
+<p>As the Salon's admin, you'll manage participants and join requests from the
+  <span class="ui">Admin</span> button in the Salon's header — see
+  <a href="#admin">Salon Administration</a>.</p>
 
 <h2 id="roles">6. Salon Roles: Admin and Member</h2>
 
