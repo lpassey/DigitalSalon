@@ -88,9 +88,9 @@ public abstract class Record<T extends Record<T>>
     public int getRecordId() {
         return recordId;
     }
-    
+
     protected Path programDataDirectory;
-    
+
     // -------------------------------------------------------------------------
     // Abstract contract — subclasses must implement all of these
     // -------------------------------------------------------------------------
@@ -216,7 +216,7 @@ public abstract class Record<T extends Record<T>>
      * @return an open JDBC Connection
      * @throws SQLException if the connection cannot be opened
      */
-    protected Connection openConnection() throws SQLException
+    public Connection openConnection() throws SQLException
     {
         String url = JDBC_PREFIX + getDatabasePath().toAbsolutePath();
         Connection connection = DriverManager.getConnection( url );
@@ -227,28 +227,51 @@ public abstract class Record<T extends Record<T>>
         return connection;
     }
 
-    // -------------------------------------------------------------------------
-    // Schema management
-    // -------------------------------------------------------------------------
-
     /**
-     * Ensures that this record type's table exists in its database file,
-     * creating it if necessary. Safe to call on every application startup.
+     * Opens a connection identical to {@link #openConnection()}, but with
+     * {@code autoCommit} disabled — suitable for a caller that will run
+     * several statements, potentially across more than one {@code Record}
+     * subclass sharing the same database file, as a single transaction.
      *
-     * @throws SQLException if the table creation statement fails
+     * <p>The caller owns the connection's entire lifecycle from this point:
+     * {@code commit()} or {@code rollback()}, then {@code close()}. None of
+     * the connection-accepting methods below do any of the three.</p>
+     *
+     * @return an open JDBC Connection with autoCommit disabled
+     * @throws SQLException if the connection cannot be opened or configured
      */
-    public void ensureTableExists() throws SQLException
+    protected Connection openTransactionalConnection() throws SQLException
     {
-        try ( Connection connection = openConnection();
-              Statement statement = connection.createStatement() )
-        {
-            statement.execute( getCreateTableSql() );
-        }
+        Connection connection = openConnection();
+        connection.setAutoCommit( false );
+        return connection;
     }
 
     // -------------------------------------------------------------------------
-    // Public write entry point
+    // Public write entry point — transactional
     // -------------------------------------------------------------------------
+
+    /**
+     * Persists this record using an existing, caller-managed
+     * {@link Connection}, rather than opening one of its own.
+     *
+     * <p>Dispatches to {@link #insert(Connection)} or
+     * {@link #update(Connection)} exactly as the no-arg {@link #save()}
+     * dispatches to their no-arg counterparts.</p>
+     *
+     * @param connection an open, caller-managed connection to this record
+     *                    type's database
+     * @throws SQLException if the insert or update operation fails
+     * @throws UnsupportedOperationException if this record type is immutable
+     *         and an update is attempted
+     */
+    public void save( Connection connection ) throws SQLException
+    {
+        if ( recordId == -1 )
+            insert( connection );
+        else
+            update( connection );
+    }
 
     /**
      * Persists this record to the database.
@@ -281,6 +304,39 @@ public abstract class Record<T extends Record<T>>
     }
 
     // -------------------------------------------------------------------------
+    // Private write operation — INSERT, transactional
+    // -------------------------------------------------------------------------
+
+    /**
+     * Inserts this record as a new row, using an existing, caller-managed
+     * {@link Connection}. Identical to {@link #insert()} except that it
+     * neither opens nor closes a connection.
+     *
+     * <p>Private for the same reason {@link #insert()} is — called only by
+     * {@link #save(Connection)}.</p>
+     *
+     * @param connection an open, caller-managed connection
+     * @throws SQLException if the insert operation fails
+     */
+    private void insert( Connection connection ) throws SQLException
+    {
+        try ( PreparedStatement statement = connection.prepareStatement(
+                getInsertSql(), Statement.RETURN_GENERATED_KEYS ) )
+        {
+            hydrateInsertStatement( statement );
+            statement.executeUpdate();
+
+            try ( ResultSet generatedKeys = statement.getGeneratedKeys() )
+            {
+                if ( generatedKeys.next() )
+                {
+                    recordId = generatedKeys.getInt( 1 );
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Private write operation — INSERT, called only by save()
     // -------------------------------------------------------------------------
 
@@ -296,20 +352,37 @@ public abstract class Record<T extends Record<T>>
      */
     private void insert() throws SQLException
     {
-        try ( Connection connection = openConnection();
-              PreparedStatement statement = connection.prepareStatement(
-                      getInsertSql(), Statement.RETURN_GENERATED_KEYS ) )
+        try ( Connection connection = openConnection())
         {
-            hydrateInsertStatement( statement );
-            statement.executeUpdate();
+            insert( connection );
+        }
+    }
 
-            try ( ResultSet generatedKeys = statement.getGeneratedKeys() )
-            {
-                if ( generatedKeys.next() )
-                {
-                    recordId = generatedKeys.getInt( 1 );
-                }
-            }
+    // -------------------------------------------------------------------------
+    // Protected write operation — UPDATE, transactional, overridable
+    // -------------------------------------------------------------------------
+
+    /**
+     * Updates the existing row for this record, using an existing,
+     * caller-managed {@link Connection}. Identical to {@link #update()}
+     * except that it neither opens nor closes a connection.
+     *
+     * <p><strong>Immutable record types overriding {@link #update()} must
+     * override this method too.</strong> {@link #save(Connection)} calls
+     * this overload directly — overriding only the no-arg {@link #update()}
+     * leaves the transactional path unguarded.</p>
+     *
+     * @param connection an open, caller-managed connection
+     * @throws SQLException if the update operation fails
+     * @throws UnsupportedOperationException if this record type is immutable
+     */
+    protected void update( Connection connection ) throws SQLException
+    {
+        try (PreparedStatement statement = connection.prepareStatement(
+                getUpdateSql() ))
+        {
+            hydrateUpdateStatement( statement );
+            statement.executeUpdate();
         }
     }
 
@@ -333,12 +406,40 @@ public abstract class Record<T extends Record<T>>
      */
     protected void update() throws SQLException
     {
-        try ( Connection connection = openConnection();
-              PreparedStatement statement = connection.prepareStatement(
-                      getUpdateSql() ) )
+        try ( Connection connection = openConnection())
         {
-            hydrateUpdateStatement( statement );
-            statement.executeUpdate();
+            update( connection );
+        }
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Protected write operation — transactional, beyond save()
+    // -------------------------------------------------------------------------
+
+    /**
+     * Executes an arbitrary UPDATE or DELETE statement using an existing,
+     * caller-managed {@link Connection}. See
+     * {@link #executeUpdate(String, Object...)} for the connection-owning
+     * counterpart.
+     *
+     * @param connection an open, caller-managed connection
+     * @param sql        an UPDATE or DELETE statement with parameter
+     *                   placeholders
+     * @param parameters values to bind to the placeholders, in order
+     * @return the number of rows affected
+     * @throws SQLException if the statement fails
+     */
+    public int executeUpdate( Connection connection, String sql, Object... parameters )
+            throws SQLException
+    {
+        try ( PreparedStatement statement = connection.prepareStatement( sql ) )
+        {
+            for ( int index = 0; index < parameters.length; index++ )
+            {
+                statement.setObject( index + 1, parameters[index] );
+            }
+            return statement.executeUpdate();
         }
     }
 
@@ -362,16 +463,97 @@ public abstract class Record<T extends Record<T>>
     public int executeUpdate( String sql, Object... parameters )
             throws SQLException
     {
-        try ( Connection connection = openConnection();
-              PreparedStatement statement = connection.prepareStatement( sql ) )
+        try ( Connection connection = openConnection())
         {
-            for ( int index = 0; index < parameters.length; index++ )
+            return executeUpdate( connection, sql, parameters );
+        }
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Read operations — transactional
+    // -------------------------------------------------------------------------
+
+    /**
+     * Executes an arbitrary SELECT query using an existing, caller-managed
+     * {@link Connection}, mapping each result row the same way
+     * {@link #findWhere( String, Object...)} does.
+     *
+     * <p>Needed within a transaction specifically because a separately
+     * opened connection would not see this transaction's own uncommitted
+     * writes — a plain {@link #findWhere(String, Object...)} call from
+     * inside a transactional caller would miss rows the same transaction
+     * just inserted.</p>
+     *
+     * @param connection an open, caller-managed connection
+     * @param sql        a SELECT statement with parameter placeholders
+     * @param parameters values to bind to the placeholders, in order
+     * @return a List of records matching the query; empty if none match
+     * @throws SQLException if the query fails
+     */
+    protected List<T> findWhere( Connection connection, String sql, Object... parameters )
+            throws SQLException
+    {
+        List<T> results = new ArrayList<>();
+
+        try (PreparedStatement statement = connection.prepareStatement( sql ))
+        {
+            for (int index = 0; index < parameters.length; index++)
             {
                 statement.setObject( index + 1, parameters[index] );
             }
-            return statement.executeUpdate();
+
+            try (ResultSet resultSet = statement.executeQuery())
+            {
+                while (resultSet.next())
+                {
+                    results.add( mapRow( resultSet ) );
+                }
+            }
+        }
+        return results;
+    }
+
+
+    /**
+     * Executes an arbitrary SELECT query with the provided SQL and parameter
+     * values, mapping each result row to an instance of the concrete
+     * subclass. Intended for use by subclasses that need to support queries
+     * beyond {@link #findAll()} and {@link #findById(int)}.
+     *
+     * @param sql        a SELECT statement with parameter placeholders
+     * @param parameters values to bind to the placeholders, in order
+     * @return a List of records matching the query; empty if none match
+     * @throws SQLException if the query fails
+     */
+    protected List<T> findWhere( String sql, Object... parameters )
+            throws SQLException
+    {
+        try (Connection connection = openConnection())
+        {
+            return findWhere( connection, sql, parameters );
         }
     }
+
+    // -------------------------------------------------------------------------
+    // Schema management
+    // -------------------------------------------------------------------------
+
+    /**
+     * Ensures that this record type's table exists in its database file,
+     * creating it if necessary. Safe to call on every application startup.
+     *
+     * @throws SQLException if the table creation statement fails
+     */
+    public void ensureTableExists() throws SQLException
+    {
+        try ( Connection connection = openConnection();
+              Statement statement = connection.createStatement() )
+        {
+            statement.execute( getCreateTableSql() );
+        }
+    }
+
 
     // -------------------------------------------------------------------------
     // Read operations
@@ -430,40 +612,5 @@ public abstract class Record<T extends Record<T>>
             }
         }
         return Optional.empty();
-    }
-
-    /**
-     * Executes an arbitrary SELECT query with the provided SQL and parameter
-     * values, mapping each result row to an instance of the concrete
-     * subclass. Intended for use by subclasses that need to support queries
-     * beyond {@link #findAll()} and {@link #findById(int)}.
-     *
-     * @param sql        a SELECT statement with parameter placeholders
-     * @param parameters values to bind to the placeholders, in order
-     * @return a List of records matching the query; empty if none match
-     * @throws SQLException if the query fails
-     */
-    protected List<T> findWhere( String sql, Object... parameters )
-            throws SQLException
-    {
-        List<T> results = new ArrayList<>();
-
-        try ( Connection connection = openConnection();
-              PreparedStatement statement = connection.prepareStatement( sql ) )
-        {
-            for ( int index = 0; index < parameters.length; index++ )
-            {
-                statement.setObject( index + 1, parameters[index] );
-            }
-
-            try ( ResultSet resultSet = statement.executeQuery() )
-            {
-                while ( resultSet.next() )
-                {
-                    results.add( mapRow( resultSet ) );
-                }
-            }
-        }
-        return results;
     }
 }

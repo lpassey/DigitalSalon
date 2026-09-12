@@ -3,10 +3,12 @@ package com.passkeysoft.digitalsalon.persistence;
 import com.passkeysoft.digitalsalon.dto.ToolDefinition;
 
 import java.nio.file.Path;
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -14,10 +16,8 @@ import java.util.List;
  *
  * <p>Owns two tables, both in {@code tool.db} in the program data directory:</p>
  * <ul>
- *   <li>{@code tools} — the registry of named tools with their descriptions
- *       and enabled/disabled status.</li>
- *   <li>{@code tool_parameters} — the normalized parameter descriptors for
- *       each tool, one row per parameter.</li>
+ *     <li>{@code tool_classes}</li>
+ *   <li>{@code tool_definitions} — the registry of named tools with their descriptions </li>
  * </ul>
  *
  * <p>This class is the sole entry point for all tool definition operations.
@@ -139,24 +139,35 @@ public class ToolDefinitionManager
     }
 
     //==================================================
-    
+
     /**
      * Data holder and DAO for the {@code tool_definitions} table.
      * Each row represents one named tool available to the LLM.
+     *
+     * <p><strong>THIS IS A DATA ACCESS OBJECT WITH A CORRESPONDING DATA
+     * TRANSFER OBJECT THAT MUST REMAIN SYNCED. If you add, rename, or remove
+     * a field here, you must make the matching change in
+     * {@link com.passkeysoft.digitalsalon.dto.ToolDefinition} — and in
+     * {@code hydrateToolDefinition()}, {@code addToolDefinition()}, and
+     * {@code updateTool()}, the three places that translate between them.
+     * Nothing enforces this automatically. Check
+     * {@code ToolDefinition} before you touch this class's fields.</strong></p>
      */
     public static class ToolRecord extends Record<ToolRecord>
     {
         //     protected int recordId = -1;
         public int     classId;
-        public String  name;
+        public String  toolName;
+        public String  displayName;
         public String  description;
         public String  inputSchema;
         public String  outputSchema;
         public boolean isEnabled;
+        public boolean isJit;
 
         final Path programDataDirectory;
 
-        ToolRecord( Path programDataDirectory )
+        public ToolRecord( Path programDataDirectory )
         {
             this.programDataDirectory = programDataDirectory;
         }
@@ -180,13 +191,16 @@ public class ToolDefinitionManager
                     CREATE TABLE IF NOT EXISTS tool_definitions (
                     record_id     INTEGER PRIMARY KEY AUTOINCREMENT,
                     class_id      INTEGER NOT NULL,
-                    tool_name     TEXT    NOT NULL UNIQUE,
+                    tool_name     TEXT    NOT NULL,
+                    display_name  TEXT    NOT NULL,
                     description   TEXT    NOT NULL,
                     input_schema  TEXT    NOT NULL,
-                        output_schema TEXT,
+                    output_schema TEXT,
                     is_enabled    INTEGER NOT NULL DEFAULT 1,
-                        FOREIGN KEY ( class_id ) REFERENCES tool_classes( record_id )
-                )
+                    is_jit        INTEGER NOT NULL DEFAULT 0,
+                    FOREIGN KEY ( class_id ) REFERENCES tool_classes( record_id ),
+                    UNIQUE ( class_id, tool_name )
+                                    )
 """;
         }
 
@@ -195,8 +209,8 @@ public class ToolDefinitionManager
         {
             return """
                     INSERT INTO tool_definitions
-                        (class_id, tool_name, description, input_schema, output_schema, is_enabled)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                        (class_id, tool_name, display_name, description, input_schema, output_schema, is_enabled, is_jit)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """;
         }
 
@@ -205,11 +219,13 @@ public class ToolDefinitionManager
                 throws SQLException
         {
             statement.setInt( 1, classId );
-            statement.setString( 2, name );
-            statement.setString( 3, description );
-            statement.setString( 4, inputSchema );
-            statement.setString( 5, outputSchema );
-            statement.setInt(    6, isEnabled ? 1 : 0 );
+            statement.setString( 2, toolName );
+            statement.setString( 3, displayName );
+            statement.setString( 4, description );
+            statement.setString( 5, inputSchema );
+            statement.setString( 6, outputSchema );
+            statement.setInt(    7, isEnabled ? 1 : 0 );
+            statement.setInt(    8, isJit ? 1 : 0 );
         }
 
         @Override
@@ -221,8 +237,9 @@ public class ToolDefinitionManager
                         description  = ?,
                         input_schema = ?,
                         output_schema = ?,
-                        is_enabled  = ?
-                    WHERE record_id = ?
+                        is_enabled   = ?,
+                        is_jit       = ?
+                    WHERE record_id  = ?
                     """;
         }
 
@@ -235,7 +252,8 @@ public class ToolDefinitionManager
             statement.setString( 3, inputSchema );
             statement.setString( 4, outputSchema );
             statement.setInt(    5, isEnabled ? 1 : 0 );
-            statement.setInt(    6, recordId );
+            statement.setInt(    6, isJit ? 1 : 0 );
+            statement.setInt(    7, recordId );
         }
 
         @Override
@@ -244,16 +262,18 @@ public class ToolDefinitionManager
             ToolRecord record   = new ToolRecord( programDataDirectory );
             record.recordId     = resultSet.getInt(    "record_id" );
             record.classId      = resultSet.getInt( "class_id" );
-            record.name         = resultSet.getString( "tool_name" );
+            record.toolName     = resultSet.getString( "tool_name" );
+            record.displayName  = resultSet.getString( "display_name" );
             record.description  = resultSet.getString( "description" );
             record.inputSchema  = resultSet.getString( "input_schema" );
             record.outputSchema  = resultSet.getString( "output_schema" );
             record.isEnabled    = resultSet.getInt(    "is_enabled" ) == 1;
+            record.isJit        = resultSet.getInt(    "is_jit" ) == 1;
             return record;
         }
     }
-    
-    
+
+
     // =========================================================================
     // Instance fields
     // =========================================================================
@@ -289,7 +309,23 @@ public class ToolDefinitionManager
     // =========================================================================
     // Write operations — tool classes
     // =========================================================================
-    
+
+    /**
+     * Opens a transaction against {@code tool.db}, suitable for a caller
+     * that will run several of this class's write operations — via their
+     * {@code Connection}-accepting overloads — as one atomic unit.
+     *
+     * <p>The caller owns commit/rollback/close from here.</p>
+     *
+     * @return an open, autoCommit-disabled connection to {@code tool.db}
+     * @throws SQLException if the connection cannot be opened
+     */
+    public Connection beginTransaction() throws SQLException
+    {
+        return new ToolRecord( programDataDirectory ).openTransactionalConnection();
+    }
+
+
     /**
      * Adds or updates a tool class by name.
      *
@@ -308,27 +344,23 @@ public class ToolDefinitionManager
      * @return the new or updated ToolClassRecord, with {@code recordId} set
      * @throws SQLException if any database operation fails
      */
-    public ToolClassRecord addToolClass( String className, String displayName,
-                                          String description, String sandbox )
-            throws SQLException
+    public ToolClassRecord addToolClass( Connection connection, String className,
+            String displayName, String description, String sandbox ) throws SQLException
     {
-        ToolClassRecord dao = new ToolClassRecord( programDataDirectory );
-        List<ToolClassRecord> rows = dao.findWhere(
-                "SELECT * FROM tool_classes WHERE class_name = ?", className );
-
-        ToolClassRecord record = rows.isEmpty()
-                ? new ToolClassRecord( programDataDirectory )
-                : rows.getFirst();
-
+        ToolClassRecord record = new ToolClassRecord( programDataDirectory );
+        List<ToolClassRecord> existing = record.findWhere(
+                connection, "SELECT * FROM tool_classes WHERE class_name = ?", className );
+        if (!existing.isEmpty())
+            record = existing.getFirst();
         record.className   = className;
         record.displayName = displayName;
         record.description = description;
-        record.sandbox      = sandbox;
-        record.save();
+        record.sandbox     = sandbox;
+        record.save( connection );
 
         return record;
     }
-    
+
     /**
      * Retrieves a tool class record by its {@code record_id}.
      *
@@ -345,44 +377,58 @@ public class ToolDefinitionManager
 
         return rows.isEmpty() ? null : rows.getFirst();
     }
-    
+
     /**
      * Adds a new tool definition to the registry.
+     *
+     * // SYNC POINT: every field read/written here must match ToolRecord and
+     * // ToolDefinition exactly. Adding a field to one without this method is
+     * // the specific mistake this comment exists to prevent.
      *
      * <p>If a tool with the given name already exists, no insert is
      * performed and {@code 0} is returned. To update an existing tool,
      * use {@link #updateTool(ToolDefinition)}.</p>
      *
-     * @param tool the ToolDefinition to persist
+     * @param tool the ToolDefinition to persist. The {@link ToolDefinition#recordId}
+     *             is ignored; the new record id is returned. Calling routines should
+     *             replace this in their own instantiations.
      * @return the new {@code record_id} on success, or {@code 0} if a
      *         tool with that name already exists
      * @throws SQLException if the insert fails
      */
-    public int addToolDefinition( ToolDefinition tool ) throws SQLException
+    public int addToolDefinition( Connection connection, ToolDefinition tool ) throws SQLException
     {
-        ToolRecord record   = new ToolRecord( programDataDirectory );
+        ToolRecord record = new ToolRecord( programDataDirectory );
         if (!(record.findWhere(
-                "SELECT * FROM tool_definitions WHERE tool_name = ?", tool.name )
+                        connection,
+                        "SELECT * FROM tool_definitions WHERE class_id = ? AND tool_name = ?",
+                        tool.classRecord.recordId, tool.toolName )
                 .isEmpty() ))
             return 0;
         record.classId      = tool.classRecord.recordId;
-        record.name         = tool.name;
+        record.toolName     = tool.toolName;
+        record.displayName  = tool.displayName;
         record.description  = tool.description;
         record.inputSchema  = tool.inputSchema;
-        record.outputSchema  = tool.outputSchema;
+        record.outputSchema = tool.outputSchema;
         record.isEnabled    = true;
-        record.save();
-
+        record.isJit        = tool.isJit;
+        record.save( connection );
+        tool.recordId = record.recordId;
         return record.recordId;
     }
 
     /**
-     * Updates the class reference, description, input schema, and output
-     * schema of an existing tool. The tool's enabled/disabled status is
-     * not changed by this operation.
+     * Updates the description, input schema, output schema, and JIT flag
+     * of an existing tool. The tool's tool name, display name and
+     * enabled/disabled status is not changed by this operation.
      *
      * <p>If no tool with the given name exists, no update is performed
      * and {@code false} is returned.</p>
+     *
+     * // SYNC POINT: every field read/written here must match ToolRecord and
+     * // ToolDefinition exactly. Adding a field to one without this method is
+     * // the specific mistake this comment exists to prevent.
      *
      * @param tool the ToolDefinition carrying the updated values
      * @return {@code true} if the tool was found and updated;
@@ -393,15 +439,17 @@ public class ToolDefinitionManager
     {
         ToolRecord dao    = new ToolRecord( programDataDirectory );
         List<ToolRecord> rows = dao.findWhere(
-                "SELECT * FROM tool_definitions WHERE tool_name = ?", tool.name );
+                "SELECT * FROM tool_definitions WHERE class_id = ? AND tool_name = ?",
+                tool.classRecord.recordId, tool.toolName );
         if ( rows.isEmpty() )
             return false;
 
         ToolRecord existing = rows.getFirst();
         existing.classId      = tool.classRecord.recordId;
-        existing.description = tool.description;
+        existing.description  = tool.description;
         existing.inputSchema  = tool.inputSchema;
-        existing.outputSchema   = tool.outputSchema;
+        existing.outputSchema = tool.outputSchema;
+        existing.isJit        = tool.isJit;
         existing.save();
 
         return true;
@@ -416,11 +464,12 @@ public class ToolDefinitionManager
      * @param name the tool name to remove
      * @throws SQLException if any database operation fails
      */
-    public void removeTool( String name ) throws SQLException
+    public void removeTool( String name, int classId ) throws SQLException
     {
         ToolRecord toolDao = new ToolRecord( programDataDirectory );
         toolDao.executeUpdate(
-                "DELETE FROM tool_definitions WHERE tool_name = ?", name );
+                "DELETE FROM tool_definitions WHERE class_id = ? AND tool_name = ?",
+                classId, name );
     }
 
     /**
@@ -447,46 +496,89 @@ public class ToolDefinitionManager
         return rowsAffected > 0;
     }
 
+    /**
+     * Marks a tool as JIT (just-in-time) or not, by name.
+     *
+     * <p>A JIT tool's result is included in the conversation only for the
+     * most recent turn — see {@link ToolDefinition#isJit}. This provides
+     * a single-column override for administrators without requiring a
+     * full {@link ToolDefinition} (with its classRecord and schemas) to
+     * be reconstructed just to flip this one flag, mirroring
+     * {@link #setEnabled(String, boolean)}.</p>
+     *
+     * <p>If no tool with the given name exists, this method returns
+     * {@code false} silently.</p>
+     *
+     * @param td  the tool name to mark
+     * @param isJit {@code true} to mark the tool JIT; {@code false} otherwise
+     * @return {@code true} if the tool was found and updated;
+     *         {@code false} if no tool with that name exists
+     * @throws SQLException if the update fails
+     */
+    public boolean setJit( ToolDefinition td, boolean isJit ) throws SQLException
+    {
+        ToolRecord dao = new ToolRecord( programDataDirectory );
+        int rowsAffected = dao.executeUpdate(
+                "UPDATE tool_definitions SET is_jit = ? WHERE tool_name = ? AND class_id = ?",
+                isJit ? 1 : 0, td.toolName, td.classRecord.recordId );
+        return rowsAffected > 0;
+    }
+
 
     // =========================================================================
     // Read operations
     // =========================================================================
 
     /**
-     * Returns {@code true} if a tool with the given name exists in the
-     * registry, regardless of enabled status.
+     * Retrieves a tool definition by its {@code record_id}.
      *
-     * @param name the name of the tool to retrieve
-     * @return A correct ToolDefinition if the tool is registered, or null if not found
+     * @param recordId the {@code record_id} of the tool to retrieve
+     * @return a fully hydrated ToolDefinition, or {@code null} if no tool
+     *         with that id exists
      * @throws SQLException if the query fails
      */
-    public ToolDefinition getTool( String name ) throws SQLException
+    public ToolDefinition getToolById( int recordId ) throws SQLException
     {
         ToolRecord dao = new ToolRecord( programDataDirectory );
         List<ToolRecord> recList = dao.findWhere(
-                "SELECT * FROM tool_definitions WHERE tool_name = ?", name );
+                "SELECT * FROM tool_definitions WHERE record_id = ?", recordId );
         if (null == recList || recList.isEmpty())
             return null;
-        dao = recList.getFirst();
-    ToolClassRecord classRecord = new ToolClassRecord( programDataDirectory );
-        classRecord = classRecord.findById( dao.classId ).orElse( null );
-        return new ToolDefinition( classRecord, dao.name, dao.description, dao.inputSchema, dao.outputSchema );
+        ToolRecord toolRow = recList.getFirst();
+        return new ToolDefinition( getClassRecord( toolRow.classId ), toolRow );
     }
+
+//    public ToolDefinition getToolx( String name ) throws SQLException
+//    {
+//        ToolRecord dao = new ToolRecord( programDataDirectory );
+//        List<ToolRecord> recList = dao.findWhere(
+//                "SELECT * FROM tool_definitions WHERE tool_name = ?", name );
+//        if (null == recList || recList.isEmpty())
+//            return null;
+//        dao = recList.getFirst();
+//    ToolClassRecord classRecord = new ToolClassRecord( programDataDirectory );
+//        classRecord = classRecord.findById( dao.classId ).orElse( null );
+//        return new ToolDefinition( classRecord, dao.recordId, dao.toolName, dao.displayName, dao.description, dao.inputSchema, dao.outputSchema, dao.isJit );
+//    }
+
 
     public List<ToolDefinition> getToolsForClass( int classId )
             throws SQLException
     {
         ToolRecord dao = new ToolRecord( programDataDirectory );
+        ToolClassRecord cr = getClassRecord( classId );
+        if (null == cr)
+            return Collections.EMPTY_LIST;
         List<ToolRecord> toolRows = dao.findWhere(
                 "SELECT * FROM tool_definitions WHERE class_id = ?", classId );
         List<ToolDefinition> result = new ArrayList<>( toolRows.size() );
         for ( ToolRecord toolRow : toolRows )
         {
-            result.add( hydrateToolDefinition( toolRow ) );
+            result.add( new ToolDefinition( cr, toolRow ) );
         }
         return result;
     }
-    
+
     /**
      * Removes every tool definition belonging to a given class.
      *
@@ -501,14 +593,13 @@ public class ToolDefinitionManager
      *                definitions should be removed
      * @throws SQLException if the delete fails
      */
-    public void removeToolsForClass( int classId ) throws SQLException
+    public void removeToolsForClass( Connection connection, int classId ) throws SQLException
     {
         ToolRecord dao = new ToolRecord( programDataDirectory );
         dao.executeUpdate(
-                "DELETE FROM tool_definitions WHERE class_id = ?", classId );
+                connection, "DELETE FROM tool_definitions WHERE class_id = ?", classId );
     }
-    
-    
+
     /**
      * Retrieves tool definitions from the database, optionally filtering
      * to enabled tools only.
@@ -527,32 +618,36 @@ public class ToolDefinitionManager
         List<ToolDefinition> result = new ArrayList<>( toolRows.size() );
         for ( ToolRecord toolRow : toolRows )
         {
-            result.add( hydrateToolDefinition( toolRow ) );
+            result.add( new ToolDefinition( getClassRecord( toolRow.classId ), toolRow ) );
         }
         return result;
     }
-    
-    
+
+
     // =========================================================================
     // Private helpers
     // =========================================================================
-    
+
     /**
      * Reconstructs a {@link ToolDefinition} from a {@link ToolRecord} by
      * fetching its owning class record.
+     *
      *
      * @param toolRow the ToolRecord to hydrate
      * @return a fully constructed ToolDefinition
      * @throws SQLException if the class-record query fails
      */
-    private ToolDefinition hydrateToolDefinition( ToolRecord toolRow )
-            throws SQLException
-    {
-        return new ToolDefinition(
-                getClassRecord( toolRow.classId ),
-                toolRow.name,
-                toolRow.description,
-                toolRow.inputSchema,
-                toolRow.outputSchema );
-    }
+//    private ToolDefinition hydrateToolDefinition( ToolRecord toolRow )
+//            throws SQLException
+//    {
+//        return new ToolDefinition(
+//                getClassRecord( toolRow.classId ),
+//                toolRow.recordId,
+//                toolRow.toolName,
+//                toolRow.displayName,
+//                toolRow.description,
+//                toolRow.inputSchema,
+//                toolRow.outputSchema,
+//                toolRow.isJit );
+//    }
 }
