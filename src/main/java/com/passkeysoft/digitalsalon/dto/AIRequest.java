@@ -41,7 +41,7 @@ public class AIRequest
      *
      * <p>Unmodifiable after construction.</p>
      */
-    public final List<Exchange> exchanges;
+    public List<Exchange> exchanges;
 
     /**
      * Provider safety filter settings. Empty list uses provider defaults.
@@ -69,7 +69,7 @@ public class AIRequest
                       List<SafetySetting> safetySettings,
                       OutputConstraint outputConstraint )
     {
-        this.exchanges         = Collections.unmodifiableList( exchanges );
+        this.exchanges         = Collections.synchronizedList( exchanges );
         this.safetySettings    = Collections.unmodifiableList( safetySettings );
         this.outputConstraint  = outputConstraint;
     }
