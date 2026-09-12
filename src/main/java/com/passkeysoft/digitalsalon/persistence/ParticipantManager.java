@@ -11,7 +11,9 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Manages all participant-related persistence for the Digital Salon.
@@ -40,8 +42,7 @@ import java.util.List;
  * exists before proceeding.</p>
  *
  * <p>All database connections are opened per-operation and closed
- * immediately, consistent with the convention established in
- * {@link Record}.</p>
+ * immediately.</p>
  *
  * <h2>Participant ID construction</h2>
  * <p>{@code participantId} is never supplied directly by callers. It is
@@ -77,6 +78,39 @@ public class ParticipantManager
     // this package, and public fields are clearer and less verbose than
     // getters with no validation logic.
     // =========================================================================
+
+    // =========================================================================
+    // Instance fields
+    // =========================================================================
+
+    /**
+     * Absolute path to the program data directory. {@code participant.db}
+     * is located here and contains all four managed tables.
+     */
+    private final Path programDataDirectory;
+
+
+    //=========================================================================
+    // Constructor
+    //=========================================================================
+
+    /**
+     * Constructs a ParticipantManager rooted at the given program data
+     * directory. Creates {@code participant.db} and all four tables
+     * ({@code participants}, {@code models}, {@code participant_models},
+     * {@code salon_participants}) if they do not already exist.
+     * Safe to call on every startup.
+     *
+     * @param programDataDirectory absolute path to the program data directory
+     * @throws SQLException if table creation fails
+     */
+    public ParticipantManager( Path programDataDirectory ) throws SQLException
+    {
+        this.programDataDirectory = programDataDirectory;
+        ensureTablesExist();
+    }
+
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
     //============================================
     // Participant/model intersection table
@@ -317,6 +351,8 @@ public class ParticipantManager
         return modelIds;
     }
 
+    // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
     //=================================================
     // salon participants
     //==================================================
@@ -514,42 +550,11 @@ public class ParticipantManager
         }
     }
 
-    // =========================================================================
-    // Instance fields
-    // =========================================================================
+    // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-    /**
-     * Absolute path to the program data directory. {@code participant.db}
-     * is located here and contains all four managed tables.
-     */
-    private final Path programDataDirectory;
-
-
-    // =========================================================================
-    // Constructor
-    // =========================================================================
-
-    /**
-     * Constructs a ParticipantManager rooted at the given program data
-     * directory. Creates {@code participant.db} and all four tables
-     * ({@code participants}, {@code models}, {@code participant_models},
-     * {@code salon_participants}) if they do not already exist.
-     * Safe to call on every startup.
-     *
-     * @param programDataDirectory absolute path to the program data directory
-     * @throws SQLException if table creation fails
-     */
-    public ParticipantManager( Path programDataDirectory ) throws SQLException
-    {
-        this.programDataDirectory = programDataDirectory;
-        ensureTablesExist();
-    }
-
-// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-    // =========================================================================
+    //=========================================================================
     // Model registry
-    // =========================================================================
+    //=========================================================================
 
     /**
      * Adds a new model to the registry. If a model with the given
@@ -719,11 +724,31 @@ public class ParticipantManager
             ids.add( row.modelName );
         return ids;
     }
+
+    /**
+     * Returns the distinct AIClient implementation class names in use across
+     * every registered model, each with ".md" appended.
+     *
+     * @return list of unique "{clientClass}.md" file names
+     */
+    public List<String> listUniqueClientClassNames()
+    {
+        ModelRecord dao = new ModelRecord( programDataDirectory );
+        Set<String> classNames = new LinkedHashSet<>();
+        try
+        {
+            for ( ModelRecord row : dao.findAll() )
+                classNames.add( row.clientClass );
+        }
+        catch (SQLException ignore) { /* any sql exceptions just returns an empty list. */ }
+        return new ArrayList<>( classNames );
+    }
+
     // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-    // =========================================================================
+    //=========================================================================
     // Participant registration and management
-    // =========================================================================
+    //=========================================================================
 
     /**
      * Registers a new participant
@@ -913,10 +938,11 @@ public class ParticipantManager
                 participantId ).isEmpty();
     }
 
+    // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-    // =========================================================================
+    //=========================================================================
     // Salon membership
-    // =========================================================================
+    //=========================================================================
 
     /**
      * Adds a participant to a Salon with the given role and SVN credentials.
@@ -989,7 +1015,6 @@ public class ParticipantManager
         return rowsAffected > 0;
     }
 
-
     /**
      * Updates the SVN credentials and role for an existing Salon membership.
      *
@@ -1014,7 +1039,6 @@ public class ParticipantManager
                 participant.salonId, participant.participantId );
         return rowsAffected > 0;
     }
-
 
     /** NOTE: deleting a record violates the principle of maintaining historical
      *        data. This method is retained in case it is needed in the future,
@@ -1149,11 +1173,11 @@ public class ParticipantManager
         return roster;
     }
 
-    // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-    // =========================================================================
-    // Participant model management (for the API Key dialog)
-    // =========================================================================
+    //=========================================================================
+    // Participant model management
+    //=========================================================================
 
     // Inner class for the model key list
     public static class ModelKeyRecord
@@ -1272,7 +1296,7 @@ public class ParticipantManager
             if ( SalonParticipantRecord.ROLE_ADMIN.equals( member.role ) )
                 sb.append( ", Salon admin" );
 
-            sb.append( ")\n" );
+            sb.append( ")\nAI participants are not listed, but when encountered should be considered participants with equal standing." );
         }
 
         // Strip trailing newline and return.
