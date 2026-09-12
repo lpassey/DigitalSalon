@@ -305,8 +305,7 @@ public class GenerationConfig
         this.toolChoice           = toolChoice;
         this.toolChoiceName       = toolChoiceName;
         this.systemInstructions   = systemInstructions;
-        this.tools = ( null != tools && !tools.isEmpty() )
-                     ? List.copyOf( tools ) : null;
+        this.tools                =  List.copyOf( tools );
     }
 
 

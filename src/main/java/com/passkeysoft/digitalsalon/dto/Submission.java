@@ -60,7 +60,7 @@ public class Submission
      */
     public final String customInstruction;
 
-    public final boolean useWebSearch;
+    public final List<Integer> toolIds;
 
     /**
      * Constructs a PendingSubmission with all parameters.
@@ -78,7 +78,7 @@ public class Submission
                               String utterance,
                               String modelName,
                               List<String> fileNames,
-                              boolean useWebSearch,
+                              List<Integer> toolIds,
                               String customInstruction )
     {
         this.salonId           = salonId;
@@ -87,7 +87,7 @@ public class Submission
         this.utterance         = utterance;
         this.modelId           = modelName;
         this.fileNames         = fileNames;
-        this.useWebSearch      = useWebSearch;
+        this.toolIds = toolIds;
         this.customInstruction = customInstruction;
     }
 }
