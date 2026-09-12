@@ -42,13 +42,18 @@ public class Exchange
     public final List<Part> parts;
 
     /**
+     * The model that this exchanges was targeting.
+     */
+    public final int modelId;
+
+    /**
      * Constructs an Exchange containing the given Parts.
      *
      * @param parts the ordered list of Parts for this Exchange; must not
      *              be null or empty
      * @throws IllegalArgumentException if parts is null or empty
      */
-    public Exchange( List<Part> parts )
+    public Exchange( List<Part> parts, int modelId )
     {
         if ( parts == null || parts.isEmpty() )
         {
@@ -56,6 +61,7 @@ public class Exchange
                     "An Exchange must contain at least one Part." );
         }
         this.parts = Collections.unmodifiableList( parts );
+        this.modelId = modelId;
     }
 
     /**
@@ -64,14 +70,9 @@ public class Exchange
      * @param part the single Part for this Exchange; must not be null
      * @throws IllegalArgumentException if part is null
      */
-    public Exchange( Part part )
+    public Exchange( Part part, int modelId )
     {
-        if ( part == null )
-        {
-            throw new IllegalArgumentException(
-                    "An Exchange must contain at least one Part." );
-        }
-        this.parts = Collections.singletonList( part );
+         this( Collections.singletonList( part ), modelId );
     }
 
     /**
