@@ -449,3 +449,249 @@ function cancelApiKeys()
   editProfileState.hasKeyModifications = false;
   document.getElementById('api-key-dialog').close();
 }
+
+// ---- New Salon dialog ----
+//
+// Salon Instructions <select> uses /instructions (no salonId — there is no
+// Salon yet) to list the template files available at the top of the salons
+// folder. "None" is a real, selectable option, but it sits at the *end* of
+// the list, after every template name — the placeholder ahead of it is what
+// occupies the default/first slot, so an admin has to make a deliberate
+// choice to end up at "None" rather than landing there by inertia.
+
+let salonInstructionsChosen = false;
+let instructionsPickerFragmentLoaded = false;
+
+/**
+ * Opens the New Salon dialog: resets any leftover drag position from a
+ * prior open, resets the form to its untouched state (Create disabled,
+ * instructions <select> back on its placeholder), then loads the current
+ * instruction file names before showing the dialog.
+ */
+function openNewSalonDialog()
+{
+  const dlg = document.getElementById('new-salon-dialog');
+  dlg.style.left = dlg.style.top = dlg.style.margin = '';
+  document.getElementById('new-salon-form').reset();
+
+    salonInstructionsChosen = false;
+    document.getElementById('salon-instructions-value').value = '';
+    document.getElementById('salon-instructions-btn-label').textContent = '(None selected)';
+
+// loadSalonInstructionOptions();
+
+  updateCreateButtonState();
+  dlg.showModal();
+}
+
+
+function openInstructionsPickerDialog()
+{
+  const list = document.getElementById('instructions-picker-list');
+  const picker = document.getElementById('instructions-picker-dialog');
+  picker.style.left = picker.style.top = picker.style.margin = '';
+  if ( instructionsPickerFragmentLoaded )
+  {
+    reapplyInstructionsPickerSelection();
+    picker.showModal();
+    return;
+  }
+  fetch('/salon/templates')
+      .then(r => { if ( !r.ok ) throw new Error( 'status ' + r.status ); return r.text(); })
+      .then(function (html)
+      {
+        list.innerHTML = html;
+        instructionsPickerFragmentLoaded = true;
+        reapplyInstructionsPickerSelection();
+        picker.showModal();
+      })
+      .catch(function (err)
+      {
+        console.warn('Failed to load Salon Instructions list:', err);
+        list.textContent = 'Failed to load the instructions list.';
+        picker.showModal();
+      });
+}
+
+function reapplyInstructionsPickerSelection()
+{
+  if ( !salonInstructionsChosen ) return;
+  const value = document.getElementById('salon-instructions-value').value;
+  const radio = document.querySelector(
+      'input[name="salon-instructions-choice"][value="' + CSS.escape(value) + '"]');
+  if ( radio ) radio.checked = true;
+}
+
+function closeInstructionsPickerDialog()
+{
+  const checked = document.querySelector('input[name="salon-instructions-choice"]:checked');
+  if ( checked )
+  {
+    salonInstructionsChosen = true;
+    document.getElementById('salon-instructions-value').value = checked.value;
+    document.getElementById('salon-instructions-btn-label').textContent =
+        '' === checked.value ? 'None' : checked.value;
+  }
+  document.getElementById('instructions-picker-dialog').close();
+  updateCreateButtonState();
+}
+
+/**
+ * Populates the Salon Instructions <select> from /instructions (global —
+ * no salonId query param, since a new Salon has no instructions/ folder
+ * yet). Inserted before the trailing "None" option, which stays last.
+ */
+function loadSalonInstructionOptions()
+{
+  fetch('/salon/instructions')
+      .then(r => r.json())
+      .then(function (fileNames)
+      {
+        const select = document.getElementById('salon-instructions-select');
+        // Drop any previously loaded file-name options, keeping only the
+        // leading placeholder (disabled) and the trailing "None" (the last
+        // option) — reloading is safe to call more than once (e.g. dialog
+        // reopened later in the page's life) without accumulating
+        // duplicates.
+        Array.from(select.options).forEach(function (option)
+        {
+          if (!option.disabled && option !== select.lastElementChild)
+            select.removeChild(option);
+        });
+        fileNames.forEach(function (fileName)
+        {
+          const option = document.createElement('option');
+          option.value = fileName;
+          option.textContent = fileName;
+          select.insertBefore(option, select.lastElementChild);
+        });
+      })
+      .catch(err => console.warn('Failed to load instruction file names:', err));
+}
+
+/**
+ * Create stays disabled until the admin has supplied a name, a short
+ * description, and made a deliberate choice (including "None") in the
+ * Salon Instructions select — selectedIndex, not value, is what detects
+ * "still on the placeholder," since the placeholder and "None" both use
+ * value="".
+ */
+function updateCreateButtonState()
+{
+  const name = document.getElementById('salon-name').value.trim();
+  const desc = document.getElementById('salon-short-desc').value.trim();
+  // const select = document.getElementById('salon-instructions-select');
+  document.getElementById('new-salon-create-btn').disabled =
+      !name || !desc || !salonInstructionsChosen;
+}
+
+if ( document.getElementById( 'new-salon-dialog' ) )
+{
+    document.getElementById( 'salon-name' ).addEventListener( 'input', updateCreateButtonState );
+    document.getElementById( 'salon-short-desc' ).addEventListener( 'input', updateCreateButtonState );
+//    document.getElementById( 'salon-instructions-select' ).addEventListener( 'change', updateCreateButtonState );
+    wireDialogDragAndResize( 'new-salon-dialog', 'new-salon-titlebar' );
+}
+
+if ( document.getElementById( 'instructions-picker-dialog' ) )
+{
+    wireDialogDragAndResize( 'instructions-picker-dialog', 'instructions-picker-titlebar' );
+}
+
+// Wires one dialog's titlebar for drag (mouse, and single-finger touch)
+// and the dialog itself for two-finger pinch-resize. touch-action:none
+// on the dialog (see CSS) is what stops the browser from treating these
+// touches as page pan/zoom, so no preventDefault() is needed here.
+//
+// Shared by salons.html (new-salon-dialog) and contribution.html
+// (contribute-dialog, edit-instruction-dialog) — pulled out of
+// contribution.html's inline script so both templates get the same
+// drag/resize behavior from one place instead of duplicating it.
+function wireDialogDragAndResize( dialogId, titlebarId )
+{
+    const dlg = document.getElementById( dialogId );
+    const handle = document.getElementById( titlebarId );
+    let dragging = false, startX, startY, origX, origY;
+    let resizing = false, startDeltaX = 0, startDeltaY = 0, origWidth = 0, origHeight = 0;
+
+    handle.addEventListener( 'mousedown', function( e )
+    {
+        dragging = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        const rect = dlg.getBoundingClientRect();
+        origX = rect.left;
+        origY = rect.top;
+        e.preventDefault();
+    } );
+
+    document.addEventListener( 'mousemove', function( e )
+    {
+        if ( !dragging ) return;
+        dlg.style.left = (origX + e.clientX - startX) + 'px';
+        dlg.style.top  = (origY + e.clientY - startY) + 'px';
+        dlg.style.margin = '0';
+    } );
+
+    document.addEventListener( 'mouseup', function() { dragging = false; } );
+
+    // ---- Touch drag: one finger on the titlebar moves the dialog ----
+    handle.addEventListener( 'touchstart', function( e )
+    {
+        if ( 1 !== e.touches.length ) return;   // a second finger starts a pinch instead
+        dragging = true;
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        const rect = dlg.getBoundingClientRect();
+        origX = rect.left;
+        origY = rect.top;
+    }, { passive: true } );
+
+    document.addEventListener( 'touchmove', function( e )
+    {
+        if ( !dragging || 1 !== e.touches.length ) return;
+        dlg.style.left = (origX + e.touches[0].clientX - startX) + 'px';
+        dlg.style.top  = (origY + e.touches[0].clientY - startY) + 'px';
+        dlg.style.margin = '0';
+    }, { passive: true } );
+
+    document.addEventListener( 'touchend', function( e )
+    {
+        if ( e.touches.length < 1 ) dragging = false;
+    } );
+
+    // ---- Touch resize: two-finger pinch anywhere on the dialog ----
+    // Each axis resizes independently by how far that axis's finger
+    // separation has changed since the pinch started — a vertical pinch
+    // (deltaY grows, deltaX doesn't) changes height only, a horizontal
+    // pinch changes width only, and a corner-to-corner pinch changes
+    // both, matching the old uniform behavior. Additive per-axis delta
+    // is used instead of a per-axis ratio to avoid dividing by a
+    // near-zero start distance when a pinch begins nearly aligned to
+    // one axis.
+    dlg.addEventListener( 'touchstart', function( e )
+    {
+        if ( 2 !== e.touches.length ) return;
+        resizing = true;
+        startDeltaX = Math.abs( e.touches[0].clientX - e.touches[1].clientX );
+        startDeltaY = Math.abs( e.touches[0].clientY - e.touches[1].clientY );
+        const rect = dlg.getBoundingClientRect();
+        origWidth = rect.width;
+        origHeight = rect.height;
+    }, { passive: true } );
+
+    dlg.addEventListener( 'touchmove', function( e )
+    {
+        if ( !resizing || 2 !== e.touches.length ) return;
+        const deltaX = Math.abs( e.touches[0].clientX - e.touches[1].clientX );
+        const deltaY = Math.abs( e.touches[0].clientY - e.touches[1].clientY );
+        // Floor prevents pinching the dialog down to nothing.
+        dlg.style.width  = Math.max( 200, origWidth  + (deltaX - startDeltaX) ) + 'px';
+        dlg.style.height = Math.max( 150, origHeight + (deltaY - startDeltaY) ) + 'px';
+    }, { passive: true } );
+
+    dlg.addEventListener( 'touchend', function( e )
+    {
+        if ( e.touches.length < 2 ) resizing = false;
+    } );
+}
