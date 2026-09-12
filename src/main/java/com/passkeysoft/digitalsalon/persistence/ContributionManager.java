@@ -362,6 +362,8 @@ public class ContributionManager
         else
         {
             record.setGroundingMetadata( toolResultJson );
+            String blobName = participantId + "_" + record.timestamp + ".grounding.txt";
+
             record.toolParameters = "";
         }
         record.setUtterance( utteranceText );
@@ -578,8 +580,8 @@ public class ContributionManager
             case FULL_HISTORY ->
                 contributions = findAll( salonId );
 
-            case WINDOWED ->
-                contributions = findMostRecentCurrent( salonId, windowSize );
+//            case WINDOWED ->      // restore when needed
+//                contributions = findMostRecentCurrent( salonId, windowSize );
 
             default ->
                 throw new IllegalArgumentException(
@@ -611,6 +613,8 @@ public class ContributionManager
             // role alternation for each of them individually. The scar
             // text is generic enough to be informative regardless of which
             // model pair is involved.
+            if (contribution.supersededById == 0)
+                continue;
             if (    null != previousAiContribution
                  && contribution.isAiGenerated()
                  && !contribution.isToolCall()
@@ -618,8 +622,6 @@ public class ContributionManager
             {
                 exchanges.add( buildTransientLostDataScar() );
             }
-            if (contribution.supersededById == 0)
-                continue;
             Exchange exchange;
             while (contribution.supersededById > 0)
             {
@@ -723,7 +725,7 @@ public class ContributionManager
      * @param salonId the Salon to query
      * @return a List of current contributions oldest-first; empty if none
      * @throws SQLException if the query fails
-     */
+     *  /
     public List<ContributionRecord> findAllCurrentOld( String salonId )
             throws SQLException
     {
@@ -733,7 +735,7 @@ public class ContributionManager
         List<ContributionRecord> contributions =
                 new ContributionRecord( salonsRootDirectory.resolve( salonId ) ).findWhere( sql );
         return contributions;
-    }
+    } */
 
     /**
      * Returns the most recent {@code windowSize} current contributions
@@ -743,7 +745,7 @@ public class ContributionManager
      * @param windowSize the maximum number of contributions to return
      * @return a List of the most recent current contributions, oldest-first
      * @throws SQLException if the query fails
-     */
+     *  /
     public List<ContributionRecord> findMostRecentCurrent( String salonId,
                                                             int    windowSize )
             throws SQLException
@@ -756,7 +758,7 @@ public class ContributionManager
                 + ") ORDER BY record_id";
         return new ContributionRecord( salonsRootDirectory.resolve( salonId ) )
                 .findWhere( sql, windowSize );
-    }
+    } */
 
     /**
      * Returns both contributions linked by the given tool call ID.
@@ -862,7 +864,7 @@ public class ContributionManager
                 Instant.now(),
                 0,
                 LOST_DATA_SCAR_TEXT ) );
-        return new Exchange( parts );
+        return new Exchange( parts, 0 );
     }
 
 
@@ -907,7 +909,7 @@ public class ContributionManager
         List<Part> parts           = new ArrayList<>();
         String text = contribution.getUtterance();
         String name = participantManager.getParticipantName( contribution.participantId );
-        if ( contribution.isToolCall() )
+        if (contribution.isToolCall())
         {
             if (null != text && !text.isBlank())
             {
@@ -925,6 +927,11 @@ public class ContributionManager
         }
         else if ( contribution.isToolResult() )
         {
+            String response = contribution.toolParameters;
+            if (null == response || response.isBlank())
+            {
+                response = contribution.getGroundingMetadata();
+            }
             parts.add( new ToolResultPart(
                     contribution.participantId,
                     participantManager.getParticipantName( contribution.participantId ),
@@ -932,7 +939,7 @@ public class ContributionManager
                     contributionId,
                     contribution.toolCallName,
                     contribution.toolCallId,
-                    contribution.toolParameters,
+                    response,
                     false ) );
         }
         else if ( contribution.isAiGenerated() )
@@ -1024,7 +1031,7 @@ public class ContributionManager
         if ( parts.isEmpty() )
             return null;
 
-        return new Exchange( parts );
+        return new Exchange( parts, contribution.modelId );
     }
 
     /**

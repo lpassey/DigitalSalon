@@ -216,7 +216,7 @@ public class ContributionRecord extends Record<ContributionRecord>
     /**
      * Failure reason code for scar contributions. Null for all other kinds.
      * Values: NETWORK_ERROR, SAFETY_BLOCK, MODEL_REFUSAL, INVALID_REQUEST,
-     * TOOL_FAILURE, STALE_FILE_ID, PARSE_ERROR.
+     * TOOL_FAILURE, STALE_FILE_ID, PARSE_ERROR, AUTH_ERROR.
      */
     public String failureReason;
 
