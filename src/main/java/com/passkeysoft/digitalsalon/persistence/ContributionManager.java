@@ -288,6 +288,8 @@ public class ContributionManager
             record.setUtterance( response.responseText );
         record.setGroundingMetadata( response.groundingMetadata );
         record.failureReason = response.failureReason;
+//        if (null != response.thoughtSignature && !response.thoughtSignature.isBlank())
+            record.thoughtSignature = response.thoughtSignature;
         return record;
     }
     /**
