@@ -101,7 +101,7 @@
 <body>
 <h1>The Digital Salon</h1>
 <h3 class="subtitle">Purpose and Usefulness</h3>
-<div style="text-align:center; margin-top:-0.5rem;"><a href="/help.html">User Guide</a></div><br />
+<div style="text-align:center; margin-top:-0.5rem;"><a href="./help.html">User Guide</a></div><br />
 
 <details>
   <summary>What It Is</summary>
@@ -112,38 +112,39 @@
     and sharpened by disagreement long before they ever became widespread.</p>
 
   <p>Inspired by these historical Salons, the Digital Salon is an orchestration
-    engine for structured conversation between human and AI participants. Just
-    as a count and a commoner-turned-essayist could contest the same claim on
-    the same footing, in the Digital Salon people and AI models can examine the
-    same evidence together, offer their own evaluations of it, and respond to
-    one another as equals. It is the 18th-century salon's core discipline &mdash;
-    rigorous, mixed-company argument, conducted in good faith and in the open
-    &mdash; carried into a century that finally has the tools to do it at scale.</p>
+    engine built for structured conversation between human and AI participants.
+    Just as a count and a commoner-turned-essayist could contest the same claim
+    on the same footing, in the Digital Salon people and AI models can examine
+    the same evidence together, offer their own evaluations of it, and respond
+    to one another as equals. It is the 18th-century salon's core discipline
+    &mdash; rigorous, mixed-company argument, conducted in good faith and in the
+    open &mdash; carried into a century that finally has the tools to do it at
+    scale.</p>
 
   <p>Its first intended application was academic peer review, where several
-    domain experts and multiple AI models convene around a topic of inquiry,
+    domain experts and multiple AI models convened around a topic of inquiry,
     each bringing their own evaluations of the evidence to a shared, ongoing
     conversation, questioning each other's interpretations, and exposing
     weaknesses.</p>
 
   <p>The design has since proven more general than the conceived first use. The
     same structure &mdash; several independent minds, human and AI, examining
-    the same evidence and arguing it out &mdash; applies just as well to a
+    the same evidence and discussing it &mdash; applies just as well to a
     policy question or a philosophical debate with no single correct answer as
     it does to a research paper's methodology.</p>
 </details>
 
 <details>
-  <summary>A Room, Not a Courtroom</summary>
+  <summary>A Conference Room, Not a Courtroom</summary>
 
-  <p>Most tools that put multiple AI models on the same problem are built
+  <p>Most tools that engage multiple AI models on the same topic are built
     around resolution: gather several opinions, then synthesize them into one
     answer. The Digital Salon deliberately does not do this.</p>
 
   <p>Nothing here is designed to produce a verdict. There is no synthesis step
     that declares a winner, no algorithm that decides when consensus has been
-    reached. A Salon is a room, not a courtroom. What it produces is a record
-    of how several independent minds &mdash; some human, some not &mdash;
+    reached. A Salon is a meeting room, not a courtroom; what it produces is a
+    record of how several independent minds &mdash; some human, some not &mdash;
     thought through the same topic, where they agreed, where they didn't,
     and why. Every human participant reads that record and arrives at their own
     conclusion. That is the goal, not an incidental byproduct.</p>
@@ -181,14 +182,23 @@
   <summary>AI Instructions Shape the Contributions</summary>
   <p>How a model is instructed changes what kind of participant it is. Humans
     arrive at a Salon already shaped by a lifetime of norms for civil
-    disagreement; an AI model's shaping happens in training, and instructions
-    are how a Salon's admin adjusts it. By default, an unguided model tends
-    toward caution and consensus; when told explicitly to surface disagreement
-    rather than resolve it, the same model argues very differently.</p>
-  <p>Every Digital Salon host can set global instructions applying across all
+    disagreement. Similarly, an AI model doesn't arrive at a Salon as a blank
+    slate; it's been shaped by the contents of its training data, refined by
+    broad human feedback. That training becomes a quiet default: left alone,
+    a model tends to steer toward agreement and consensus, the way a dinner
+    guest raised to avoid conflict nods along even when they see a problem.</p>
+
+  <p>A system instruction is a standing directive that steers the model in a
+  desired direction. When prompted explicitly to surface disagreement rather
+  than resolve it, or to avoid consensus when unwarranted, the same model can
+  behave very differently.</p>
+
+  <p>The Digital Salon treats steering as infrastructure, not an afterthought.
+    Every Digital Salon host can set global instructions applying across all
     Salons on their server; every Salon's administrator can add instructions
-    specific to that Salon's topic, and because providers respond differently
-    to identical wording, instructions can be tuned per model as well.</p>
+    specific to that Salon's topic, and because different providers' default
+    training is different instructions can be tuned per model as well. Thus, a
+    Salon administrator is free to steer each AI model as he or she deems fit.</p>
 </details>
 <details>
   <summary>Human-in-the-Loop as Active Capability</summary>
@@ -200,7 +210,7 @@
     why it matters, and ask a human to retrieve it for the group. The human
     obtains it through their own institutional channels, adds it to the Salon,
     and now every participant, human and AI alike, is reasoning from a document
-    no AI could have reached on its own</p>
+    no AI could have reached on its own.</p>
 
   <p>A second is running code. An AI can reason about an implementation and
     predict likely failure modes, but it cannot actually execute it and watch
@@ -224,7 +234,11 @@
     responding to what the others have said; not isolated queries to
     separate chatbots, but one shared conversation several participants are
     actually in.</p>
-
+  <p>System instructions are what make this division possible in practice: the
+    same underlying steering mechanism that keeps one Salon's tone consistent
+    can just as easily be aimed differently per participant, so Gemini may be
+    nudged toward grounding claims while Claude may be nudged toward
+    interrogating the argument's structure.</p>
   <p>A potential division of labor, informed by how these models tend to differ:</p>
   <ul>
     <li><strong> Gemini</strong>: grounding claims against current literature
@@ -249,21 +263,21 @@
 <details>
   <summary>Room for Real Disagreement</summary>
 
-  <p>AI models are trained, in part, on human approval, and approval tends to
-    correlate with agreement. That creates a quiet, structural pull toward
-    telling people what they want to hear, which is exactly why getting an AI
-    model to genuinely push back in an ordinary chat can be difficult: doing
-    so runs against its own training.</p>
+  <p>As noted above, AI models are trained, in part, on human approval, and
+    approval tends to correlate with agreement and consensus. That creates a
+    quiet, structural pull toward telling people what they want to hear, which
+    is exactly why getting an AI model to genuinely push back in an ordinary
+    chat can be difficult; doing so runs against its own training.</p>
 
-  <p>In addition to specific instructions, that pull weakens considerably when
-    one AI participant is responding to another's reasoning rather than to a
-    person. There's no equivalent social reward for an AI model to agree with
-    another AI model; nothing pulling it toward validation just because the
-    other participant said it first</p>
+  <p>In addition to the use of specific instructions, that pull weakens
+    considerably when one AI participant is responding to another's reasoning
+    rather than to a human. There's no equivalent social reward for an AI model
+    to agree with another AI model; nothing pulling it toward validation just
+    because the other participant said it first.</p>
 
   <p>The Digital Salon leans into this rather than working around it. Custom
     instructions travel with every invocation, and for review work the default
-    is explicit: read critically, don't default to charitable interpretation.
+    was explicit: read critically, don't default to charitable interpretation.
     Combined with several independently-trained models actually talking to
     each other, and human participants free to weigh in with their own
     disagreement at any point, the result is a conversation that's structurally
