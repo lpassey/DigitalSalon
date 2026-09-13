@@ -129,8 +129,8 @@
 
         /* --- Contribution Dialog --- */
         #contribute-dialog {
-            width: 240vw;
-            height: 40vh;
+            width: 75vw;
+            height: 50vh;
             padding: 0;
             resize: both;
             overflow: hidden;
@@ -212,11 +212,15 @@
         }
         .selector-panel > div:has( #model-select )
         {
-            flex-grow: 0.6;
+            flex-grow: 0.2;
+        }
+        .selector-panel > div:has( #tool-details )
+        {
+            flex-grow: 0.35;
         }
         .selector-panel > div:has( #file-details )
         {
-            flex-grow: 0.75;
+            flex-grow: 0.45;
         }
         /* --- Edit Instruction Dialog ---
            Same drag/resize treatment as #contribute-dialog above: fixed
@@ -303,9 +307,27 @@
                 resize: none;
             }
         }
+
+        /* Mobile attribution shown inline (hidden by default) */
+        .contrib-mobile-header {
+            display: none;
+        }
+        .contrib-who-mobile, .contrib-time-mobile {
+            display: none;
+        }
+
+
         @media (max-width: 480px) {
+            .contribution {
+                flex-wrap: wrap;
+            }
+
             .contrib-attribution {
                 display: none; /* too cramped; attribution moves to title line */
+            }
+            .contrib-mobile-header {
+                display: block;
+                width: 100%;      /* forces this flex item onto its own line within .contribution's row */
             }
             .contrib-who-mobile {
                 display: inline !important;
@@ -317,10 +339,6 @@
                 font-size: 0.75em;
                 margin-left: 0.3rem;
             }
-        }
-        /* Mobile attribution shown inline (hidden by default) */
-        .contrib-who-mobile, .contrib-time-mobile {
-            display: none;
         }
 
         /* Applied while waiting for a model response.
@@ -377,7 +395,8 @@
             </div>
             <div>
                 <details id="tool-details">
-                    <summary style="cursor:pointer; font-weight:bold;">Available Tools<span id="selected-tools"></span></summary>
+                    <summary style="cursor:pointer; font-weight:bold;">Available Tools<span id="selected-tools"
+                        style="font-weight:normal; font-size: 80%"></span></summary>
                     <div id="tool-list" style="margin-top:0.5rem;">
                     %TOOL_LIST%
                      </div>
@@ -490,7 +509,7 @@
     const rendered = new Map();
 
     // Default collapse height in pixels (approx 5 lines)
-    const COLLAPSE_HEIGHT = 96;
+    const COLLAPSE_HEIGHT = 100;
 
     function renderContribution( ack, expand )
     {
@@ -517,15 +536,36 @@
             attr.appendChild( modelSpan );
         }
 
+// Mobile fallback: inline attribution (hidden on desktop, shown on tiny screens)
+const mobileHeader = document.createElement( 'div' );
+mobileHeader.className = 'contrib-mobile-header';
+const mobileWho = document.createElement( 'span' );
+mobileWho.className = 'contrib-who-mobile';
+mobileWho.textContent = '[' + ack.contribution_record_id + '] ' + ack.display_name;
+mobileHeader.appendChild( mobileWho );
+
+const mobileTime = document.createElement( 'span' );
+mobileTime.className = 'contrib-time-mobile';
+mobileTime.textContent = new Date( ack.timestamp ).toLocaleTimeString();
+mobileHeader.appendChild( mobileTime );
+
         if ( ack.fileNames )
         {
             const fileLink = document.createElement( 'a' );
+            const mobileLink = document.createElement( 'a' );
             fileLink.className = 'contrib-file';
             fileLink.href = '/salon/%SALON_ENC%/file?path='
                     + encodeURIComponent( ack.fileNames );
             fileLink.target = '_blank';
             fileLink.textContent = '📎 ' + ack.fileNames;
+
+            mobileLink.href = '/salon/%SALON_ENC%/file?path='
+                    + encodeURIComponent( ack.fileNames );
+            mobileLink.target = '_blank';
+            mobileLink.textContent = '📎 ' + ack.fileNames;
+
             attr.appendChild( fileLink );
+            mobileHeader.appendChild( mobileLink );
         }
 
         const time = document.createElement( 'span' );
@@ -536,16 +576,7 @@
         time.appendChild(  document.createTextNode( date.toLocaleTimeString() ) );
         attr.appendChild( time );
 
-        // Mobile fallback: inline attribution (hidden on desktop, shown on tiny screens)
-        const mobileWho = document.createElement( 'span' );
-        mobileWho.className = 'contrib-who-mobile';
-        mobileWho.textContent = ack.display_name + ' ';
-        row.appendChild( mobileWho );
-
-        const mobileTime = document.createElement( 'span' );
-        mobileTime.className = 'contrib-time-mobile';
-        mobileTime.textContent = new Date( ack.timestamp ).toLocaleTimeString();
-        row.appendChild( mobileTime );
+        row.appendChild( mobileHeader );
 
         row.appendChild( attr );
 
@@ -1289,7 +1320,7 @@ function removeParticipant( participantId )
             dlg.showModal();
         else
             dlg.show();
-
+    }
         document.getElementById( 'model-select' ).addEventListener( 'change', function() {
             const enabled = !!this.value;
             document.querySelectorAll( '#tool-list input[type="checkbox"]' ).forEach( function( cb )
@@ -1298,7 +1329,7 @@ function removeParticipant( participantId )
                 if ( !enabled ) cb.checked = false;
             } );
         } );
-    }
+
 
     function submitContribution()
     {
@@ -1352,6 +1383,7 @@ function removeParticipant( participantId )
                 cb.checked = false;
             } );
             document.getElementById( 'selected-tools' ).innerHTML = '';
+            document.getElementById( 'tool-details' ).open = false;
             updateFileSelectionLabel();
         }
     } );
@@ -1383,7 +1415,7 @@ function removeParticipant( participantId )
         else
         {
             const checked = Array.from( document.querySelectorAll( '#tool-list input[type="checkbox"]:checked' ) )
-                    .map( cb => cb.value );
+                    .map( cb => cb.dataset.displayName );
             span.innerHTML = checked.map( name => '<br>&nbsp;-&nbsp;' + name ).join( '' );
         }
     } );
