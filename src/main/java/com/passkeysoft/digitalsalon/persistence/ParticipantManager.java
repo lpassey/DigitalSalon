@@ -784,6 +784,7 @@ public class ParticipantManager
         record.credentials      = background;
         record.createdAt        = Instant.now().toEpochMilli();
         record.isActive         = true;
+        record.lastSeen         = Instant.now().toEpochMilli();
         record.save();
         return record.recordId;
     }
@@ -830,7 +831,27 @@ public class ParticipantManager
                 "Artificial Intelligence",
                 ParticipantRecord.TYPE_AI );
     }
-
+    
+    /**
+     * Updates the {@code last_login} timestamp for the given participant to
+     * the current time. Called by the authentication flow on every successful
+     * login — the only path that writes this column.
+     *
+     * @param participantId the participant who just logged in
+     * @return {@code true} if a row was found and updated; {@code false}
+     *         if no participant exists with this id
+     * @throws SQLException if the update fails
+     */
+    public boolean registerLogin( int participantId )
+            throws SQLException
+    {
+        ParticipantRecord dao = new ParticipantRecord( programDataDirectory );
+        int rowsAffected = dao.executeUpdate(
+                "UPDATE participants SET last_login = ? WHERE record_id = ?",
+                Instant.now().toEpochMilli(), participantId );
+        return rowsAffected > 0;
+    }
+    
     /**
      * Deletes a participant record outright.
      *

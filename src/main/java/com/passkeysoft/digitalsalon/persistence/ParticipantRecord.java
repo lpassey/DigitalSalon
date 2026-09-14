@@ -7,6 +7,7 @@ import java.security.NoSuchAlgorithmException;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.Base64;
 
 /**
@@ -24,17 +25,18 @@ public class ParticipantRecord extends Record<ParticipantRecord>
     /** Participant type constant for AI model participants. */
     public static final String TYPE_AI    = "AI";
 
-    public int participantId;   // holds the recordId for this record
+    public int    participantId;   // holds the recordId for this record
     public String participantName;  // holds the unique username for this record
     public String password;
     public String displayName;
     public String email;
     public String participantType;
     public String credentials;     // free-form professional or academic credential description, may be null
-    public long createdAt;
+    public long   createdAt;
+    public long   lastSeen;
     public boolean isActive;
 
-    final Path programDataDirectory;
+//    final Path programDataDirectory;
 
     public ParticipantRecord( Path programDataDirectory )
     {
@@ -66,7 +68,8 @@ public class ParticipantRecord extends Record<ParticipantRecord>
                     participant_type TEXT    NOT NULL,
                     credentials      TEXT,
                     created_at       INTEGER NOT NULL,
-                    is_active        INTEGER NOT NULL DEFAULT 1
+                    is_active        INTEGER NOT NULL DEFAULT 1,
+                    last_login       INTEGER
                 )
                 """;
     }
@@ -77,8 +80,8 @@ public class ParticipantRecord extends Record<ParticipantRecord>
         return """
                 INSERT INTO participants
                     (username, password, display_name, email, participant_type,
-                     credentials, created_at, is_active)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                     credentials, created_at, is_active, last_login)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
     }
 
@@ -94,6 +97,7 @@ public class ParticipantRecord extends Record<ParticipantRecord>
         statement.setString( 6, credentials );
         statement.setLong( 7, createdAt );
         statement.setLong( 8, isActive ? 1 : 0 );
+        statement.setLong( 9, lastSeen );
     }
 
     @Override
@@ -135,6 +139,7 @@ public class ParticipantRecord extends Record<ParticipantRecord>
         record.credentials = resultSet.getString( "credentials" );
         record.createdAt = resultSet.getLong( "created_at" );
         record.isActive = resultSet.getInt( "is_active" ) == 1;
+        record.lastSeen = resultSet.getLong( "last_login" );
         return record;
     }
 
