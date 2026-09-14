@@ -7,6 +7,7 @@ import com.passkeysoft.digitalsalon.dto.ContributionEvent;
 import com.passkeysoft.digitalsalon.persistence.ContributionManager;
 import com.passkeysoft.digitalsalon.persistence.ModelRecord;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
+import com.passkeysoft.digitalsalon.persistence.ParticipantManager.SalonParticipantRecord;
 import com.passkeysoft.digitalsalon.persistence.ParticipantRecord;
 import com.vladsch.flexmark.ext.tables.TablesExtension;
 import com.vladsch.flexmark.html.HtmlRenderer;
@@ -140,6 +141,22 @@ abstract class BaseController
         return participantId;
     }
 
+    protected SalonParticipantRecord getCaller( Context ctx )
+    {
+        String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
+        Integer participantId = resolveParticipantId( ctx );
+        try
+        {
+            return (  null == participantId)
+                    ? null
+                    : participantManager.getSalonParticipant( salonId, participantId );
+        }
+        catch (SQLException e)
+        {
+            return null;
+        }
+    }
+    
     /**
      * Converts a Markdown string to an HTML string for inclusion in SSE
      * events and history responses.
@@ -181,7 +198,7 @@ abstract class BaseController
      * {@link #md2html(String)} is applied to {@code fullContent} at this
      * point — the stub returns the input unchanged for MVP.</p>
      *
-     * <p>Called both from {@link Tron#handleSseConnect} for initial page load
+     * <p>Called both from {@code Tron#handleSseConnect} for initial page load
      * and from {@link Tron#broadcast} for live updates.</p>
      *
      * @param client the SSE client to push to
