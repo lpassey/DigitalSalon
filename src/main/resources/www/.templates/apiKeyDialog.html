@@ -1,0 +1,31 @@
+<dialog id="api-key-dialog" style="width: min(80vw, 640px); padding: 1rem;">
+    <h2>Edit User Profile</h2>
+    <div id="api-key-list">
+        <p><em>Loading...</em></p>
+    </div>
+    <hr style="margin: 1rem 0;">
+    <div id="available-models">
+        <p><em>Loading available models...</em></p>
+    </div>
+    <hr style="margin: 1rem 0;">
+    <details>
+        <summary style="cursor:pointer; font-weight:bold;">Add a new model (advanced)</summary>
+        <form id="add-model-form" onsubmit="return addModelToAvailable()"
+              style="margin-top:0.5rem;">
+            <div><label>Model ID <input name="model_id" type="text" oninput="updateAddModelButton()" size="30"></label></div>
+            %CLIENT_CLASSES%
+            <div><label>Endpoint <input name="endpoint" type="text" size="40" oninput="updateAddModelButton()"></label></div>
+            <div><label>Files endpoint (optional)
+                <input name="files_endpoint" type="text" size="40">
+            </label></div>
+            <div style="margin-top:0.5rem;">
+                <button id="add-model-btn" type="submit" disabled>Add Model</button>
+                <button type="button" onclick="clearModelForm(this)">Clear</button>
+            </div>
+        </form>
+    </details>
+    <div style="margin-top:1rem; display:flex; gap:1rem; justify-content:flex-end;">
+        <button id="save-btn" disabled onclick="saveApiKeys()">Save</button>
+        <button onclick="cancelApiKeys()">Cancel</button>
+    </div>
+</dialog>
