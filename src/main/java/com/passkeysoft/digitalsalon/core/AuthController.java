@@ -82,6 +82,7 @@ class AuthController extends BaseController
                     }
 
                     // Establish session and redirect to salon list.
+                    participantManager.registerLogin( participant.participantId );
                     ctx.sessionAttribute( "participantId", participant.participantId );
                     ctx.sessionAttribute( "displayName", participant.displayName );
                     ctx.cookie( "participantId", String.valueOf( participant.participantId ) );
