@@ -6,18 +6,22 @@ import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager.SalonParticipantRecord;
 import com.passkeysoft.digitalsalon.persistence.ModelRecord;
 import io.javalin.Javalin;
+import io.javalin.community.ssl.SslConfig;
 import io.javalin.http.Context;
 import io.javalin.http.HttpStatus;
 import io.javalin.http.sse.SseClient;
 import io.javalin.http.staticfiles.Location;
 import io.javalin.community.ssl.SslPlugin;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Logger;
-import com.vladsch.flexmark.util.data.*;
-import com.vladsch.flexmark.parser.Parser.*;
+import java.util.function.Consumer;
+
 /**
  * Tron — the Digital Salon HTTP server.
  *
@@ -47,6 +51,8 @@ public class Tron extends BaseController implements TronFacade
      */
     private final Javalin app;
 
+    private static Properties config;
+
     /**
      * TCP port this server listens on.
      */
@@ -56,55 +62,166 @@ public class Tron extends BaseController implements TronFacade
     private final SalonController salons;
     private final AuthController auth;
 
+    /**
+     * Parses the TCP port number from configuration.
+     * Terminates the application if the value is not a valid port number.
+     *
+     * @param value  the raw string value from properties
+     * @return       the parsed port number
+     */
+    private static int parsePort( String value )
+    {
+        if (null == value || value.isBlank())
+            throw  new NumberFormatException( "no port value specified" );
+        int port = Integer.parseInt( value.trim() );
+        if (port < 1 || port > 65535)
+            throw new NumberFormatException( "out of range" );
+        return port;
+    }
 
+    /**
+     * Loads tron.properties from {@code configDir} and stores it in
+     * {@link #config} for later use. {@code configDir} is taken as already
+     * resolved by the caller (see DigitalSalon's CONFIG_DIR_PROPERTY
+     * resolution) — this method does not itself search CWD, classpath, or
+     * any fallback chain; it loads exactly one file from exactly the
+     * directory it's given.
+     *
+     * <p>If the file can't be read (missing, unreadable, malformed), the
+     * failure is logged and an empty {@link Properties} is stored in its
+     * place rather than propagating the exception — the same fault-tolerant
+     * treatment DigitalSalon already gives a missing smtp.properties or an
+     * unset tron.session.secret. Every property read from {@link #config},
+     * here or elsewhere, must therefore have a sensible default for the
+     * case where the value is simply absent.</p>
+     *
+     * @param configDir directory containing tron.properties
+     * @return the value of tron.static.root, or "./www" if not present
+     */
+    static String loadConfiguration( Path configDir )
+    {
+        config = new Properties();
+
+        Path propertiesFile = configDir.resolve("tron.properties" );
+        try ( InputStream in = Files.newInputStream( propertiesFile ) )
+        {
+            config.load( in );
+        }
+        catch (IOException exception)
+        {
+            log.warning( "loadConfiguration: unable to read " + propertiesFile
+                    + " -- continuing with defaults for every Tron property. "
+                    + exception.getMessage() );
+        }
+
+        return config.getProperty( "tron.static.root", "./www" );
+    }
+
+
+    public static class MySslConfigurer implements Consumer<SslConfig>
+    {
+        private final int insecurePort;
+        private final int securePort;
+        private final String certPath;
+        private final String password;
+        boolean redirect = true;
+        boolean sniHostCheck = false;
+
+        public MySslConfigurer(int insecurePort, int securePort, String certPath, String password) {
+            this.insecurePort = insecurePort;
+            this.securePort = securePort;
+            this.certPath = certPath;
+            this.password = password;
+        }
+
+        @Override
+        public void accept( SslConfig ssl )
+        {
+            ssl.keystoreFromPath( certPath, password );
+            ssl.insecurePort = insecurePort;
+            ssl.securePort = securePort;
+            ssl.redirect = redirect;
+            ssl.sniHostCheck = sniHostCheck;
+        }
+    }
     // -------------------------------------------------------------------------
     // Constructor
     // -------------------------------------------------------------------------
 
-    // keytool -genkeypair -alias tron -keyalg RSA -keysize 2048 -validity 365 -keystore tron.p12 -storetype PKCS12 -storepass changeit -dname "CN=com.passkeysoft.digitalsalon"
+    // keytool -genkeypair -alias tron -keyalg RSA -keysize 2048 -validity 365 -keystore tron.p12
+    // -storetype PKCS12 -storepass changeit -dname "CN=com.passkeysoft.digitalsalon"
     /**
      * Constructs and configures a Tron instance.
      *
      * <p>The Javalin application is configured here but not started.
      * Call {@link #start()} to begin accepting connections.</p>
      *
-     * @param port          TCP port to listen on
-     * @param wwwRoot       filesystem path to the directory containing
-     *                      static files (index.html, CSS, JS). May be
-     *                      absolute or relative to the working directory.
      * @param programDataDirectory root directory for all runtime data:
      *                           participant.db and the salons/ subdirectory.
-     * @param sessionSecret secret key for signing session cookies; may be
-     *                      null for development (Javalin will use a default)
-     * @param smtpConfig    TODO: document me.
+     * @param configDir     The directory holding the configuration files
+     * @param smtpConfig    properties used to define email configuration.
      * @throws SQLException if ParticipantManager or ContributionManager
      *                      initialization fails
      */
-    public Tron( int port, String wwwRoot, Path programDataDirectory, String sessionSecret,
+    public Tron( Path programDataDirectory, Path configDir,
                  Properties smtpConfig )
             throws SQLException
     {
-        super( programDataDirectory, wwwRoot, smtpConfig );
-        this.port = port;
-
-        SslPlugin plugin = new SslPlugin( conf ->
+        super( programDataDirectory, loadConfiguration( configDir ), smtpConfig );
+        int port = 0;
+        try
         {
-            conf.keystoreFromPath( wwwRoot + "/tron.p12", "changeit" );
-            conf.insecurePort = 8080;
-            conf.securePort   = 8443;
-            conf.redirect     = false;  // redirect HTTP to HTTPS
-            conf.sniHostCheck = false;   // disable SNI hostname validation
-        } );
+            port = parsePort( config.getProperty("tron.port", "8080" ));
+        }
+        catch (NumberFormatException e)
+        {
+            System.err.println( "FATAL: tron.port is not a valid port number: "
+                    + config.getProperty( "tron.port" ));
+            System.exit( 1 );
+        }
+        this.port = port;
+        try
+        {
+            port = parsePort( config.getProperty( "tron.ssl.port" ) );
+        }
+        catch( NumberFormatException ignore )
+        {
+            port = 0;
+        }
+        SslPlugin plugin;
+        if (0 != port)
+        {
+            String keystorePath = configDir.resolve(
+                    config.getProperty( "tron.keystore.path", "tron.p12" ))
+                    .toString();
+            String keystorePassPath =  configDir.resolve(
+                    config.getProperty( "tron.keystore.password.file","tron.p12.pass" ))
+                    .toString();
+            String password = "changeit";
+            try
+            {
+                password = Files.readString( Path.of( keystorePassPath )).trim();
+            }
+            catch (IOException | NullPointerException ignore) {}
+            MySslConfigurer sslConfig = new MySslConfigurer( this.port, port, keystorePath, password );
 
+            sslConfig.redirect = Boolean.parseBoolean(
+                    config.getProperty( "tron.redirect", "false" ) );
+            plugin = new SslPlugin( sslConfig );
+        }
+        else
+        {
+            plugin = null;
+        }
         app = Javalin.create( config ->
         {
-//            config.router.contextPath = "/digitalsalon";
             // Serve static files from the external filesystem directory.
             // Location.EXTERNAL means the path is resolved on the filesystem,
             // not the classpath, which allows the operator to update HTML/CSS
             // without restarting the server.
             config.staticFiles.add( wwwRoot, Location.EXTERNAL );
-            config.registerPlugin( plugin );
+            if (null != plugin )
+                config.registerPlugin( plugin );
 
             // Request logging for development visibility.
             // TODO: replace with a structured access log when moving to production.
@@ -113,6 +230,16 @@ public class Tron extends BaseController implements TronFacade
                             + ctx.status() + " (" + ms + " ms)" )
             );
         } );
+        // TODO: If we ever choose to implement session secrets, this is how to do it:
+        /*
+            String sessionSecret  = config.getProperty( "tron.session.secret" );
+            if (   sessionSecret == null || sessionSecret.isBlank()
+                || "change-me-before-deployment".equals( sessionSecret ))
+            {
+                log.warning( "tron.session.secret is not set or is the default value. "
+                        + "Sessions will not survive a restart and may be insecure." );
+            }
+         */
         try
         {
             this.auth = new AuthController( programDataDirectory, wwwRoot, smtpConfig );
@@ -177,9 +304,7 @@ public class Tron extends BaseController implements TronFacade
                     || path.equals( "/salons" );
             if (isProtected)
             {
-                Integer pid = ctx.sessionAttribute( "participantId" );
-                if (null == pid && null != ctx.cookie( "participantId" ))
-                    pid = Integer.parseInt( Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
+                Integer pid = resolveParticipantId( ctx );
                 if (null == pid)
                 {
                     ctx.redirect( "/?login=required&next=" + path, HttpStatus.SEE_OTHER );
@@ -207,24 +332,30 @@ public class Tron extends BaseController implements TronFacade
             .post( "/salon/{salonId}/join",    salons::handlePostJoin )
 
                 // Salon page management
-            .get(  "/salon/{salonId}",         salons::getConversation )
-
-                // A user in a salon is requesting a transcript of the conversation
-            .post( "/salon/{salonId}/transcript", salons::handlePostRequestTranscript )
+            .get(  "/salon/{salonId}/conversations", salons::getConversation )
 
             .get(  "/salon/{salonId}/history",    salons::handleGetHistory )
+            .post( "/salon/{salonId}/contribution/{recordId}/retry", salons::handlePostRetryContribution )
             .get(  "/salon/{salonId}/models",     salons::handleGetModels )
+                // gets a list of files from a salon folder or sub folder.
             .get(  "/salon/{salonId}/files",      salons::handleGetFiles )
+            .get(  "/salon/{salonId}/file",       salons::handleGetFile )
             .post( "/salon/{salonId}/contribute", salons::handlePostContribute )
+            // A user in a salon is requesting a transcript of the conversation
+            .post( "/salon/{salonId}/transcript", salons::handlePostRequestTranscript )
 
-             // Salon adminstrator functions.
+             // Salon administrator functions.
             .post( "/salon/new",                    salons::handlePostNewSalon )
+            .get(  "/salon/instructions",           salons::handleGetInstructionNames )
+            .get(  "/salon/templates", salons::handleBuildInstructionList )
+            .get(  "/salon/instructions/{fileName}",salons::handleGetInstructionContent )
+            .post( "/salon/{salonId}/instructions/{fileName}",      salons::handlePostSaveInstruction )
+            .get(  "/salon/{salonId}/instructions/names", salons::handleGetAvailableInstructionNames )
             .get(  "/salon/{salonId}/participants", salons::handleGetSalonParticipants )
             .post( "/salon/{salonId}/approve",      salons::handlePostApproveParticipant )
             .post( "/salon/{salonId}/remove",       salons::handlePostRemoveParticipant )
             .post( "/salon/{salonId}/export",       salons::handlePostExportTranscript)
 ;
-
     }
 
     @Override
@@ -308,12 +439,7 @@ public class Tron extends BaseController implements TronFacade
     void handlePostAddModel( Context ctx )
             throws SQLException
     {
-        Integer participantId = ctx.sessionAttribute( "participantId" );
-        if (participantId == null && ctx.cookie( "participantId" ) != null)
-        {
-            participantId = Integer.parseInt(
-                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
-        }
+        Integer participantId = resolveParticipantId( ctx );
         if (participantId == null)
         {
             ctx.status( HttpStatus.UNAUTHORIZED ).json(
@@ -356,12 +482,7 @@ public class Tron extends BaseController implements TronFacade
     void handleGetParticipantModels( Context ctx )
             throws SQLException
     {
-        Integer participantId = ctx.sessionAttribute( "participantId" );
-        if (participantId == null && ctx.cookie( "participantId" ) != null)
-        {
-            participantId = Integer.parseInt(
-                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
-        }
+        Integer participantId = resolveParticipantId( ctx );
         if (participantId == null)
         {
             ctx.status( HttpStatus.UNAUTHORIZED ).json( "{\"error\":\"Not logged in\"}" );
@@ -373,23 +494,6 @@ public class Tron extends BaseController implements TronFacade
                 ? null : Integer.parseInt( targetParam );
         if (null != targetParticipantId && !targetParticipantId.equals( participantId ))
         {
-/*        String salonId = ctx.queryParam( "salonId" );
-
-            if (null == salonId || salonId.isBlank())
-            {
-                ctx.status( HttpStatus.FORBIDDEN ).json(
-                        "{\"error\":\"salonId required to act on another participant\"}" );
-                return;
-            }
-            SalonParticipantRecord caller =
-                    participantManager.getSalonParticipant( salonId, participantId );
-            if (null == caller || !SalonParticipantRecord.ROLE_ADMIN.equals( caller.role ))
-            {
-                ctx.status( HttpStatus.FORBIDDEN ).json(
-                        "{\"error\":\"not an admin of this salon\"}" );
-                return;
-            }
-*/
             participantId = targetParticipantId;
         }
 
@@ -418,12 +522,7 @@ public class Tron extends BaseController implements TronFacade
      */
     void handlePostAddParticipantModel( Context ctx )
     {
-        Integer participantId = ctx.sessionAttribute( "participantId" );
-        if (participantId == null && ctx.cookie( "participantId" ) != null)
-        {
-            participantId = Integer.parseInt(
-                    Objects.requireNonNull( ctx.cookie( "participantId" ) ) );
-        }
+        Integer participantId = resolveParticipantId( ctx );
         if (participantId == null)
         {
             ctx.status( HttpStatus.UNAUTHORIZED ).json(
@@ -615,12 +714,8 @@ public class Tron extends BaseController implements TronFacade
         String salonId = client.ctx().pathParam( "salonId" );
         client.keepAlive();
 
-        Integer participantId = client.ctx().sessionAttribute( "participantId" );
-        if (null == participantId && null != client.ctx().cookie( "participantId" ))
-            participantId = Integer.parseInt( Objects.requireNonNull( client.ctx().cookie( "participantId" ) ) );
-
+        Integer participantId = resolveParticipantId( client.ctx() );
         String connectionId = UUID.randomUUID().toString();
-
         sseClients.computeIfAbsent( salonId, key -> new ConcurrentHashMap<>() )
                 .computeIfAbsent( participantId, key -> ConcurrentHashMap.newKeySet() )
                 .add( client );
