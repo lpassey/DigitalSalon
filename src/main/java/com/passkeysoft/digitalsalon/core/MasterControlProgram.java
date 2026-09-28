@@ -1,5 +1,7 @@
 package com.passkeysoft.digitalsalon.core;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.passkeysoft.digitalsalon.api.AIClient;
 import com.passkeysoft.digitalsalon.api.ClientInstantiationException;
 import com.passkeysoft.digitalsalon.dto.*;
@@ -26,6 +28,9 @@ import java.util.Map;
 import java.util.concurrent.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.tools.Tool;
+
+import static com.passkeysoft.digitalsalon.api.AIClient.MAPPER;
 
 /**
  * The Master Control Program — the service layer of the Digital Salon.
@@ -223,13 +228,13 @@ public class MasterControlProgram implements Runnable
     void processSubmission( Submission submission )
             throws SQLException, IOException
     {
-        try
+        if ( null != submission.utterance) try
         {
             // Save the user contribution and broadcast the acknowledgement.
             int recordId = contribute( submission );
 
              List<Acknowledgement> acks =
-                    contributionManager.acknowledge( submission.salonId, -1, 0 );
+                    contributionManager.acknowledge( submission.salonId, -1, 1 );
             queuer.broadcast( acks );
         }
         catch ( SQLException | IOException ex )
@@ -239,27 +244,33 @@ public class MasterControlProgram implements Runnable
                             + ex.getMessage() );
             queuer.sendError( submission.salonId, submission.participantId,
                     submission.connectionId, ex.getMessage() );
+            queuer.setDone( submission.connectionId );
             return;
         }
         // If the submission also has a modelId send a new context to the selected model.
-        if ( null != submission.modelId ) try
+        if ( null != submission.modelId )
         {
-            prompt( submission );
-        }
-        catch (ClientInstantiationException ignoreForNow )
-        {
-            // TODO: solve this problem at the very least we must record a scar
-            log.log( java.util.logging.Level.SEVERE,
-                    "processSubmission: persist/acknowledge failed for salon "
-                            + submission.salonId + ", participant " + submission.participantId, ignoreForNow );
-            queuer.sendError( submission.salonId, submission.participantId,
-                    submission.connectionId, ignoreForNow.getMessage() );
+            try
+            {
+                prompt( submission );
+            }
+            catch (ClientInstantiationException ignoreForNow )
+            {
+                // TODO: solve this problem at the very least we must record a scar
+                log.log( java.util.logging.Level.SEVERE,
+                        "processSubmission: persist/acknowledge failed for salon "
+                                + submission.salonId + ", participant " + submission.participantId, ignoreForNow );
+                queuer.sendError( submission.salonId, submission.participantId,
+                        submission.connectionId, ignoreForNow.getMessage() );
 
+            }
+            finally
+            {
+                queuer.setDone( submission.connectionId );
+                return;
+            }
         }
-        else
-        {
-            queuer.setDone( submission.connectionId );
-        }
+        queuer.setDone( submission.connectionId );
     }
 
     // -------------------------------------------------------------------------
@@ -290,7 +301,10 @@ public class MasterControlProgram implements Runnable
     {
         if (null == sp)
             return null;
-        Path salonDir = programDataDirectory.resolve( salonDirectory ).resolve( sp.salonId );
+        Path salonDir = programDataDirectory
+                .resolve( salonDirectory )
+                .resolve( sp.salonId )
+                .resolve( "instructions" );
         String content = "";
         try
         {
@@ -347,7 +361,7 @@ public class MasterControlProgram implements Runnable
             return null != content ? content : "";
         }
     }
-    
+
     /**
      * Runs {@link McpToolInstance#execute} on a dedicated virtual thread and enforces
      * {@code timeout}, so that no {@code McpToolInstance} subclass needs to
@@ -373,7 +387,7 @@ public class MasterControlProgram implements Runnable
      * practice, not because it is required to be safely cancellable for
      * ordinary I/O-bound tools.</p>
      *
-     * @param toolName  the name of the tool being invoked
+     * @param toolDef   the definition of the tool being invoked
      * @param arguments the JSON arguments string for the tool call
      * @param sandbox   the sandbox string for this tool class
      * @param timeout   how long to wait for {@code execute()} before
@@ -383,18 +397,33 @@ public class MasterControlProgram implements Runnable
      *         exception is rethrown directly if unchecked, or wrapped if
      *         checked), or if the timeout elapsed
      */
-    private String runTool( String className, String toolName, String arguments,
+    private String runTool( ToolDefinition toolDef, String arguments, // String toolName,
             String sandbox, Duration timeout )
             throws ClassNotFoundException, NoSuchMethodException, InvocationTargetException, InstantiationException,
                    IllegalAccessException
     {
+        try
         {
+            ClassLoader loader = Thread.currentThread().getContextClassLoader();
+
+//            System.out.println("Tool:");
+            String className = toolDef.classRecord.className;
+//            loader.getResources(className.replace('.', '/') + ".class")
+//                    .asIterator()
+//                    .forEachRemaining(System.out::println);
+//
+//            System.out.println("WebDriver: " +
+//                    loader.getResource("org/openqa/selenium/WebDriver.class"));
+//
+//            System.out.println("Classpath: " +
+//                    System.getProperty("java.class.path"));
             Class<?> clazz = Class.forName( className );
+//            System.out.println("Loaded: " + clazz);
             Object instance = clazz.getDeclaredConstructor().newInstance();
-            
+
             McpToolInstance tool = (McpToolInstance) instance;
             ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
-            Future<String> future = executor.submit( () -> tool.execute( toolName, arguments, sandbox ) );
+            Future<String> future = executor.submit( () -> tool.execute( toolDef.toolName, arguments, sandbox ) );
             try
             {
                 return future.get( timeout.toMillis(), TimeUnit.MILLISECONDS );
@@ -403,7 +432,7 @@ public class MasterControlProgram implements Runnable
             {
                 future.cancel( true );
                 return McpToolInstance.toErrorResult(
-                        "Tool '" + toolName + "' did not complete within " + timeout );
+                        "Tool '" + toolDef.toolName + "' did not complete within " + timeout );
             }
             catch (ExecutionException e)
             {
@@ -413,23 +442,56 @@ public class MasterControlProgram implements Runnable
             {
                 Thread.currentThread().interrupt();
                 future.cancel( true );
-                return McpToolInstance.toErrorResult( "Interrupted while waiting for tool '" + toolName + "'" );
+                return McpToolInstance.toErrorResult( "Interrupted while waiting for tool '" + toolDef.toolName + "'" );
             }
             finally
             {
                 executor.shutdownNow();
             }
         }
+        catch (ClassNotFoundException e)
+        {
+            throw new RuntimeException( e );
+        }
+        catch (InstantiationException e)
+        {
+            throw new RuntimeException( e );
+        }
+        catch (IllegalAccessException e)
+        {
+            throw new RuntimeException( e );
+        }
+        catch (IllegalArgumentException e)
+        {
+            throw new RuntimeException( e );
+        }
+        catch (InvocationTargetException e)
+        {
+            throw new RuntimeException( e );
+        }
+        catch (NoSuchMethodException e)
+        {
+            throw new RuntimeException( e );
+        }
+        catch (SecurityException e)
+        {
+            throw new RuntimeException( e );
+        }
+        catch( Throwable e )
+        {
+            e.printStackTrace();
+            throw new RuntimeException( e );
+        }
     }
-    
+
     private static final Pattern VARIABLE_PATTERN = Pattern.compile( "\\$\\{([^}]+)\\}" );
     static String resolveVariables( String template, Map<String, String> vars )
     {
         if ( null == template ) return "";
-        
+
         Matcher matcher = VARIABLE_PATTERN.matcher( template );
         StringBuilder result = new StringBuilder();
-        
+
         while ( matcher.find() )
         {
             String value;
@@ -443,11 +505,11 @@ public class MasterControlProgram implements Runnable
         matcher.appendTail( result );
         return result.toString();
     }
-    
+
     // -------------------------------------------------------------------------
     // prompt() — dispatch LLM call
     // -------------------------------------------------------------------------
-    
+
     /**
      * Dispatches an LLM call for the given submission. Called by
      * {@link #processSubmission} when {@code submission.modelId} is non-null.
@@ -466,7 +528,6 @@ public class MasterControlProgram implements Runnable
         int modelParticipantId = (null == participantManager.findModelByName( submission.modelId ))
                              ? 0
                              : participantManager.findModelByName( submission.modelId ).modelId;
-        List<AIResponsePair> response;
         if (null == invocation)
         {
             // record scar
@@ -489,8 +550,28 @@ public class MasterControlProgram implements Runnable
             clientCache.put( submission.modelId, llm );
         }
         AIRequest request = contributionManager.buildRequest(
-                submission.salonId,
-                ContributionManager.ContextWindowPolicy.FULL_HISTORY, 0 );
+                submission.salonId, 0 );
+        Exchange removedExchange = null;
+        if (submission.utterance == null)
+        {
+            boolean removed = false;
+            Exchange lastExchange = request.exchanges.getLast();
+            for (Part part : lastExchange.parts)
+            {
+                if (part instanceof AiResponsePart aiPart)
+                {
+                    if ("RATE_LIMITED".equals(aiPart.failureReason))
+                    {
+                        removedExchange = request.exchanges.removeLast();
+                        break;
+                    }
+                }
+            }
+            if (null == removedExchange)
+            {
+                return; // nothing was removed, so this retry attempt is passé
+            }
+        }
 
         SalonParticipantRecord sp = participantManager
                 .getSalonParticipant( submission.salonId, submission.participantId );
@@ -505,14 +586,22 @@ public class MasterControlProgram implements Runnable
             // Build GenerationConfig: three instruction layers in order.
             // Builder.instruction() silently skips null and blank values.
             GenerationConfig.Builder builder = GenerationConfig.builder();
-            
+
             builder.instruction( getSystemInstruction( modelParticipantId, systemUser, systemPass ) );
             builder.instruction( participantManager.buildRosterInstruction( submission.salonId ) );
             builder.instruction( getSalonInstruction( sp, llm.getClass().getSimpleName() ) );
             builder.instruction( submission.customInstruction );
-            builder.useWebSearch( submission.useWebSearch );
-            toolDefinitionManager.getTools( true ).forEach( builder::tool );
-            
+            for (int toolId : submission.toolIds)
+            {
+                if (toolId > 0)
+                    builder.tool( toolDefinitionManager.getToolById( toolId ));
+                else if (toolId == -1)
+                    builder.useWebSearch( true );
+            }
+//            builder.useWebSearch( submission.useWebSearch );
+//            toolDefinitionManager.getTools( true ).forEach( builder::tool );
+
+            List<AIResponsePair> response;
             response = llm.send( request, builder.build(), submission.modelId,
                     invocation.apiKey, fileReader );
          /*
@@ -525,6 +614,10 @@ public class MasterControlProgram implements Runnable
                 ContributionRecord aiContribution;
                 if (null != r.toolCallId && !r.toolCallId.isBlank())
                 {
+                    // tool name has the db id appended.
+                    int toolId = Integer.parseInt( r.toolName.substring( r.toolName.lastIndexOf( '_' ) + 1 ) );
+                    // TODO: bail on number format exception.
+                    // ids less than zero are reserved for built in functions.
                     aiContribution = contributionManager.forToolCall(
                             submission.salonId, r.modelParticipantId,
                             r.toolName, r.toolCallId,
@@ -535,46 +628,110 @@ public class MasterControlProgram implements Runnable
                     // Now build the tool response.
 // 2. Call ToolDefinitionManager to get the ToolDefinition of the
 //    requested tool.
-                    ToolDefinition tool = toolDefinitionManager.getTool( r.toolName );
+                    ToolDefinition tool = toolDefinitionManager.getToolById( toolId );
 
 // 3. From the resolved ToolDefinition, get classRecord.className and
 //    classRecord.sandbox (field names per the tool_classes schema —
-                    String className = tool.classRecord.className;
+                    if (null != tool)
+                    {
+                        String className = tool.classRecord.className;
 
 // 4. Resolve ${var} substitutions in the sandbox string
-                    Map<String, String> vars = Map.of( "salonId", submission.salonId );
-                    String sandbox = resolveVariables( tool.classRecord.sandbox, vars );
+                        Map<String, String> vars = Map.of( "salonId", submission.salonId, "data_dir",
+                                programDataDirectory.toString() );
+                        String sandbox = resolveVariables( tool.classRecord.sandbox, vars );
 
 // 6. Call instance.runTool( r.toolName, r.argumentsJson, resolvedSandbox,
 //    TOOL_TIMEOUT )
-                    try
-                    {
-                        String result = runTool( className, r.toolName, r.argumentsJson, sandbox,
-                                Duration.ofSeconds( 10, 00000 ) );
+                        try
+                        {
+                            String result = runTool( tool, r.argumentsJson,
+                                    sandbox, Duration.ofSeconds( 10, 00000 ) );
 // 8. On success, runTool()'s return value is the tool result JSON string —
 //    persist via contributionManager.forToolResult(...), same as the
 //    existing ToolResultPart handling below for tr.resultJson. Likely
 //    the same code path, not a new one.
-                        aiContribution = contributionManager.forToolResult( submission.salonId, 0,
-                                r.toolName,
-                                r.toolCallId, result, "", null );
-                        
-                        // Remember the tool result
-                        contributionManager.add( aiContribution );
-                        
-                        request = contributionManager.buildRequest(
-                                submission.salonId,
-                                ContributionManager.ContextWindowPolicy.FULL_HISTORY, 0 );
-                        response = llm.send( request, builder.build(), submission.modelId,
-                                invocation.apiKey, fileReader );
-                        i = -1;
-                        continue;
+                            aiContribution = contributionManager.forToolResult( submission.salonId,
+                                    0,
+                                    r.toolName,
+                                    r.toolCallId, result, "", null );
+
+                            // Remember the tool result
+                            contributionManager.add( aiContribution );
+
+                            request = contributionManager.buildRequest(
+                                    submission.salonId, 0 );
+                            if (tool.isJit)
+                            {
+                                boolean isError = false;
+                                try
+                                {
+                                    JsonNode tree = MAPPER.readTree( result );
+                                    JsonNode errorNode = tree.get( "isError" );
+                                    if ( null != errorNode && errorNode.asBoolean())
+                                    {
+                                        isError = true;
+                                    }
+                                }
+                                catch (JsonProcessingException ignore ) {}
+                                if (!isError)
+                                {
+                                    ContributionRecord redacted = contributionManager.forToolResult(
+                                            submission.salonId,
+                                            0,
+                                            r.toolName,
+                                            r.toolCallId,
+                                            """
+                                                    {
+                                                      "content": [
+                                                        {
+                                                          "type": "text",
+                                                          "text": "[System note: this tool result was redacted after the fact to conserve context. It is not the tool's real output. The actual result was already delivered and used in the turn where this call was made. treat this placeholder as empty, not as new information.]"
+                                                        }
+                                                      ],
+                                                      "isError": false
+                                                    }
+                                                    """,
+                                            "",
+                                            null );
+                                    int redactedId = contributionManager.add( redacted );
+                                    aiContribution.supersede( redactedId );
+                                }
+                            }
+                            response = llm.send( request, builder.build(), submission.modelId,
+                                    invocation.apiKey, fileReader );
+                            i = -1;
+                            continue;
+                        }
+                        catch (ClassNotFoundException | InvocationTargetException |
+                               NoSuchMethodException
+                               | InstantiationException | IllegalAccessException e)
+                        {
+                            System.out.println( e.getMessage() );
+                            // Create a scar
+                        }
                     }
-                    catch (ClassNotFoundException | InvocationTargetException | NoSuchMethodException
-                           | InstantiationException | IllegalAccessException e)
+                    else
                     {
-                        System.out.println( e.getMessage() );
-                        // Create a scar
+                        // 0. LLM tried to use a tool that doesn't exist.
+                        // 1. Create a tool response that is an error response
+                        // 2. return the response to the model (probably Gemini)
+                        // 3. Get the next model response, and replace it with a synthetic
+                        //    model message saying "I attempted to call an invalid tool."
+                        // 4. reinject the original message and send a new prompt.
+                        // 5. purge steps 0 - 4 from the database (or avoid creating them in the first place)
+                        // 6. proceed with the next message as normal.
+                        aiContribution = contributionManager.forToolResult(
+                                submission.salonId, 0,  // 0 is reserved for the system.
+                                r.toolName, r.toolCallId,
+                                "{\"content\":[{\"type\":\"text\",\"text\":\"tool does not exist.\"}],\"isError\":true}",
+                                "You attempted to use a function that does not exist.", null );
+                        contributionManager.add( aiContribution );
+                        aiContribution = contributionManager.forScar(
+                             submission.salonId, r.modelParticipantId,
+                             "I attempted to use a non-existent tool",
+                          "I attempted to use a non-existent tool"
+                        );
                     }
                 }
                 else
@@ -583,9 +740,16 @@ public class MasterControlProgram implements Runnable
                             submission.salonId, r.modelParticipantId,
                             r );
                 }
-                contributionManager.add( aiContribution );
-//            if (pair.assistantTurn.responseText)
+                if ( null == submission.utterance)
                 {
+                    ContributionRecord lastContribution = contributionManager.findLast(
+                            submission.salonId );
+                    contributionManager.add( aiContribution );
+                    lastContribution.supersede( aiContribution.contributionId );
+                }
+                else
+                {
+                    contributionManager.add( aiContribution );
                     List<Acknowledgement> acks =
                             contributionManager.acknowledge( submission.salonId, -1, 1 );
                     queuer.broadcast( acks );

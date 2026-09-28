@@ -156,7 +156,7 @@ abstract class BaseController
             return null;
         }
     }
-    
+
     /**
      * Converts a Markdown string to an HTML string for inclusion in SSE
      * events and history responses.
@@ -235,7 +235,7 @@ abstract class BaseController
                     ack.timestamp,
                     md2html( ack.fullContent ),
                     getModelName( ack.modelParticipantId ),
-                    files ));
+                    files, ack.failureReason ));
         }
 
         try
