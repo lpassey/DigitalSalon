@@ -42,7 +42,6 @@ public class Acknowledgement
      */
     public final String displayName;
 
-
     /**
      * The contribution timestamp, epoch millis.
      */
@@ -67,11 +66,13 @@ public class Acknowledgement
      * send it to this model.
      */
     public final int modelParticipantId;
-    
+
     public final boolean isAiGenerated;
-    
+
     public final String originalFileName;
-    
+
+    public final String failureReason;
+
     /**
      * Constructs an Acknowledgement from the given contribution.
      *
@@ -82,10 +83,10 @@ public class Acknowledgement
     public Acknowledgement(String salonId, String displayName, ContributionRecord contribution )
             throws IOException
     {
-        StringBuilder content = new StringBuilder();
-        this.originalFileName = contribution.localFilePath;
+        StringBuilder content     = new StringBuilder();
+        this.originalFileName     = contribution.localFilePath;
         content.append( contribution.getUtterance() );
-        this.fullContent = content.toString();
+        this.fullContent          = content.toString();
         this.contributionRecordId = contribution.contributionId;
         this.participantId        = contribution.participantId;
         this.displayName          = displayName;
@@ -93,5 +94,6 @@ public class Acknowledgement
         this.salonId              = salonId;
         this.modelParticipantId   = contribution.modelId;
         this.isAiGenerated        = contribution.isAiGenerated();
+        this.failureReason        = contribution.failureReason;
     }
 }
