@@ -178,7 +178,7 @@ public final class ToolRegistrar
     public static void main( String[] args )
     {
         String className = "com.passkeysoft.digitalsalon.tool.FileAccessTool";
-        String sandbox = "salons/${salonId}";
+        String sandbox = "${data-dir}/salons/${salonId}";
         String dataPathOverride = null;
 
         for (String arg : args)
