@@ -613,4 +613,12 @@ public abstract class Record<T extends Record<T>>
         }
         return Optional.empty();
     }
+
+    public Optional<T> findLast() throws SQLException
+    {
+        String sql = "SELECT * FROM " + getTableName()
+                + " ORDER BY " + getPrimaryKeyColumn() + " DESC LIMIT 1";
+        List<T> results = findWhere( sql );
+        return results.isEmpty() ? Optional.empty() : Optional.of( results.getFirst() );
+    }
 }
