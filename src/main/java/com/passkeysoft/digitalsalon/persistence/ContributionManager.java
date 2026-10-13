@@ -1,5 +1,6 @@
 package com.passkeysoft.digitalsalon.persistence;
 
+import com.passkeysoft.digitalsalon.api.AIClient;
 import com.passkeysoft.digitalsalon.dto.*;
 
 import java.io.IOException;
@@ -14,12 +15,12 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static com.passkeysoft.digitalsalon.persistence.ContributionRecord.INLINE_CONTENT_THRESHOLD_BYTES;
-import static com.passkeysoft.digitalsalon.persistence.ContributionRecord.SYSTEM_PARTICIPANT_ID;
 
 /**
  * Manages contribution persistence and AIRequest compilation for all Salons.
@@ -82,6 +83,8 @@ public class ContributionManager
          * compilation; windowing never operates on compiled Exchanges.
          */
         WINDOWED,
+
+        RETRY,
 
         /** Reserved — not yet implemented. */
         MOST_RECENT
@@ -265,7 +268,7 @@ public class ContributionManager
      * equal their model ID exactly.
      *
      * @param salonId  the Salon this contribution belongs to
-     * @param response the canonical AIResponse returned by {@link com.passkeysoft.digitalsalon.api.AIClient#send}
+     * @param response the canonical AIResponse returned by {@link AIClient#send}
      * @return a new ContributionRecord for an AI response
      * @throws IOException  if the utterance blob file cannot be written
      * @throws SQLException if the database cannot be initialized
@@ -421,7 +424,7 @@ public class ContributionManager
      *
      * @param contribution the Contribution to persist; must have
      *                     {@code recordId == -1}
-     * @return true if the contribution was successfully persisted
+     * @return the record Id of the added contribution
      * @throws SQLException if the database insert fails
      */
     public int add( ContributionRecord contribution )
@@ -432,6 +435,20 @@ public class ContributionManager
 
         contribution.save();
         contribution.contributionId = contribution.recordId;
+        return contribution.recordId;
+    }
+
+    public int addReplacement( ContributionRecord contribution, int replaced )
+            throws SQLException
+    {
+        if ( contribution.recordId == -1 )
+        {
+            contribution.save();
+            contribution.contributionId = contribution.recordId;
+        }
+        ContributionRecord oldContribution = contribution.findById( replaced ).orElse( null );
+        if (null != oldContribution)
+            oldContribution.supersede( contribution.recordId );
         return contribution.recordId;
     }
 
@@ -457,6 +474,64 @@ public class ContributionManager
             throws IOException
     {
         return new Acknowledgement( salonId, displayName, contribution );
+    }
+
+    public ContributionRecord findByContributionId( String salonId, int recordId )
+            throws SQLException
+    {
+        return new ContributionRecord( salonsRootDirectory.resolve( salonId ))
+                .findById( recordId )
+                .orElse( null );
+    }
+
+    /**
+     * Returns every contribution in the Salon, in {@code record_id} order,
+     * with each superseded contribution's position in that ordering filled
+     * by the content of whatever currently replaces it.
+     *
+     * <p>Supersession chains can run arbitrarily deep and are not
+     * necessarily sequential (record ids in a chain need not be
+     * contiguous), so a single record's own {@code supersededById} field is
+     * not sufficient to know whether it has itself been superseded — that
+     * fact only ever exists as a forward-pointing field on some other,
+     * earlier record. {@code hidden} accumulates those forward pointers as
+     * they're read, in the same single ascending pass, since a chain's
+     * source is always visited before its target: {@code supersededById}
+     * can only point to a higher record id than the record it's set on.</p>
+     *
+     * @param salonId the Salon to query
+     * @return a List of contributions in record_id order, with superseded
+     *         entries replaced by their current content; empty if none
+     * @throws SQLException if the query fails
+     */
+    public List<ContributionRecord> collapseForward( String salonId )
+            throws SQLException
+    {
+        List<ContributionRecord> all = findAll( salonId );
+
+        // Just an easy way to look up a contribution by ID.
+        Map<Integer, ContributionRecord> mapByRecordId = all
+                .stream()
+                .collect( Collectors.toMap( c -> c.recordId, c -> c ) );
+
+        List<ContributionRecord> resolved = new ArrayList<>();
+
+        for (ContributionRecord contribution : all)
+        {
+            if (contribution.supersededById == 0)
+                continue;
+
+            while (contribution.supersededById > 0)
+            {
+                int replacement = contribution.supersededById;
+                contribution.supersededById = 0;
+                int recordId = contribution.contributionId;
+                contribution = mapByRecordId.get( replacement );
+                contribution.contributionId = recordId;
+            }
+            resolved.add( contribution );
+        }
+        return resolved;
     }
 
     /**
@@ -488,43 +563,36 @@ public class ContributionManager
         if ( count < 1 )
             count = 1;
 
-        List<Acknowledgement> results = new ArrayList<>( count );
-        List<ContributionRecord> contributions;
-        ContributionRecord contributionReference = new ContributionRecord( salonsRootDirectory.resolve( salonId ) );
-        while ( results.size() < count )
+        ArrayList<Acknowledgement> results = new ArrayList<>( count );
+        List<ContributionRecord> contributions = collapseForward( salonId );
+        Map<Integer, Integer> index = new HashMap<>();
+        for ( ContributionRecord contribution : contributions )
         {
-            contributions = findForAcknowledge( contributionReference, startRecordId, count );
-            if (contributions.isEmpty())
+            if (null == contribution.toolCallId)
             {
-                startRecordId -= count;
-                if (startRecordId > 0)
-                {
-                    continue;
-                }
-                else
-                    break;      // nothing left to fetch
+                index.put( contribution.contributionId, results.size() );
+                Acknowledgement acknowledgement = new Acknowledgement( salonId, null,
+                        contribution );
+                results.add( acknowledgement );
             }
-            for (ContributionRecord contribution : contributions)
-            {
-                if (0 == contribution.supersededById)
-                    continue;
-                int contributionId = contribution.contributionId;
-                while ( null != contribution && 0 < contribution.supersededById)
-                {
-                    contribution = contributionReference.findById( contribution.supersededById ).orElse( null );
-                    if (null != contribution)
-                        contribution.contributionId = contributionId;
-                }
-                if (null != contribution &&null == contribution.toolCallId)
-                {
-                    results.addFirst( new Acknowledgement( salonId, null, contribution ) );
-                    if (results.size() >= count)
-                        break;      // we have all that was asked for. Breaks the for loop, not the while
-                }
-            }
-            startRecordId = contributions.getLast().recordId;
         }
-        return results;
+        int last;
+        try
+        {
+            if (startRecordId < 0)
+            {
+                last = results.size();
+            }
+            else
+            {
+                last = index.getOrDefault( startRecordId, 0 );
+            }
+        }
+        catch (NoSuchElementException ignore)
+        {
+            return Collections.emptyList();
+        }
+        return results.subList( Math.max(0, last - count), last);
     }
 
 
@@ -563,7 +631,6 @@ public class ContributionManager
      * (empty Salon).</p>
      *
      * @param salonId                 the Salon to compile
-     * @param policy                  the context window policy to apply
      * @param windowSize              number of contributions to include when policy
      *                                is {@link ContextWindowPolicy#WINDOWED}
      * @return a canonical AIRequest, or null if no Exchanges were produced
@@ -571,29 +638,14 @@ public class ContributionManager
      * @throws IOException  if a blob file cannot be read during compilation
      */
     public AIRequest buildRequest( String salonId,
-                                   ContextWindowPolicy policy,
                                    int windowSize )
             throws SQLException, IOException
     {
-        List<ContributionRecord> contributions;
-
-        switch ( policy )
-        {
-            case FULL_HISTORY ->
-                contributions = findAll( salonId );
-
-//            case WINDOWED ->      // restore when needed
-//                contributions = findMostRecentCurrent( salonId, windowSize );
-
-            default ->
-                throw new IllegalArgumentException(
-                        "Unknown ContextWindowPolicy: " + policy );
-        }
+        List<ContributionRecord> contributions =  findAll( salonId );
 
         Map<Integer, ContributionRecord> byRecordId = contributions
                 .stream()
-                .collect( Collectors
-                        .toMap( c -> c.recordId, c -> c ) );
+                .collect( Collectors.toMap( c -> c.recordId, c -> c ) );
         List<Exchange> exchanges = new ArrayList<>();
 
         // previousAiContribution tracks the last AI-generated contribution
@@ -628,6 +680,7 @@ public class ContributionManager
             while (contribution.supersededById > 0)
             {
                 int replacement = contribution.supersededById;
+                contribution.supersededById = 0;
                 contribution = byRecordId.get( replacement );
             }
             exchange = compileContribution( contribution, salonId );
@@ -642,6 +695,21 @@ public class ContributionManager
 
         if ( exchanges.isEmpty() )
             return null;
+
+        if (0 > windowSize)
+        {
+            if (0 >= exchanges.size() + windowSize)
+                return null;
+            while (windowSize < 0)
+            {
+                exchanges.removeLast();
+                windowSize++;
+            }
+        }
+        else if (0 < windowSize)
+        {
+             // Time output to last windowSize exchanges; TODO: restore when needed
+        }
 
         return new AIRequest(
                 exchanges,
@@ -720,7 +788,7 @@ public class ContributionManager
         return result;
     }
 
-    /**
+    /* *
      * Returns all current (non-superseded) contributions in conversation
      * order.
      *
@@ -739,7 +807,7 @@ public class ContributionManager
         return contributions;
     } */
 
-    /**
+    /* *
      * Returns the most recent {@code windowSize} current contributions
      * in chronological order.
      *
@@ -802,7 +870,7 @@ public class ContributionManager
                 .findWhere( sql, participantId );
     }
 
-    /**
+    /* *
      * Returns a page of contributions for Acknowledgement construction,
      * used by the paginated {@link #acknowledge(String, int, int)} method.
      * Starts from {@code startRecordId} (or the most recent if {@code -1})
@@ -813,7 +881,7 @@ public class ContributionManager
      * @param count         the maximum number of contributions to return
      * @return a List of contributions in reverse chronological order
      * @throws SQLException if the query fails
-     */
+     * /
     private List<ContributionRecord> findForAcknowledge( ContributionRecord record,
                                                          int    startRecordId,
                                                          int    count )
@@ -841,6 +909,12 @@ public class ContributionManager
                 "    ORDER BY record_id" +
                 ") ORDER BY record_id DESC";
         return record.findWhere( sql, startRecordId - count, startRecordId );
+    }
+         */
+
+    public ContributionRecord findLast( String salonId ) throws SQLException
+    {
+        return new ContributionRecord( salonsRootDirectory.resolve( salonId ) ).findLast().orElse( null );
     }
 
     // -------------------------------------------------------------------------
@@ -904,7 +978,7 @@ public class ContributionManager
      * @throws IOException if a blob utterance cannot be read
      */
     private Exchange compileContribution( ContributionRecord contribution, String salonId )
-            throws IOException, SQLException
+            throws IOException
     {
         Instant    timestamp       = Instant.ofEpochMilli( contribution.timestamp );
         int        contributionId  = contribution.recordId;
