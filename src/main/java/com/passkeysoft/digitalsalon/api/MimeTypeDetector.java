@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.Locale;
 
 public class MimeTypeDetector
 {
@@ -343,7 +344,7 @@ public class MimeTypeDetector
      * @return "text/plain" if the type is considered a non-binary text format;
      * otherwise, returns the original mimeType.
      */
-    public static String isText( String mimeType )
+    public static String mimeType( String mimeType )
     {
         if (mimeType == null || mimeType.isEmpty())
         {
@@ -365,4 +366,48 @@ public class MimeTypeDetector
         // are treated as plain text for API compatibility.
         return "text/plain";
     }
+
+    public static boolean isKnownText(String mimeType)
+    {
+        if (mimeType == null)
+        {
+            return false;
+        }
+
+        mimeType = mimeType.toLowerCase( Locale.ROOT).trim();
+
+        // All standard text types
+        if (mimeType.startsWith("text/"))
+        {
+            return true;
+        }
+
+        switch (mimeType)
+        {
+            // Structured text
+            case "application/json", "application/ld+json", "application/xml",
+                 "application/xhtml+xml", "application/svg+xml", "application/mathml+xml",
+                 "application/rss+xml", "application/atom+xml":
+
+                // Configuration formats (common, though not all officially registered)
+            case "application/yaml", "application/x-yaml",
+                 "application/toml", "application/x-toml":
+
+                // Rich text
+            case "application/rtf":
+
+                // SQL
+            case "application/sql":
+
+                // JavaScript
+            case "application/javascript", "application/ecmascript":
+
+                // Miscellaneous text formats occasionally encountered
+            case "application/graphql", "application/x-sh", "application/x-httpd-php":
+                return true;
+            default:
+                return false;
+        }
+    }
+
 }
