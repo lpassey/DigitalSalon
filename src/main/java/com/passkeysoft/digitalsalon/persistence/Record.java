@@ -441,6 +441,11 @@ public abstract class Record<T extends Record<T>>
             }
             return statement.executeUpdate();
         }
+        catch (Exception e)
+        {
+            System.out.println( e.getMessage());
+        }
+        return 0;
     }
 
     // -------------------------------------------------------------------------

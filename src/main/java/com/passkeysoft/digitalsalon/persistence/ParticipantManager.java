@@ -1,6 +1,8 @@
 package com.passkeysoft.digitalsalon.persistence;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -918,7 +920,7 @@ public class ParticipantManager
                         vcs_password    TEXT,
                         role            TEXT    NOT NULL DEFAULT 'participant',
                         joined_at       INTEGER NOT NULL DEFAULT 0,
-                        last_alerted    INTEGER NOT NULL DEFAULT 1,
+                        last_alerted    INTEGER NOT NULL DEFAULT 0,
                         PRIMARY KEY ( salon_id, participant_id ),
                         FOREIGN KEY ( participant_id )
                             REFERENCES participants( record_id )
@@ -1127,6 +1129,16 @@ public class ParticipantManager
                                         String role )
             throws SQLException
     {
+        try
+        {
+            if (   Files.isHidden( programDataDirectory.resolve( "salons" ).resolve( salonId ))
+                || salonId.startsWith( "." ))
+                return false;
+        }
+        catch (IOException e)
+        {
+            return false;
+        }
         SalonParticipantRecord dao = new SalonParticipantRecord( programDataDirectory );
         List<SalonParticipantRecord> existing = dao.findWhere(
                 "SELECT * FROM salon_participants WHERE salon_id = ? AND participant_id = ?",
@@ -1141,7 +1153,7 @@ public class ParticipantManager
         record.vcsPassword   = vcsPassword;
         record.role          = role;
         record.joinedAt      = Instant.now().toEpochMilli();
-        record.lastAlerted   = 1;
+        record.lastAlerted   = Instant.now().toEpochMilli();
         record.save();
         return true;
     }
@@ -1163,6 +1175,16 @@ public class ParticipantManager
                                            String role )
             throws SQLException
     {
+        try
+        {
+            if (Files.isHidden( programDataDirectory.resolve( "salons" ).resolve( salonId ) ))
+                return false;
+        }
+        catch (IOException e)
+        {
+            return false;
+        }
+
         SalonParticipantRecord dao = new SalonParticipantRecord( programDataDirectory );
         int rowsAffected = dao.executeUpdate(
                 "UPDATE salon_participants SET vcs_username = ?, vcs_password = ?,"
@@ -1197,33 +1219,32 @@ public class ParticipantManager
     }
 
     /**
-     * Sets the alert watermark for one participant in one Salon. A value of
-     * zero means this participant is never alerted for this Salon; any other
-     * value is the epoch millisecond time up to which contributions have
-     * already been alerted or deliberately skipped.
+     * Sets the alert watermark for one participant in one Salon.
+     * Zero means the participant is opted out and is never alerted.
      *
-     * <p>This method writes the value it is given, including overwriting
-     * zero. Callers on the contribution path must not call it for a
-     * participant whose current value is zero, or they will silently re-enable
-     * alerts that the participant turned off.</p>
+     * <p>When {@code overwrite} is {@code false}, the write is skipped for a
+     * row that currently holds zero. Setting the value to zero (opting out)
+     * causes future alerts to the participant to be turned off. If overwrite is
+     * {@code true} the timestamp will be overwritten even if currently zero.</p>
      *
-     * @param salonId              the Salon the membership belongs to
-     * @param participantId        the participant whose watermark to set
-     * @param lastAlertedTimestamp epoch milliseconds, or zero for never alert
-     * @return {@code true} if a row was found and updated; {@code false}
-     *         if the participant is not a member of this Salon
+     * @param salonId             the Salon the membership belongs to
+     * @param participantId       the participant whose watermark to set
+     * @param now                 the time this participant was last alerted of changes or last
+     *                            added a contribution, in milliseconds, or zero to opt out
+     * @param overwrite           {@code true} to write unconditionally;
+     *                            {@code false} to leave an opted-out
+     *                            (zero) row unchanged
      * @throws SQLException if the update fails
      */
-    public boolean updateLastAlerted( String salonId, int participantId,
-            long lastAlertedTimestamp )
+    public void updateLastAlerted( String salonId, int participantId, long now, boolean overwrite )
             throws SQLException
     {
         SalonParticipantRecord dao = new SalonParticipantRecord( programDataDirectory );
-        int rowsAffected = dao.executeUpdate(
-                "UPDATE salon_participants SET last_alerted = ?"
-                        + " WHERE salon_id = ? AND participant_id = ?",
-                lastAlertedTimestamp, salonId, participantId );
-        return rowsAffected > 0;
+        String sql = "UPDATE salon_participants SET last_alerted = ? WHERE "
+                + (overwrite ? "" : "last_alerted != 0 AND ")
+                + "salon_id = ? AND participant_id = ?";
+
+        dao.executeUpdate( sql, now , salonId, participantId );
     }
 
     /** NOTE: deleting a record violates the principle of maintaining historical
@@ -1270,6 +1291,40 @@ public class ParticipantManager
                         + " WHERE salon_id = ? AND participant_id = ?",
                 salonId, participantId );
         return results.isEmpty() ? null : results.getFirst();
+    }
+
+    public List<SalonParticipantRecord> getActiveSalonParticipants( String salonId )
+            throws SQLException
+    {
+        SalonParticipantRecord dao = new SalonParticipantRecord( programDataDirectory );
+        return dao.findWhere(
+                "SELECT * FROM salon_participants WHERE salon_id = ?"
+                        + " AND role IN (?, ?) ",
+                salonId, SalonParticipantRecord.ROLE_ADMIN, SalonParticipantRecord.ROLE_PARTICIPANT );
+    }
+
+    /**
+     * Returns every Salon membership row for one participant, across all
+     * Salons and all roles, ordered by Salon id. Intended for the Edit User
+     * Profile page, which lists each Salon with its alert setting.
+     *
+     * <p>Rows are not filtered by role, so {@code pending} and
+     * {@code removed} memberships are included. The caller decides which
+     * to show.</p>
+     *
+     * @param participantId the participant whose memberships to return
+     * @return the participant's memberships, possibly empty; never null
+     * @throws SQLException if the query fails
+     */
+    public List<SalonParticipantRecord> getSalonsForParticipant( int participantId )
+            throws SQLException
+    {
+        SalonParticipantRecord dao = new SalonParticipantRecord( programDataDirectory );
+        return dao.findWhere(
+                "SELECT * FROM salon_participants WHERE participant_id = ?"
+                + " AND role IN (?, ?)"
+                + " ORDER BY salon_id",
+               participantId, SalonParticipantRecord.ROLE_ADMIN, SalonParticipantRecord.ROLE_PARTICIPANT );
     }
 
     /**
