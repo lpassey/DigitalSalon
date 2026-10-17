@@ -9,6 +9,8 @@ import com.passkeysoft.digitalsalon.svn.FileStore;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 import java.net.http.HttpClient;
@@ -56,7 +58,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *   <li>{@link #buildRequestBody(AIRequest, GenerationConfig, String, int, String, FileStore)}
  *       — translates the canonical AIRequest and GenerationConfig into the
  *       provider's JSON wire format.</li>
- *   <li>{@link #parseResponse(HttpResponse, int, String, FileStore )} — parses the provider's response
+ *   <li>{@link #parseResponse(HttpResponse, int, String, FileStore, String )} — parses the provider's response
  *      into a canonical {@link AIResponse}, which may include a failure message.</li>
  *   <li>{@link #uploadFile(byte[], String, String )} — uploads a file to the provider's
  *       file storage and returns the provider file URI or ID.</li>
@@ -89,7 +91,7 @@ public abstract class AIClient
      *       function declaration schemas.</li>
      * </ul>
      */
-    protected static final ObjectMapper MAPPER = buildMapper();
+    public static final ObjectMapper MAPPER = buildMapper();
 
     protected final Path programDataDirectory;
 
@@ -120,6 +122,34 @@ public abstract class AIClient
     protected final String endpoint;
 
     protected final String filesEndpoint;
+
+    protected static final String REDACTION_INSTRUCTION =
+            """
+            When a tool result contains a placeholder stating the result was redacted
+            after the fact to conserve context, this means the tool call succeeded and
+            its real output was already delivered to you in the turn where the call was
+            made. Do not treat the placeholder as new tool output, and do not revise,
+            retract, or doubt your original interpretation of that call merely because
+            a later replay shows a placeholder instead of the original content. Your
+            response in the turn of the original call is a record of that call's true
+            output; do not treat the placeholder as counter-evidence against what you
+            reported at the time. If asked about a different detail you never stated,
+            simply say you don't have it; this does not cast any doubt on what you did
+            state. Should evidence be presented to challenge your position, take whatever
+            steps are available to you to re-examine the tool result.
+            
+            After a tool result is redacted, the assistant’s contemporaneous report of that
+            tool result remains the evidentiary record of what was seen. The redaction\s
+            placeholder is not contrary evidence and must not be treated as making the\s
+            prior report unverifiable. If two time-separated reports of the same mutable\s
+            artifact differ, treat them as time-indexed observations; absent evidence of\s
+            error, the default explanation is temporal change in the artifact.
+            
+            Do not demand re-injection, re-fetching, or persistent raw tool output merely\s
+            to preserve confidence in a report already made from a successful tool call.\s
+            Request re-injection only for a detail that was not previously reported or\s
+            when specific evidence challenges the prior report.
+            """;
 
     // -------------------------------------------------------------------------
     // Constructor
@@ -427,7 +457,13 @@ public abstract class AIClient
      */
     protected abstract String getEndpointUrl( String modelName, String apiKey );
 
-//    protected abstract int flushCache( );
+    private int flushCache( List<Exchange> exchangeCache )
+    {
+        String outputString = collapseAndBridge( exchangeCache );
+        int retval = exchangeCache.size();
+        exchangeCache.clear();
+        return retval;
+    }
 
     /**
      * Translates a generic {@link AIRequest} and a {@link GenerationConfig}
@@ -435,7 +471,7 @@ public abstract class AIClient
      *
      * @param aiRequest        the canonical request from ContributionManager
      * @param generationConfig the generation parameters for this invocation
-     * @param modelName        the name of the targeted model
+     * @param modelId        the name of the targeted model
      * @param modelParticipantId the participantId associated with this model
      * @param apiKey           the provider API key
      * @return the provider-specific JSON request body string
@@ -445,15 +481,11 @@ public abstract class AIClient
     String
     buildRequestBody( AIRequest        aiRequest,
             GenerationConfig generationConfig,
-            String           modelName,
+            String           modelId,
             int              modelParticipantId,
             String           apiKey,
             FileStore        fileStore )
     {
-        // Step 1: Walk exchanges, routing model-role turns directly and
-        // accumulating user-role turns in a cache for collapse.
-        // File references and tool results from cached exchanges are
-        // accumulated separately so Gemini can read the actual content.
         List<Exchange>      exchangeCache   = new ArrayList<>();
 
         // Tracks tool call IDs issued by the target model in this request.
@@ -463,7 +495,7 @@ public abstract class AIClient
 
         // Turn 0: pre-scan the last exchange for a FileReferencePart and inject
         // file content as the very first message, before all conversation history.
-        // This maximises attention-span visibility (selective amnesia pattern).
+        // This maximizes attention-span visibility (selective amnesia pattern).
         Exchange ultimateExchange = aiRequest.exchanges.getLast();
         for (Part part : ultimateExchange.parts )
         {
@@ -471,22 +503,82 @@ public abstract class AIClient
             {
                 byte[] fileBytes =
                         fileStore.readBytes( fileRef.localFilePath );
-//                addFileToContext( this, fileBytes, fileRef.localFilePath, fileRef.mimeType )
+//                TODO: addFileToContext( this, fileBytes, fileRef.localFilePath, fileRef.mimeType )
             }
         }
-        // Step 2. Walk through every exchange and build a list of messages for each.
+        // Step 1: Walk exchanges, routing model-role turns directly and
+        // accumulating user-role turns in a cache for collapse.
+        // File references and tool results from cached exchanges are
+        // accumulated separately so Gemini can read the actual content.
         for ( Exchange exchange : aiRequest.exchanges.subList( 0, aiRequest.exchanges.size() - 1 ) )
         {
             ROLE role = projectRole( exchange, modelParticipantId );
 
-            if ( ROLE.assistant.equals( role ))
+            if (ROLE.assistant.equals( role ))
             {
                 // Flush accumulated user-role cache before this assistant turn.
-//                flushCache();
+                flushCache( exchangeCache );
+
+                // Track owned tool call IDs so matching results are
+                // identified as native when encountered later.
+                for (Part part : exchange.parts)
+                {
+                    if (part instanceof ToolCallPart tc
+                            && tc.toolCallId != null
+                            && tc.participantId == modelParticipantId)
+                    {
+                        nativeToolCallIds.add( tc.toolCallId );
+                    }
+                }
+                // Translate this assistant exchange directly to native messages.
+                // TODO: addAssistantMessages( exchanges, modelParticipantId );
+            }
+            else if (ROLE.user.equals(
+                    role ))     // Test for user in case system ever become relevant
+            {
+                boolean addToExchangeCache = true;  // flag to add this contribution to a collapsed user turn
+
+                for (Part part : exchange.parts)
+                {
+                    if (   part instanceof ToolResultPart tr
+                        && nativeToolCallIds.contains( tr.toolCallId ))
+                    {
+                        // Add this tool call result to the result list
+                        // TODO: addToToolResult( tr )
+                        addToExchangeCache = false;
+                    }
+                    if (addToExchangeCache)
+                        exchangeCache.add( exchange );
+                }
             }
         }
-        return null;
-//        return toJson( request );
+        // Final flush -- remaining cached exchanges after the loop ends.
+        if (0 < flushCache( exchangeCache ))
+        {
+            // we flushed a user turn, so we need a synthetic system turn before the last user message
+            // TODO: addAssistantMessages( exchanges, modelParticipantId );
+        }
+        if (  ultimateExchange.parts.getFirst() instanceof ToolResultPart tr
+                && nativeToolCallIds.contains( tr.toolCallId ) )
+        {
+            // The matching tool call was made by this model &mdash;
+            // emit the result natively to avoid double-billing
+            // for potentially large tool result content.
+            // The exchange is NOT added to the XML cache.
+            // TODO: addToolResult( tr.toolCallId, tr.resultJson, tr.isError );
+        }
+        else
+        {
+            exchangeCache.add( ultimateExchange );
+        }
+        // Ensure the first non-system message is user role.
+        // TODO: ensureFirstNonSystemIsUser( messages );
+
+        // Step 3: Build the request object.
+        Object request = null;
+
+        // TODO: request = buildRequestObject( modelId, generationConfig, messages );
+        return toJson( request );
     }
 
     /**
@@ -551,7 +643,7 @@ public abstract class AIClient
             // response. If the error is a network error (e.g. timeout, 404-not found,
             // authentication failure etc.) the subclass must create the appropriate
             // "scar" AIResponse. parseResponse must not throw any exception.
-            return parseResponse( httpResponse, modelParticipantId, modelName, fileStore );
+            return parseResponse( httpResponse, modelParticipantId, modelName, fileStore, requestBody );
         }
         catch ( InterruptedException interruptedException )
         {
@@ -573,6 +665,91 @@ public abstract class AIClient
         }
     }
 
+    /*
+400	INVALID_ARGUMENT	Malformed JSON, missing fields, bad syntax.
+400	FAILED_PRECONDITION	Request rejected due to system state (e.g., region blocked, tier requirement).
+400	OUT_OF_RANGE	Numeric argument out of allowed bounds (e.g., bad parameter value).
+
+401	UNAUTHENTICATED	Missing or invalid API key / token.
+403	PERMISSION_DENIED	Key valid, but project/account lacks permission.
+
+404	NOT_FOUND	Model ID string or resource URL does not exist.
+-- gemini only
+409	ALREADY_EXISTS	Resource key collision (e.g., context cache ID).
+409	ABORTED	Concurrency/state conflict during an operation.
+
+429	RESOURCE_EXHAUSTED	Rate limit or token quota exceeded.
+-- gemini only
+499	CANCELLED	Client closed the connection before output finished.
+-- all server error
+500	INTERNAL	Google backend application crash/fault.
+500	UNKNOWN	Unhandled backend exception.
+500	DATA_LOSS	Unrecoverable backend data corruption.
+501	UNIMPLEMENTED	Endpoint or verb not supported by the model.
+
+503	UNAVAILABLE	Capacity drop, load shedding, GPU availability outage.
+504	DEADLINE_EXCEEDED	Server gateway timed out processing deep reasoning or large context.
+--Anthropic
+529 overloaded_error,equivalent to 503.
+     */
+
+    /**
+     * Maps provider error codes and HTTP statuses to canonical Digital Salon failure reasons.
+     *
+     * <p>Provider errors are distinct from scars. These reasons are used to populate
+     * {@link AIResponse#failureReason}, which is persisted in the Contribution.
+     * The MCP may choose to convert some provider errors into scars if the error is
+     * transient or unrecoverable, but that decision is made above this layer.</p>
+     */
+    protected String mapProviderError( String errorCode, String errorType, int statusCode )
+    {
+        switch( statusCode )
+        {
+            // HTTP status takes precedence for certain ranges
+            case 400:
+                return "INVALID_REQUEST";
+
+            case 401:
+            case 403:
+                return "AUTHENTICATION_ERROR";
+
+            case 429:
+            case 503:
+            case 529:
+                return "RATE_LIMITED";
+        }
+        if (statusCode >= 500)
+            return "PROVIDER_SERVER_ERROR";  // 500, 502, 504
+
+        if ( errorCode != null )
+        {
+            return switch ( errorCode )
+            {
+                case "invalid_api_key"          -> "AUTHENTICATION_ERROR";
+                case "insufficient_quota"       -> "QUOTA_EXCEEDED";
+                case "rate_limit_exceeded"      -> "RATE_LIMITED";
+                case "model_not_found"          -> "INVALID_MODEL";
+                case "context_length_exceeded"  -> "CONTEXT_OVERFLOW";
+                case "content_policy_violation" -> "SAFETY_BLOCK";
+                default                         -> "PROVIDER_ERROR";
+            };
+        }
+
+        if ( errorType != null )
+        {
+            return switch ( errorType )
+            {
+                case "authentication_error" -> "AUTHENTICATION_ERROR";
+                case "rate_limit_error"     -> "RATE_LIMITED";
+                case "server_error"         -> "PROVIDER_SERVER_ERROR";
+                default                     -> "PROVIDER_ERROR";
+            };
+        }
+
+        return "PROVIDER_ERROR";
+    }
+
+
     /**
      * Parses the provider's raw JSON response body into a canonical
      * {@link AIResponse}.
@@ -583,7 +760,7 @@ public abstract class AIClient
      * @return a canonical AIResponse; never null
      */
     protected abstract List<AIResponsePair> parseResponse( HttpResponse<String> httpResponse,
-            int modelParticipantId, String modelName, FileStore fileStore );
+            int modelParticipantId, String modelName, FileStore fileStore, String request );
 
     // -------------------------------------------------------------------------
     // Protected helpers
@@ -756,6 +933,15 @@ public abstract class AIClient
             return "";
         }
     }
+
+    /**
+     * Formatter for the plain-text transcript attribution prefix timestamp.
+     * Format: {@code yyyy-MM-dd HH:mm UTC}
+     */
+    protected static final DateTimeFormatter TRANSCRIPT_TIME_FORMATTER =
+            DateTimeFormatter.ofPattern( "yyyy-MM-dd HH:mm" )
+                    .withZone( ZoneOffset.UTC );
+
 
     /**
      * Serializes an object to a JSON string using the shared {@link #MAPPER}.
