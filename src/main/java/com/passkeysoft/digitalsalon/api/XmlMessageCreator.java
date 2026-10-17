@@ -198,7 +198,7 @@ public class XmlMessageCreator
             ParticipantManager      participantManager )
             throws SQLException
     {
-        xml.append( "    <message" )
+        xml.append( "<message" )
                 .append( " contribution=\"" ).append( attribution.contributionId ).append( "\"" )
                 .append( " type=\"TEXT\"" )
                 .append( " participant=\"" ).append( getParticipantName( attribution, participantManager ) ).append( "\"" )
@@ -236,8 +236,13 @@ public class XmlMessageCreator
         xml.append( "<message" )
                 .append( " contribution=\"" ).append( part.contributionId ).append( "\"" )
                 .append( " type=\"" ).append( type ).append( "\"" )
-                .append( " participant=\"" ).append( getParticipantName( part, participantManager ) ).append( "\"" )
-                .append( " timestamp=\"" ).append( part.timestamp.toString() ).append( "\"" )
+                .append( " participant=\"" )
+                .append( null == part.participantName || part.participantName.isBlank()
+                        ? getParticipantName( part, participantManager )
+                        : part.participantName )
+                .append( "\"" )
+                .append( " timestamp=\"" ).append( part.timestamp.toString() )
+                .append( "\"" )
                 .append( ">\n" );
 
         switch ( part )
