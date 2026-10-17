@@ -9,6 +9,7 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
@@ -43,7 +44,7 @@ import java.time.Duration;
  * <ul>
  *   <li><strong>Function call ID:</strong> Gemini 3 always returns a unique
  *       {@code id} on function calls (model output) and expects it round-tripped
- *       as {@code call_id} in the function response (client response). Gemini
+ *       as {@code id} in the function response (client response). Gemini
  *       2.5 uses name-only matching.</li>
  *   <li><strong>Thinking config:</strong> Gemini 2.5 uses {@code thinking_budget}
  *       (integer token count). Gemini 3 uses {@code thinking_level} (string
@@ -211,16 +212,16 @@ public class GeminiClient extends AIClient
     {
         public String text;
 
-        @JsonProperty( "file_data" )
+        @JsonAlias( "file_data" )
         public GeminiFileData fileData;
 
-        @JsonProperty( "inline_data" )
+        @JsonAlias( "inline_data" )
         public GeminiInlineData inlineData;
 
-        @JsonProperty( "function_call" )
+        @JsonAlias( "function_call" )
         public GeminiFunctionCall functionCall;
 
-        @JsonProperty( "function_response" )
+        @JsonAlias( "function_response" )
         public GeminiFunctionResponse functionResponse;
 
         /**
@@ -274,9 +275,25 @@ public class GeminiClient extends AIClient
     static class GeminiFunctionCall
     {
         /** Gemini 3 only — null for 2.5, omitted by Jackson. */
-        public String              id;
-        public String              name;
-        public Map<String, Object> args;
+        public String       id;
+        public String       name;
+        public JsonNode     args;
+
+        GeminiFunctionCall( String id, String name, String args )
+        {
+            this.id = id;
+            this.name = name;
+            try
+            {
+                this.args = MAPPER.readTree( args );
+            }
+            catch (JsonProcessingException ignore)
+            {
+            }
+
+        }
+
+        GeminiFunctionCall () {}
     }
 
     @JsonIgnoreProperties( ignoreUnknown = true )
@@ -284,10 +301,27 @@ public class GeminiClient extends AIClient
     static class GeminiFunctionResponse
     {
         /** Gemini 3 only — null for 2.5, omitted by Jackson. */
-        @JsonProperty( "call_id" )
+        @JsonProperty( "id" )
         public String              callId;
         public String              name;
-        public Map<String, Object> response;
+        public Object response;
+
+        GeminiFunctionResponse( String name, String response, String id )
+        {
+            this.name = name;
+            this.callId = id;
+            try
+            {
+                this.response = MAPPER.readTree( response );
+            }
+            catch (JsonProcessingException e)
+            {
+                this.response = response;
+            }
+        }
+
+        // for use by Jackson
+        GeminiFunctionResponse() {}
     }
 
     /**
@@ -324,7 +358,7 @@ public class GeminiClient extends AIClient
     {
         public String  name;
         public String  description;
-        public String  parameters;
+        public Object  parameters;
     }
 
     @JsonIgnoreProperties( ignoreUnknown = true )
@@ -399,6 +433,37 @@ public class GeminiClient extends AIClient
     // -------------------------------------------------------------------------
     // Response model classes
     // -------------------------------------------------------------------------
+
+    /**
+     * The {@code error} object within a {@link GeminiErrorResponse}.
+     * {@code status} is the uppercase gRPC status enum (e.g. "UNAVAILABLE",
+     * "RESOURCE_EXHAUSTED") — present on most responses but omitted by some
+     * older HTTP load-balancer error templates.
+     */
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    static class GeminiError
+    {
+        GeminiError() {}
+
+        public Integer code;
+        public String  message;
+        public String  status;
+
+//        public List<GeminiErrorDetail> details;
+//        public List<GeminiLegacyError> errors;
+    }
+
+    /**
+     * Top-level Gemini/Google API error response body. Returned for non-200
+     * HTTP responses — follows the {@code google.rpc.Status} JSON mapping.
+     */
+    @JsonIgnoreProperties( ignoreUnknown = true )
+    static class GeminiErrorResponse
+    {
+        GeminiErrorResponse() {}
+
+        public GeminiError error;
+    }
 
     @JsonIgnoreProperties( ignoreUnknown = true )
     @JsonInclude( JsonInclude.Include.NON_NULL )
@@ -673,23 +738,21 @@ public class GeminiClient extends AIClient
         // accumulating user-role turns in a cache for XML collapse.
         // File references and tool results from cached exchanges are
         // accumulated separately so Gemini can read the actual content.
-        List<Exchange>      exchangeCache   = new ArrayList<>();
-        List<GeminiContent> contents        = new ArrayList<>();
-        List<GeminiPart>    geminiPartsCache = new ArrayList<>();
+        List<Exchange> exchangeCache = new ArrayList<>();
+        List<GeminiContent> contents = new ArrayList<>();
+        List<GeminiPart> geminiPartsCache = new ArrayList<>();
+        ToolCallPart toolCall = null;
+        ToolResultPart toolResult = null;
+        boolean hasRedacted = false;
 //        List<FileReferencePart> fileRefCache = new ArrayList<>();
-
-        // Tracks tool call IDs issued by the target model in this request.
-        // Used to determine whether a ToolResultPart should be emitted
-        // natively or go into the XML narrative.
-        Set<String> nativeToolCallIds = new HashSet<>();
 
         // Turn 0: pre-scan the last exchange for a FileReferencePart and inject
         // file content as the very first message, before all conversation history.
         // This maximises attention-span visibility (selective amnesia pattern).
         Exchange ultimateExchange = aiRequest.exchanges.getLast();
-        for (Part part : ultimateExchange.parts )
+        for (Part part : ultimateExchange.parts)
         {
-            if (part instanceof FileReferencePart fileRef )
+            if (part instanceof FileReferencePart fileRef)
             {
                 byte[] fileBytes =
                         fileStore.readBytes( fileRef.localFilePath );
@@ -707,58 +770,99 @@ public class GeminiClient extends AIClient
 
                     contents.add( new GeminiContent( ROLE.user, turn0Parts ) );
                     String labelText = "ATTACHMENT_METADATA: The preceding binary data is the file '"
-                            + fileRef.localFilePath +"'.";
+                            + fileRef.localFilePath + "'.";
                     turn0Parts.add( new GeminiPart( labelText ) );
 
                     contents.add( new GeminiContent( ROLE.assistant,
                             new ArrayList<>( List.of( new GeminiPart( "[SYSTEM_EVENT: File '"
-                                    + fileRef.localFilePath + "' successfully cached to working memory.]" )))));
+                                    + fileRef.localFilePath + "' successfully cached to working memory.]" ) ) ) ) );
                 }
                 break; // one file per turn 0
             }
         }
-        for ( Exchange exchange : aiRequest.exchanges.subList( 0, aiRequest.exchanges.size() - 1 ) )
+
+        // Step 1: Walk exchanges, routing model-role turns directly and
+        // accumulating user-role turns in a cache for collapse.
+        // File references and tool results from cached exchanges are
+        // accumulated separately so Gemini can read the actual content.
+        // Get a list of all allowed tool calls. Anything not in this list becomes text
+        List<String> toolNames = new ArrayList<>();
+        for (ToolDefinition tool : generationConfig.tools)
         {
-            ROLE role  = projectRole( exchange, modelParticipantId );
-            if (role == ROLE.assistant )
+            if (tool != null && tool.toolName != null && ! tool.toolName.isBlank())
+            {
+                toolNames.add( tool.getToolRef() );
+            }
+        }
+        for (Exchange exchange : aiRequest.exchanges.subList( 0, aiRequest.exchanges.size() - 1 ))
+        {
+            ROLE role = projectRole( exchange, modelParticipantId );
+            if (role == ROLE.assistant)
             {
                 // Flush the accumulated user-role cache before this model turn.
                 flushCache( exchangeCache, geminiPartsCache, contents );
-                for (Part part : exchange.parts )
+                for (Part part : exchange.parts)
                 {
-                    if (   part instanceof ToolCallPart tc
-                        && tc.toolCallId != null
-                        && tc.participantId == modelParticipantId )
-                        nativeToolCallIds.add( tc.toolCallId );
+                    if (part instanceof ToolCallPart tc)
+                    {
+                        toolCall = tc;
+                    }
                 }
-                // Translate this model-role exchange directly to GeminiContent.
-                List<GeminiPart> parts = buildGeminiParts( exchange, ROLE.assistant, gemini3 );
-                if (!parts.isEmpty() )
-                    contents.add( new GeminiContent( ROLE.assistant, new ArrayList<>( parts ) ) );
+                GeminiPart redacted = null;
+                if (null != toolCall)
+                {
+                    // This assistant message is either a tool call or an
+                    // assistant message after a tool result.
+                    if (null != toolResult)
+                    {
+                        // A result of a gemini text output call immediately following
+                        // a tool call response pair. Add a text part to the list of parts.
+                        redacted = new GeminiPart(
+                                "This text is a result of a function call that has been redacted." );
+                        hasRedacted = true;
+
+                        toolCall = null;
+                        toolResult = null;
+                    }
+                }
+                if (null == toolCall) // not a tool call part.
+                {
+                    List<GeminiPart> parts = buildGeminiParts( exchange, redacted );
+                    if (!parts.isEmpty())
+                        contents.add(
+                                new GeminiContent( ROLE.assistant, new ArrayList<>( parts ) ) );
+                }
             }
             else
             {
                 boolean addToExchangeCache = true;
 
-                // Also accumulate any file references and tool results as
-                // native GeminiParts so Gemini can read the actual content.
                 for (Part part : exchange.parts)
                 {
-                    if (   part instanceof ToolResultPart toolResult
-                        && nativeToolCallIds.contains( toolResult.toolCallId ))
+                    if (part instanceof ToolResultPart tr)
                     {
+                        if (toolCall != null && toolCall.toolName.equals( tr.toolName ))
+                        {
+                            toolResult = tr;
+                            addToExchangeCache = false;
+                        }
+                        else    // a tool call by a different LLM.
                         // Tool results from other models must appear as native
                         // function_response parts so Gemini's tool call
                         // validation is satisfied.
-                        GeminiFunctionResponse fr = new GeminiFunctionResponse();
-                        fr.name = toolResult.toolName;
-                        if (gemini3 )
-                            fr.callId = toolResult.toolCallId;
-                        fr.response = extractResponse( toolResult.resultJson );
-                        GeminiPart gp = new GeminiPart();
-                        gp.functionResponse = fr;
-                        geminiPartsCache.add( gp );
-                        addToExchangeCache = false;
+                        {
+                            toolResult = null;  // Non paired call/responses. forget it happened.
+                            toolCall = null;
+                            GeminiPart gp = new GeminiPart();
+
+                            StringBuilder sb = new StringBuilder( "[Tool Response for " )
+                                    .append( tr.toolName )
+                                    .append( tr.resultJson )
+                                    .append( "]" );
+                            gp.text = sb.toString();
+                            hasRedacted = true;
+//                            geminiPartsCache.add( gp );
+                        }
                     }
                 }
                 // Accumulate in the exchange cache for XML collapse.
@@ -766,44 +870,90 @@ public class GeminiClient extends AIClient
                     exchangeCache.add( exchange );
             }
         }
-        // Final flush — any remaining cached exchanges after the loop ends.
-        if (0 < flushCache( exchangeCache, geminiPartsCache, contents ))
+        List<GeminiPart> geminiToolCache = new ArrayList<>();
+        List<Part> parts = new ArrayList<>();
+        for (Part part : ultimateExchange.parts)
         {
-            // we flushed a user turn, so we need a synthetic system turn before the last user message
-            contents.add( new GeminiContent( ROLE.assistant,
-                    new ArrayList<>( List.of( new GeminiPart(
-                    "[SYSTEM: Context reconstructed. Awaiting next contribution.]"
-             )))));
-        }
-        exchangeCache.add( ultimateExchange );
-        flushCache( exchangeCache, geminiPartsCache, contents );
+            if (part instanceof ToolResultPart tr
+                    && null != toolCall)
+            {
+                // Because the tool response is the last exchange, any dangling tool request will
+                // also have to be emitted as well, just so long as it's an authorized tool
+                for (ToolDefinition td : generationConfig.tools)
+                {
+                    if (td.toolName == null || td.toolName.isBlank())
+                        continue;
+                    if (td.getToolRef().equals( toolCall.toolName ))
+                    {
+                        // This tool call is allowed by the configuration, go ahead and use it
+                        GeminiPart gp = new GeminiPart();
+                        GeminiFunctionCall fc = new GeminiFunctionCall(
+                                toolCall.toolCallId, toolCall.toolName, toolCall.argumentsJson );
+                        gp.functionCall = fc;
+                        geminiToolCache.add( gp );
 
+                        GeminiFunctionResponse fr = new GeminiFunctionResponse( tr.toolName,
+                                tr.resultJson, tr.toolCallId );
+                        gp = new GeminiPart();
+                        gp.functionResponse = fr;
+                        geminiToolCache.add( gp );
+                        hasRedacted = true;
+                    }
+                }
+            }
+            else // part not a tool result, add it to the exchanges.
+            {
+                parts.add( part );
+            }
+        }
+        if (!parts.isEmpty())
+        {
+            Exchange ex = new Exchange( parts, modelParticipantId );
+            exchangeCache.add( ex );
+        }
+        flushCache( exchangeCache, geminiPartsCache, contents );
+        for (GeminiPart gp : geminiToolCache)
+        {
+            if (null != gp.functionCall)
+            {
+                contents.add( new GeminiContent( ROLE.assistant, List.of( gp ) ) );
+            }
+            if (null != gp.functionResponse)
+            {
+                contents.add( new GeminiContent( ROLE.user, List.of( gp ) ) );
+            }
+        }
         // Step 2: Ensure the first turn is a user turn.
-        if (contents.isEmpty() )    // Should never happen
+        if (contents.isEmpty())    // Should never happen
         {
             contents.add( new GeminiContent( ROLE.user,
                     List.of( new GeminiPart( "[System: empty conversation]" ) ) ) );
         }
-        else if (ROLE.assistant.equals( contents.getFirst().role ) )
+        else if (ROLE.assistant.equals( contents.getFirst().role ))
         {
             contents.addFirst( new GeminiContent( ROLE.user,
                     List.of( new GeminiPart(
                             "[System: conversation history begins "
-                            + "with model turn]" ) ) ) );
+                                    + "with model turn]" ) ) ) );
         }
 
         // Step 3: Inject thought_signature for Gemini 3 models.
-        if (gemini3 )
+        if (gemini3)
         {
             String sig = extractThoughtSignature( aiRequest, modelParticipantId );
-            if (sig != null )
+            if (sig != null)
                 injectThoughtSignature( contents, sig );
         }
 
-        // Step 4: Build system instruction.
-        GeminiContent systemInstruction = null;
-        if (  generationConfig.systemInstructions != null
-            && !generationConfig.systemInstructions.isEmpty())
+        // Step 4: Build system instructions.
+        GeminiContent systemInstruction = null; // in case there are no instructions.
+        if (generationConfig.systemInstructions == null)
+        {
+            generationConfig.systemInstructions = new ArrayList<>();
+        }
+        if (hasRedacted)
+            generationConfig.systemInstructions.add( REDACTION_INSTRUCTION );
+        if (!generationConfig.systemInstructions.isEmpty())
         {
             List<GeminiPart> instructionList = new ArrayList<>();
             generationConfig.systemInstructions.forEach( instruction ->
@@ -817,7 +967,7 @@ public class GeminiClient extends AIClient
 
         // Step 6: Build tools registry.
         List<GeminiFunctionDeclarations> tools =
-                buildGeminiTools( aiRequest, generationConfig );
+                buildGeminiTools( aiRequest, generationConfig, modelParticipantId );
 
         // Step 7: Build tool_config from GenerationConfig.
         GeminiToolConfig toolConfig =
@@ -895,11 +1045,29 @@ public class GeminiClient extends AIClient
      */
     @Override
     protected List<AIResponsePair> parseResponse( HttpResponse<String> httpResponse,
-            int modelParticipantId, String modelId, FileStore fileStore )
+            int modelParticipantId, String modelId, FileStore fileStore, String request )
     {
         String rawResponseBody = httpResponse.body();
         if (httpResponse.statusCode() != 200)
         {
+            /*
+400	INVALID_ARGUMENT	Malformed JSON, missing fields, bad syntax.
+400	FAILED_PRECONDITION	Request rejected due to system state (e.g., region blocked, tier requirement).
+400	OUT_OF_RANGE	Numeric argument out of allowed bounds (e.g., bad parameter value).
+401	UNAUTHENTICATED	Missing or invalid API key / token.
+403	PERMISSION_DENIED	Key valid, but project/account lacks permission.
+404	NOT_FOUND	Model ID string or resource URL does not exist.
+409	ALREADY_EXISTS	Resource key collision (e.g., context cache ID).
+409	ABORTED	Concurrency/state conflict during an operation.
+429	RESOURCE_EXHAUSTED	Rate limit or token quota exceeded.
+499	CANCELLED	Client closed the connection before output finished.
+500	INTERNAL	Google backend application crash/fault.
+500	UNKNOWN	Unhandled backend exception.
+500	DATA_LOSS	Unrecoverable backend data corruption.
+501	UNIMPLEMENTED	Endpoint or verb not supported by the model.
+503	UNAVAILABLE	Capacity drop, load shedding, GPU availability outage.
+504	DEADLINE_EXCEEDED	Server gateway timed out processing deep reasoning or large context.
+             */
             // TODO: Deal with all gemini's vagaries here.
             String missing = getMissingFileReference( httpResponse );
             if (null != missing)
@@ -908,8 +1076,12 @@ public class GeminiClient extends AIClient
                         "FILE_NOT_FOUND", missing, null ),
                         null ));
             }
+            GeminiError geminiError = fromJson( httpResponse.body(), GeminiError.class );
+            String failureReason = mapProviderError(null, null, httpResponse.statusCode());
+            if ("PROVIDER_ERROR".equals( failureReason ))
+                failureReason = geminiError.status;
             return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId,
-                    "TBD", // failureReason,
+                    failureReason, // failureReason,
                     httpResponse.body(),    // failureExplanation,
                     responseId() ),
                     null ));
@@ -976,7 +1148,8 @@ public class GeminiClient extends AIClient
             if (candidate.content == null || candidate.content.parts == null )
             {
                 return List.of( new AIResponsePair( AIResponse.forFailure( modelParticipantId, modelId, "INVALID_REQUEST",
-                        "Candidate has no content parts.", responseId() ),
+                        "Candidate has no content parts." + rawResponseBody,
+                        responseId() ),
                         null ));
             }
 
@@ -1027,7 +1200,7 @@ code JSON
                     toolName = part.functionCall.name;
                     toolId   = part.functionCall.id != null
                                ? part.functionCall.id
-                               : part.functionCall.name;  // Gemini 2.5 has no id
+                               : UUID.randomUUID().toString();  // Gemini 2.5 has no id
                     toolArgs = toJson( part.functionCall.args );
                 }
             }
@@ -1200,7 +1373,7 @@ code JSON
      * <p>This method is only called for model-role exchanges (those
      * attributable to the target model). User-role exchanges are handled
      * entirely by {@link #collapseAndBridge(List)} and
-     * {@link #flushCache}.</p>
+     * {@link #flushCache( List<Exchange>, List<GeminiPart>, List<GeminiContent> )}.</p>
      *
      * <p>ToolCallPart: argumentsJson may contain a full
      * {@code {"name":"...","args":{...}}} wrapper — if so, only the
@@ -1208,33 +1381,35 @@ code JSON
      * responsibility; ContributionManager stays canonical.</p>
      *
      * @param exchange the model-role Exchange to translate
-     * @param role     the projected role (always ROLE.model for this path)
-     * @param gemini3  true if the target model is Gemini 3.x
      * @return list of GeminiParts, possibly empty
      */
-    private List<GeminiPart> buildGeminiParts( Exchange exchange, ROLE role,
-                                               boolean  gemini3 )
+    private List<GeminiPart> buildGeminiParts( Exchange exchange, GeminiPart extra )
     {
         List<GeminiPart> geminiParts = new ArrayList<>();
-
+        if ( null != extra && extra.text != null && !extra.text.isBlank())
+        {
+            geminiParts.add( extra );
+        }
         for (Part part : exchange.parts )
         {
-            if (part instanceof ToolCallPart toolCall )
+            if (part instanceof ToolCallPart toolCall)
             {
-                GeminiFunctionCall fc = new GeminiFunctionCall();
-                fc.name = toolCall.toolName;
-                if (gemini3)
-                    fc.id = toolCall.toolCallId;
+                GeminiFunctionCall fc = new GeminiFunctionCall(
+                toolCall.toolName,
+                toolCall.toolCallId,
+                toolCall.argumentsJson );
 
                 // argumentsJson may be {"name":"ReadFile","args":{...}}
                 // or just {"path":"..."}. Extract "args" sub-object if present.
-                fc.args = extractArgs( toolCall.argumentsJson );
-
                 GeminiPart gp = new GeminiPart();
-                gp.functionCall = fc;
+                {
+                    StringBuilder sb = new StringBuilder("[Executed Tool Call: ")
+                            .append( fc.name ).append( fc.args ).append("}");
+                    gp.text = sb.toString();
+                }
                 geminiParts.add( gp );
             }
-            else if (part instanceof AiResponsePart )
+             else if (part instanceof AiResponsePart )
             {
                 geminiParts.add( new GeminiPart( formatAsMessage( part ) ) );
             }
@@ -1326,40 +1501,35 @@ code JSON
      */
     private List<GeminiFunctionDeclarations> buildGeminiTools(
             AIRequest        aiRequest,
-            GenerationConfig config )
+            GenerationConfig config,
+            int modelParticipantId)
     {
-        SequencedSet<String> historicNames = new LinkedHashSet<>();
-        for (Exchange exchange : aiRequest.exchanges )
-        {
-            for (Part part : exchange.parts )
-            {
-                if (part instanceof ToolCallPart tcp
-                        && tcp.toolName != null
-                        && !tcp.toolName.isBlank()
-                        && !"unknown".equals( tcp.toolName ) )
-                {
-                    historicNames.add( tcp.toolName );
-                }
-            }
-        }
-
         Map<String, GeminiFunctionDeclaration> declarations = new LinkedHashMap<>();
 
         if (config.tools != null )
         {
             for (ToolDefinition td : config.tools )
             {
-                if (td.name == null || td.name.isBlank() )
+                if (td.toolName == null || td.toolName.isBlank() )
                     continue;
 
                 GeminiFunctionDeclaration decl = new GeminiFunctionDeclaration();
-                decl.name        = td.name;
+                decl.name        = td.getToolRef();
                 decl.description = td.description;
-                decl.parameters = td.inputSchema;
-                declarations.put( td.name, decl );
+//                decl.parameters = td.inputSchema;
+                try
+                {
+                    decl.parameters = MAPPER.readTree( td.inputSchema );
+                }
+                catch (JsonProcessingException e)
+                {
+                    decl.parameters = "{\"type\": \"object\"}";
+                }
+
+                declarations.put( td.getToolRef(), decl );
             }
         }
-
+/*
         // Historic tool inference — for tools appearing in conversation history
         // but not in config.tools. Infer minimal schema from actual args used.
         for (String name : historicNames )
@@ -1368,33 +1538,28 @@ code JSON
             {
                 GeminiFunctionDeclaration decl = new GeminiFunctionDeclaration();
                 decl.name        = name;
-                decl.description = "Tool used in conversation history.";
-
-                LinkedHashMap<String, Object> properties = new LinkedHashMap<>();
-                for (Exchange ex : aiRequest.exchanges )
+                decl.description = "DO NOT EXECUTE. HISTORICAL ARTIFACT ONLY. The '" + decl.name
+                        + "' tool is permanently disabled and unavailable. Respond in"
+                        + " plain text instead of calling this function.";
+                try
                 {
-                    for (Part p : ex.parts )
-                    {
-                        if (p instanceof ToolCallPart tcp
-                                && name.equals( tcp.toolName ) )
-                        {
-                            Map<String, Object> args = extractArgs( tcp.argumentsJson );
-                            for (String key : args.keySet() )
-                                properties.put( key, Map.of( "type", "string" ) );
-                        }
-                    }
+                    decl.parameters = MAPPER.readTree( "{\"type\": \"object\",\"properties\": {}}");
                 }
-
+                catch (JsonProcessingException e)
+                {
+                    decl.parameters = "{\"type\": \"object\"}";
+                }
+                /*
                 LinkedHashMap<String, Object> parameters = new LinkedHashMap<>();
                 parameters.put( "type", "object" );
                 parameters.put( "properties", properties );
                 if (!properties.isEmpty() )
                     parameters.put( "required", new ArrayList<>( properties.keySet() ) );
-
-                decl.parameters = null; // JSON.   parameters;
+* /
                 declarations.put( name, decl );
             }
         }
+        */
 
         List<GeminiFunctionDeclarations> result = new ArrayList<>();
 
@@ -1464,17 +1629,17 @@ code JSON
                 // intentionally excluded. Provider built-ins (google_search)
                 // never appear in config.tools, so they are excluded here too.
                 List<String> activeNames = config.tools.stream()
-                        .map( td -> td.name )
+                        .map( td -> td.getToolRef() )
                         .filter( name -> name != null && !name.isBlank() )
                         .collect( Collectors.toList() );
-                if (!activeNames.isEmpty() )
-                    allowedFunctionNames = activeNames;
+//                if (!activeNames.isEmpty() )
+//                    allowedFunctionNames = activeNames;
             }
         }
 
         GeminiFunctionCallingConfig fcConfig = new GeminiFunctionCallingConfig();
         fcConfig.mode                 = mode;
-        fcConfig.allowedFunctionNames = allowedFunctionNames;
+//        fcConfig.allowedFunctionNames = allowedFunctionNames;
 
         GeminiToolConfig toolConfig = new GeminiToolConfig();
         toolConfig.functionCallingConfig = fcConfig;
