@@ -888,7 +888,7 @@ public class OpenAiClient extends AIClient
      */
     @Override
     protected List<AIResponsePair> parseResponse( HttpResponse<String> httpResponse,
-            int modelParticipantId, String modelId, FileStore fileStore )
+            int modelParticipantId, String modelId, FileStore fileStore, String request )
     {
         String rawResponseBody = httpResponse.body();   // the raw JSON string from OpenAI
         try
@@ -1509,7 +1509,7 @@ public class OpenAiClient extends AIClient
         List<ChatTool> tools = new ArrayList<>();
         for (ToolDefinition td : toolDefinitions)
         {
-            if (td.name == null || td.name.isBlank()) continue;
+            if (td.toolName == null || td.toolName.isBlank()) continue;
 
             // Translate InputSchema to the Chat Completions wire-format
             // parameters map:
@@ -1517,7 +1517,7 @@ public class OpenAiClient extends AIClient
             //   "properties": { "path": { "type": "string",
             //                             "description": "..." } },
             //   "required": [ "path" ] }
-            tools.add( new ChatTool( td.name, td.description, null ) );
+            tools.add( new ChatTool( td.getToolRef(), td.description, null ) );
         }
         return tools;
     }
