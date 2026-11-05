@@ -15,6 +15,8 @@ import com.vladsch.flexmark.parser.Parser;
 import com.vladsch.flexmark.util.data.MutableDataSet;
 import io.javalin.http.Context;
 import io.javalin.http.sse.SseClient;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -71,6 +73,7 @@ abstract class BaseController
     final ContributionManager contributionManager;
 
     protected final Properties smtpConfig;
+    protected final Properties tronConfig;
 
     protected final Mailer mailer;
 
@@ -80,8 +83,6 @@ abstract class BaseController
 
     protected final Path programDataDirectory;
     protected QueueDeQueue queuer;
-    protected final String wwwRoot;
-
 
     /**
      * Maps each salonId to the map of SSE clients currently watching that
@@ -109,7 +110,7 @@ abstract class BaseController
      */
     protected final static Map<String, SseClient> connectionsById = new ConcurrentHashMap<>();
 
-    protected BaseController( Path programDataDirectory, String wwwRoot, Properties smtpConfig )
+    protected BaseController( Path programDataDirectory, Properties tronConfig, Properties smtpConfig )
             throws SQLException
     {
         this.participantManager = new ParticipantManager( programDataDirectory );
@@ -118,8 +119,8 @@ abstract class BaseController
 
         this.programDataDirectory = programDataDirectory;
         this.smtpConfig = smtpConfig;
+        this.tronConfig = tronConfig;
         this.mailer = new Mailer( smtpConfig );
-        this.wwwRoot = wwwRoot;
     }
 
     /**
@@ -247,5 +248,21 @@ abstract class BaseController
         {
             log.warning( "send: failed to serialize ContributionEvents: " + e.getMessage() );
         }
+    }
+
+
+    /**
+     * Writes {@code content} to {@code target}, creating any missing parent
+     * directories first. Shared by every handler that persists text content
+     * under the salons directory tree.
+     *
+     * @param target  the file to write
+     * @param content the text to write
+     * @throws IOException if the write fails
+     */
+    private void saveFile( Path target, String content ) throws IOException
+    {
+        Files.createDirectories( target.getParent() );
+        Files.writeString( target, content );
     }
 }
