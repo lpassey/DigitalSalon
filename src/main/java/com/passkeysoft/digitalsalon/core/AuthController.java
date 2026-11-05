@@ -16,10 +16,10 @@ import java.util.logging.Level;
 
 class AuthController extends BaseController
 {
-    public AuthController( Path programDataDirectory, String wwwRoot, Properties smtpConfig )
+    public AuthController( Path programDataDirectory, Properties tronConfig, Properties smtpConfig )
             throws SQLException
     {
-        super (programDataDirectory, wwwRoot, smtpConfig );
+        super (programDataDirectory, tronConfig, smtpConfig );
     }
 
     // -------------------------------------------------------------------------
