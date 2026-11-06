@@ -42,7 +42,7 @@ import java.util.function.Consumer;
  * handles no other endpoints. Endpoints are added incrementally as the
  * corresponding backend components are implemented.</p>
  */
-public class Tron extends BaseController implements TronFacade
+public class Tron extends BaseController implements UserFacade
 {
     private static final Logger log = Logger.getLogger( Tron.class.getName() );
 
@@ -60,6 +60,7 @@ public class Tron extends BaseController implements TronFacade
 
     /** Serializes SSE wire-format objects to JSON. Thread-safe; constructed once. */
     private final SalonController salons;
+    private final SalonAdminController salonAdmin;
     private final AuthController auth;
 
     /**
@@ -98,7 +99,7 @@ public class Tron extends BaseController implements TronFacade
      * @param configDir directory containing tron.properties
      * @return the value of tron.static.root, or "./www" if not present
      */
-    static String loadConfiguration( Path configDir )
+    static Properties loadConfiguration( Path configDir )
     {
         config = new Properties();
 
@@ -114,7 +115,7 @@ public class Tron extends BaseController implements TronFacade
                     + exception.getMessage() );
         }
 
-        return config.getProperty( "tron.static.root", "./www" );
+        return config; // .getProperty( "tron.static.root", "./www" );
     }
 
 
@@ -213,19 +214,19 @@ public class Tron extends BaseController implements TronFacade
         {
             plugin = null;
         }
-        app = Javalin.create( config ->
+        app = Javalin.create( javalinConfig ->
         {
             // Serve static files from the external filesystem directory.
             // Location.EXTERNAL means the path is resolved on the filesystem,
             // not the classpath, which allows the operator to update HTML/CSS
             // without restarting the server.
-            config.staticFiles.add( wwwRoot, Location.EXTERNAL );
+            javalinConfig.staticFiles.add( config.getProperty( "tron.static.root", "www" ), Location.EXTERNAL );
             if (null != plugin )
-                config.registerPlugin( plugin );
+                javalinConfig.registerPlugin( plugin );
 
             // Request logging for development visibility.
             // TODO: replace with a structured access log when moving to production.
-            config.requestLogger.http( ( ctx, ms ) ->
+            javalinConfig.requestLogger.http( ( ctx, ms ) ->
                     log.fine( ctx.method() + " " + ctx.path() + " -> "
                             + ctx.status() + " (" + ms + " ms)" )
             );
@@ -242,8 +243,9 @@ public class Tron extends BaseController implements TronFacade
          */
         try
         {
-            this.auth = new AuthController( programDataDirectory, wwwRoot, smtpConfig );
-            this.salons = new SalonController( programDataDirectory, wwwRoot, smtpConfig );
+            this.auth = new AuthController( programDataDirectory, config, smtpConfig );
+            this.salonAdmin = new SalonAdminController(  programDataDirectory, config, smtpConfig );
+            this.salons = new SalonController( programDataDirectory, config, smtpConfig );
             registerRoutes();
         }
         catch (SQLException exception)
@@ -328,6 +330,7 @@ public class Tron extends BaseController implements TronFacade
 
                 // gets a list of all available salons.
             .get(  "/salons", salons::handleGetSalons )
+            .post( "/salons/preferences", salons::handlePostPreferences)
                 // A user has requested to join a salon, not yet approved
             .post( "/salon/{salonId}/join",    salons::handlePostJoin )
 
@@ -345,16 +348,16 @@ public class Tron extends BaseController implements TronFacade
             .post( "/salon/{salonId}/transcript", salons::handlePostRequestTranscript )
 
              // Salon administrator functions.
-            .post( "/salon/new",                    salons::handlePostNewSalon )
-            .get(  "/salon/instructions",           salons::handleGetInstructionNames )
-            .get(  "/salon/templates", salons::handleBuildInstructionList )
-            .get(  "/salon/instructions/{fileName}",salons::handleGetInstructionContent )
-            .post( "/salon/{salonId}/instructions/{fileName}",      salons::handlePostSaveInstruction )
-            .get(  "/salon/{salonId}/instructions/names", salons::handleGetAvailableInstructionNames )
-            .get(  "/salon/{salonId}/participants", salons::handleGetSalonParticipants )
-            .post( "/salon/{salonId}/approve",      salons::handlePostApproveParticipant )
-            .post( "/salon/{salonId}/remove",       salons::handlePostRemoveParticipant )
-            .post( "/salon/{salonId}/export",       salons::handlePostExportTranscript)
+            .post( "/salon/new",                    salonAdmin::handlePostNewSalon )
+            .get(  "/salon/instructions",           salonAdmin::handleGetInstructionNames )
+            .get(  "/salon/templates", salonAdmin::handleBuildInstructionList )
+            .get(  "/salon/instructions/{fileName}",salonAdmin::handleGetInstructionContent )
+            .post( "/salon/{salonId}/instructions/{fileName}",      salonAdmin::handlePostSaveInstruction )
+            .get(  "/salon/{salonId}/instructions/names", salonAdmin::handleGetAvailableInstructionNames )
+            .get(  "/salon/{salonId}/participants", salonAdmin::handleGetSalonParticipants )
+            .post( "/salon/{salonId}/approve",      salonAdmin::handlePostApproveParticipant )
+            .post( "/salon/{salonId}/remove",       salonAdmin::handlePostRemoveParticipant )
+            .post( "/salon/{salonId}/export",       salonAdmin::handlePostExportTranscript)
 ;
     }
 
@@ -377,42 +380,38 @@ public class Tron extends BaseController implements TronFacade
 
     /**
      * Sends a {@code processing-error} SSE event to the single connection
-     * identified by {@code connectionId}. Called by the MasterControlProgram
-     * when a pre-persistence error occurs so that only the connection that
-     * made the failing submission is notified — not the participant's other
-     * connections, and not other salon watchers.
+     * identified by {@code connectionId}. No other connection receives it.
      *
-     * <p>{@code connectionId} is looked up in {@link #connectionsById} and
-     * confirmed to actually belong to {@code participantId} in {@code salonId}
-     * (via {@link #sseClients}) before being honored, mirroring
-     * {@link SalonController#handleGetHistory}. If {@code connectionId} is null or blank, or
-     * doesn't resolve to a connection owned by this participant (e.g. the
-     * originating tab already disconnected), the call is a no-op — there is
-     * no safe fallback connection to notify instead.</p>
+     * <p>The connection is looked up in {@link #connectionsById} by
+     * {@code connectionId} alone; {@code salonId} and {@code participantId}
+     * are not consulted. If {@code connectionId} is null or blank, or does not
+     * resolve to a live connection, the call does nothing.</p>
      *
-     * @param salonId       the salon in which the error occurred
-     * @param participantId the participant whose submission failed
-     * @param connectionId  the connection that made the failing submission
-     * @param message       a human-readable description of the error
-     */
-    public void sendError( String salonId, int participantId, String connectionId, String message )
+     * <p>The event payload is {@code {"message":"..."}}. Backslash, double
+     * quote, newline, carriage return and tab in {@code message} are escaped;
+     * other control characters are not. A null {@code message} is sent as the
+     * text {@code "null"}.</p>
+     *
+     * @param connectionId  the connection to notify
+     * @param message       the error text to display; may be null
+     */    public void sendError( String connectionId, String message )
     {
         if ( null == connectionId || connectionId.isBlank() )
             return;
 
         SseClient target = connectionsById.get( connectionId );
-        Map<Integer, Set<SseClient>> clients = (null != target)
-                ? sseClients.get( salonId )
-                : null;
-        Set<SseClient> ownConnections = (null != clients)
-                ? clients.get( participantId )
-                : null;
 
-        if ( null == target || null == ownConnections || !ownConnections.contains( target ) )
-            return;
-
-        target.sendEvent( "processing-error", "{\"message\":\""
-                + message.replace( "\"", "\\\"" ) + "\"}" );
+        if ( null != target )
+        {
+            String escaped = String.valueOf( message )
+                    .replace( "\\", "\\\\" )
+                    .replace( "\"", "\\\"" )
+                    .replace( "\n", "\\n" )
+                    .replace( "\r", "\\r" )
+                    .replace( "\t", "\\t" );
+            target.sendEvent( "processing-error", "{\"message\":\""
+                    + escaped + "\"}" );
+        }
     }
 
     @Override
@@ -426,6 +425,19 @@ public class Tron extends BaseController implements TronFacade
             return;
 
         target.sendEvent( "done", "{}" );
+    }
+
+    @Override
+    public void setRedirect( String connectionId, String salonId, int waiter )
+    {
+        if ( null == connectionId || connectionId.isBlank() )
+            return;
+
+        SseClient target = connectionsById.get( connectionId );
+        if ( null == target )
+            return;
+//        target.sendEvent( "redirect", "{\"salonId\":\"" + salonId + "\"}");
+        target.sendEvent( "redirect", "{\"salonId\":\"" + salonId + "\",\"waitAfter\":" + waiter + "}" );
     }
 
     // -------------------------------------------------------------------------
