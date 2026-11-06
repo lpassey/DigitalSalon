@@ -10,12 +10,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.passkeysoft.digitalsalon.dto.*;
 
 import com.passkeysoft.digitalsalon.svn.FileStore;
-import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -23,7 +21,7 @@ import java.time.Instant;
 import java.util.*;
 
 import static com.passkeysoft.digitalsalon.api.ClaudeClient.ClaudeBlock.text;
-import static com.passkeysoft.digitalsalon.api.MimeTypeDetector.isText;
+import static com.passkeysoft.digitalsalon.api.MimeTypeDetector.mimeType;
 import static com.passkeysoft.digitalsalon.api.MimeTypeDetector.looksLikeText;
 import static com.passkeysoft.digitalsalon.dto.GenerationConfig.ToolChoice.NONE;
 
@@ -828,6 +826,7 @@ public class ClaudeClient extends AIClient
         List<Exchange>      exchangeCache = new ArrayList<>();
         List<ClaudeBlock>   docBlockCache = new ArrayList<>();
         List<ClaudeMessage> messages = new ArrayList<>();
+        boolean hasToolResult = false;
 
         // Tracks tool call IDs issued by the target model in this request.
         // Used to determine whether a ToolResultPart should be emitted
@@ -858,9 +857,9 @@ public class ClaudeClient extends AIClient
                     }
                     else
                     {
-                        if ((fileRef.mimeType.contains( "octet-stream" )
-                                && looksLikeText( fileBytes ))
-                                || (isText( fileRef.mimeType ).contains( "text" ))
+                        if (   (fileRef.mimeType.contains( "octet-stream" )
+                                   && looksLikeText( fileBytes ))
+                            || (mimeType( fileRef.mimeType ).contains( "text" ))
                         )
                         {
                             // This assumes UTF-8. UTF-16 and other encodings
@@ -882,12 +881,16 @@ public class ClaudeClient extends AIClient
                 }
             }
         }
+        if (null == generationConfig.systemInstructions)
+            generationConfig.systemInstructions = new ArrayList<>();
         /* special for claude, because it can't be trusted to follow system instructions. */
-        if ( null != generationConfig && !generationConfig.systemInstructions.isEmpty() )
-            messages.addAll( ensureInitExchange(
+        messages.addAll( ensureInitExchange(
                     apiKey, modelId, generationConfig.systemInstructions ) );
 
-
+        // Step 1: Walk exchanges, routing model-role turns directly and
+        // accumulating user-role turns in a cache for collapse.
+        // File references and tool results from cached exchanges are
+        // accumulated separately.
         for ( Exchange exchange : aiRequest.exchanges.subList( 0, aiRequest.exchanges.size() - 1 ) )
         {
             ROLE role = projectRole( exchange, modelParticipantId );
@@ -904,7 +907,9 @@ public class ClaudeClient extends AIClient
                     if (   part instanceof ToolCallPart tc
                         && tc.toolCallId != null
                         && tc.participantId == modelParticipantId )
+                    {
                         nativeToolCallIds.add( tc.toolCallId );
+                    }
                 }
 
                 // Translate this assistant-role exchange directly to blocks.
@@ -929,9 +934,14 @@ public class ClaudeClient extends AIClient
                         // emit the result natively to avoid double-billing
                         // for potentially large tool result content.
                         // The exchange is NOT added to the XML cache.
+                        docBlockCache.add( ClaudeBlock.text( "[TIMESTAMP: "
+                                + TRANSCRIPT_TIME_FORMATTER.format( part.timestamp )
+                                + " UTC]" ) );
+
                         docBlockCache.add( ClaudeBlock.toolResult(
                                 tr.toolCallId, tr.resultJson ) );
                         addToExchangeCache = false;
+                        hasToolResult = true;
                     }
                 }
                 // Accumulate in the exchange cache for XML collapse.
@@ -940,22 +950,27 @@ public class ClaudeClient extends AIClient
             }
         }
 
-        // Final flush &mdash; remaining cached exchanges after the loop ends.
+        // Final flush -- remaining cached exchanges after the loop ends.
         if (0 < flushCache( exchangeCache, docBlockCache, messages ))
         {
             // we flushed a user turn, so we need a synthetic system turn before the last user message
             messages.add( new ClaudeMessage( "assistant",
                     List.of( text( "[SYSTEM: Context reconstructed. Awaiting next contribution.]" ) ) ) );
         }
+
         if (  ultimateExchange.parts.getFirst() instanceof ToolResultPart tr
-                && nativeToolCallIds.contains( tr.toolCallId ) )
+            && nativeToolCallIds.contains( tr.toolCallId ) )
         {
             // The matching tool call was made by this model &mdash;
             // emit the result natively to avoid double-billing
             // for potentially large tool result content.
-            // The exchange is NOT added to the XML cache.
+            docBlockCache.add( ClaudeBlock.text( "[TIMESTAMP: "
+                    + TRANSCRIPT_TIME_FORMATTER.format( ultimateExchange.parts.getFirst().timestamp )
+                    + " UTC]" ) );
+
             docBlockCache.add( ClaudeBlock.toolResult(
                     tr.toolCallId, tr.resultJson ) );
+            hasToolResult = true;
         }
         else
         {
@@ -984,21 +999,11 @@ public class ClaudeClient extends AIClient
         request.model     = modelId;
         request.messages  = messages;
 
-        if (null != generationConfig)
+        // if (null != generationConfig)
         {
-
             request.maxTokens = generationConfig.maxOutputTokens != null
                 ? generationConfig.maxOutputTokens
                 : DEFAULT_MAX_TOKENS;
-
-            // System instruction goes at the top level, not as a message.
-//            request.system = new ArrayList<>();
-//            if (!generationConfig.systemInstructions.isEmpty())
-//            {
-//                generationConfig.systemInstructions.forEach( instruction -> {
-//                    request.system.add( text( instruction) );
-//                } );
-//            }
 
             // Sampling parameters.
             request.temperature = generationConfig.temperature;
@@ -1039,6 +1044,8 @@ public class ClaudeClient extends AIClient
                         + "web_fetch, if the result is url_not_accessible, use web_search to find "
                         + "an alternative source for the same content." );
             }
+            if (hasToolResult)
+                generationConfig.systemInstructions.add( REDACTION_INSTRUCTION );
             // Tool choice policy.
             if (   generationConfig.toolChoice != null
                 && !generationConfig.toolChoice.equals( NONE ) )
@@ -1640,7 +1647,7 @@ public class ClaudeClient extends AIClient
      */
     @Override
     protected List<AIResponsePair> parseResponse( HttpResponse<String> httpResponse,
-            int modelParticipantId, String modelId, FileStore fileStore )
+            int modelParticipantId, String modelId, FileStore fileStore, String request )
     {
         String rawResponseBody = httpResponse.body();   //the raw JSON string from Anthropic
         /*
@@ -2030,8 +2037,8 @@ public class ClaudeClient extends AIClient
 
     /**
      * Required by AiClient interface. part of the upload process, which may be deprecated.
-     * @param fileReference
-     * @param apiKey
+     * @param fileReference The file to delete
+     * @param apiKey The owner of the file repository
      */
     @Override
     public void deleteFile( String fileReference, String apiKey )
@@ -2060,37 +2067,6 @@ public class ClaudeClient extends AIClient
                 || modelId.contains( "3-5-sonnet" );
     }
 
-
-    // =========================================================================
-    // Private &mdash; role projection
-    // =========================================================================
-
-    /**
-     * Projects the Anthropic role for an Exchange.
-     * AiResponsePart with matching modelId &rarr; assistant.
-     * ToolCallPart with matching modelId &rarr; assistant.
-     * Everything else &rarr; user (will be collapsed into XML narrative).
-     */
-//    private ROLE projectRole( Exchange exchange, int targetModelId )
-//    {
-//        for ( Part part : exchange.parts )
-//        {
-//            if ( part instanceof AiResponsePart aiPart
-//                    && targetModelId == aiPart.participantId )
-//                return ROLE.assistant;
-//            if ( part instanceof ToolCallPart tcp
-//                    && targetModelId == tcp.participantId )
-//                // For ToolCallParts the participantId is the modelId
-//                return ROLE.assistant;
-//        }
-//        return ROLE.user;
-//    }
-
-
-    // =========================================================================
-    // Private &mdash; cache flush
-    // =========================================================================
-
     /**
      * Flushes the exchange cache and document block cache into a single
      * user-role {@link ClaudeMessage} and appends it to {@code messages}.
@@ -2112,8 +2088,8 @@ public class ClaudeClient extends AIClient
      * @param messages       the messages list to append the flushed turn to
      */
     private int flushCache( List<Exchange>    exchangeCache,
-                             List<ClaudeBlock> docBlockCache,
-                             List<ClaudeMessage> messages )
+                            List<ClaudeBlock> docBlockCache,
+                            List<ClaudeMessage> messages )
     {
         if ( exchangeCache.isEmpty() && docBlockCache.isEmpty() )
             return 0;
@@ -2184,7 +2160,7 @@ public class ClaudeClient extends AIClient
      * <p>This method is only called for assistant-role exchanges (those
      * attributable to the target model). User-role exchanges are handled
      * entirely by {@link #collapseAndBridge(List)} and
-     * {@link #flushCache}.</p>
+     * {@link #flushCache(List, List, List )}.</p>
      *
      * <p>Part types handled here:</p>
      * <ul>
@@ -2273,10 +2249,10 @@ public class ClaudeClient extends AIClient
         List<ClaudeTool> tools = new ArrayList<>();
         for ( ToolDefinition td : toolDefinitions )
         {
-            if ( td.name == null || td.name.isBlank() ) continue;
+            if ( td.toolName == null || td.toolName.isBlank() ) continue;
 
             ClaudeTool tool = new ClaudeTool();
-            tool.name        = td.name;
+            tool.name        = td.getToolRef();
             tool.description = td.description;
             try
             {
