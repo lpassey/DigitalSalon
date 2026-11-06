@@ -1273,6 +1273,20 @@ public class ParticipantManager
     }
 
     /**
+     * Deletes every {@code salon_participants} row for the given Salon.
+     *
+     * @param salonId the Salon whose memberships to delete
+     * @return the number of rows deleted
+     * @throws SQLException if the database cannot be opened
+     */
+    public int deleteSalonParticipants( String salonId )
+            throws SQLException
+    {
+        SalonParticipantRecord dao = new SalonParticipantRecord( programDataDirectory );
+        return dao.executeUpdate( "DELETE FROM salon_participants WHERE salon_id = ?", salonId );
+    }
+
+    /**
      * Returns the salon membership record for the given participant in the
      * given Salon, or {@code null} if the participant is not a member.
      *

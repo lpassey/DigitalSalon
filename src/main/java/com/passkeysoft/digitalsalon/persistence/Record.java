@@ -1,6 +1,11 @@
 package com.passkeysoft.digitalsalon.persistence;
 
+import java.io.IOException;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -82,7 +87,7 @@ public abstract class Record<T extends Record<T>>
      * <p>{@link #save()} tests this value to choose between INSERT
      * ({@code -1}) and UPDATE (positive value).</p>
      */
-    protected int recordId = -1;
+    int recordId = -1;
 
     // a rare exception to the rule.
     public int getRecordId() {
@@ -218,7 +223,19 @@ public abstract class Record<T extends Record<T>>
      */
     public Connection openConnection() throws SQLException
     {
-        String url = JDBC_PREFIX + getDatabasePath().toAbsolutePath();
+        Path dbFilePath = getDatabasePath().toAbsolutePath();    // an overridden method that returns the path to the targeted database file.
+
+        // for posix systems, make sure that file permissions are set correctly
+        if (   Files.notExists( dbFilePath )
+            && FileSystems.getDefault().supportedFileAttributeViews().contains( "posix" )) try
+        {
+            Files.createFile( dbFilePath );
+            Files.setPosixFilePermissions( dbFilePath,
+                    PosixFilePermissions.fromString( "rw-rw-r--" ) );
+        }
+        catch (Exception ignore ) {}
+
+        String url = JDBC_PREFIX + dbFilePath ;
         Connection connection = DriverManager.getConnection( url );
         try ( Statement statement = connection.createStatement() )
         {

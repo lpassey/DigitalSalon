@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -366,9 +367,21 @@ public class ContributionManager
         }
         else
         {
-            record.setGroundingMetadata( toolResultJson );
-            String blobName = participantId + "_" + record.timestamp + ".grounding.txt";
-
+//            record.setGroundingMetadata( toolResultJson );
+            String blobName = participantId + "_" + record.timestamp + ".tool.json";
+            try
+            {
+                Files.writeString(
+                        record.salonPath.resolve( blobName ),
+                        toolResultJson,
+                        StandardCharsets.UTF_8 );
+                record.groundingBlobFileName = blobName;
+            }
+            catch ( IOException ex )
+            {
+                System.err.println( "WARNING: Could not write grounding metadata blob: "
+                        + blobName + " — " + ex.getMessage() );
+            }
             record.toolParameters = "";
         }
         record.setUtterance( utteranceText );
@@ -532,6 +545,44 @@ public class ContributionManager
             resolved.add( contribution );
         }
         return resolved;
+    }
+
+    /**
+     * Copies the contributions of one Salon into another Salon's
+     * database, in record_id order, as a single transaction. Each superseded
+     * contribution is copied as its final replacement, in the original's
+     * position; replacements, intermediate versions and suppressed
+     * contributions are not copied separately. Copied contributions receive
+     * new record ids in the target and are not marked superseded.
+     *
+     * @param sourceSalonId the Salon to copy from
+     * @param targetSalonId the Salon to copy into; its directory must exist
+     * @throws SQLException if a query or insert fails; nothing is committed
+     */
+    public void copyContributions( String sourceSalonId, String targetSalonId )
+            throws SQLException
+    {
+        Path targetSalonPath = salonsRootDirectory.resolve( targetSalonId );
+        ContributionRecord targetTable = new ContributionRecord( targetSalonPath );
+        try (Connection connection = targetTable.openTransactionalConnection())
+        {
+            try
+            {
+                for (ContributionRecord contribution : collapseForward( sourceSalonId ))
+                {
+                    contribution.salonPath      = targetSalonPath;
+                    contribution.recordId       = -1;
+                    contribution.supersededById = -1;
+                    contribution.save( connection );
+                }
+                connection.commit();
+            }
+            catch (SQLException e)
+            {
+                connection.rollback();
+                throw e;
+            }
+        }
     }
 
     /**

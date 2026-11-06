@@ -1,5 +1,7 @@
 package com.passkeysoft.digitalsalon.persistence;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -120,7 +122,7 @@ public class ContributionRecord extends Record<ContributionRecord>
 
     /**
      * filesystem path to the uploaded file for this contribution,
-     * within the {@link com.passkeysoft.digitalsalon.svn.FileStore}
+     * within the {@link com.passkeysoft.digitalsalon.vcs.FileStore}
      * Non-null only when this contribution includes a file upload.
      */
     public String localFilePath;
@@ -232,7 +234,7 @@ public class ContributionRecord extends Record<ContributionRecord>
      * readable by ContributionManager without exposing it to general
      * callers.</p>
      */
-    private String groundingBlobFileName;
+    String groundingBlobFileName;
 
     public String getGroundingBlobFileName() { return groundingBlobFileName; }
 
@@ -246,7 +248,7 @@ public class ContributionRecord extends Record<ContributionRecord>
      * (i.e. salonsRootDirectory/salonId). Set by the package-private
      * constructor. Used by getDatabasePath(), blob I/O, and mapRow().
      */
-    final Path salonPath;
+    protected Path salonPath;
 
 
     // -------------------------------------------------------------------------
@@ -315,6 +317,22 @@ public class ContributionRecord extends Record<ContributionRecord>
         return toolCallName != null
 //                && 0 == participantId
                 && null == responseId;
+    }
+
+    /**
+     * Get the ToolResult as a text string
+     * @return
+     */
+    public String getToolResult()
+            throws IOException
+    {
+        String json = toolParameters;
+        if (null == toolParameters || toolParameters.isBlank())
+        {
+            json = getGroundingMetadata();
+        }
+        JsonNode node = new ObjectMapper().readTree( json );
+        return node.path( "content" ).path( 0 ).path( "text" ).asText();
     }
 
     /**
@@ -633,7 +651,7 @@ public class ContributionRecord extends Record<ContributionRecord>
                 + " WHERE record_id = ?";
         // a replacement record should be hidden.
         executeUpdate( sql, 0, replacementRecordId );
-        return executeUpdate( sql, replacementRecordId, recordId );
+        return executeUpdate( sql, replacementRecordId, getRecordId() );
     }
 
 
