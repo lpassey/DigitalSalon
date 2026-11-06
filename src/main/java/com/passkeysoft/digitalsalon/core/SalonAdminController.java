@@ -33,14 +33,12 @@ import static java.util.stream.Collectors.toList;
 
 public class SalonAdminController extends BaseController
 {
-    private volatile boolean webdavAvailable = false;
+//    private volatile boolean webdavAvailable = false;
 
-    boolean isWebdavAvailable()
-    {
-        return webdavAvailable;
-    }
-
-    private OcisAdminClient ocisAdminClient = null;
+//    boolean isWebdavAvailable()
+//    {
+//        return webdavAvailable;
+//    }
 
     // ==================================
     // Constructor
@@ -51,44 +49,6 @@ public class SalonAdminController extends BaseController
             throws SQLException
     {
         super( programDataDirectory, tronConfig, smtpConfig );
-        String ocisUri = tronConfig.getProperty( "ocis.uri", "" ).strip();
-        if (!ocisUri.isBlank())
-        {
-            try
-            {
-                ocisAdminClient = new OcisAdminClient( ocisUri,
-                        tronConfig.getProperty( "ocis.admin", "" ),
-                        tronConfig.getProperty( "ocis.password", "" ) );
-            }
-            catch (URISyntaxException | GeneralSecurityException ignore)
-            {
-                return;
-            }
-            long webdavLastCheckedMillis = System.currentTimeMillis();
-            long waitTime = 5000;
-            try
-            {
-                webdavAvailable = ocisAdminClient.credentialsAreAccepted();
-                while (!webdavAvailable
-                        && System.currentTimeMillis() - webdavLastCheckedMillis < 60000)
-                {
-                    try
-                    {
-                        Thread.sleep( waitTime );
-                        waitTime = (long) Math.max( waitTime / 1.5, 500 );
-                    }
-                    catch (InterruptedException ignore)
-                    {
-                        Thread.currentThread().interrupt();
-                        break;
-                    }
-                    webdavAvailable = ocisAdminClient.credentialsAreAccepted();
-                }
-            }
-            catch (GeneralSecurityException ignore)
-            {
-            }
-        }
     }
 
     private static List<String> getFileNames( Path instructionsDir )
@@ -188,32 +148,7 @@ public class SalonAdminController extends BaseController
         String fileStoreType = ctx.formParam( "file_store_type" );
         ParticipantRecord creator = participantManager.findParticipant( participantId );
 
-        if ("webdav".equals( fileStoreType ) && null != vcsPassword && !vcsPassword.isBlank())
-        {
-            vcsUsername = ocisAdminClient.sanitizeUser( salonId + "-" + creator.participantName );
-            try
-            {
-                String clientId = ocisAdminClient.createUser( vcsUsername,
-                        creator.displayName, creator.email, vcsPassword );
-                String spaceId = ocisAdminClient.createSpace( salonId );
-                String storageUri = (ocisAdminClient.parsedOcisUri.getScheme().endsWith( "s" )
-                        ? "davs://"
-                        : "dav://")
-                        + ocisAdminClient.parsedOcisUri.getHost() + ":"
-                        + ocisAdminClient.parsedOcisUri.getPort()
-                        + "/dav/spaces/"
-                        + spaceId;
-                ocisAdminClient.addSpaceUser( spaceId, clientId, "admin" );
-                Files.writeString( salonDir.resolve( "storageUri" ), storageUri );
-            }
-            catch( IOException ex )
-            {
-                vcsUsername = null;
-                vcsPassword = null;
-                Files.createDirectories( salonDir.resolve( "files" ) );
-            }
-        }
-        else if ("subversion".equals( fileStoreType ))
+        if ("subversion".equals( fileStoreType ))
         {
             try
             {
@@ -265,7 +200,7 @@ public class SalonAdminController extends BaseController
                     ParticipantManager.SalonParticipantRecord.ROLE_ADMIN );
         }
         participantManager.updateLastAlerted( salonId, participantId,
-                Instant.now().toEpochMilli() + 900000, true );
+                Instant.now().toEpochMilli() + 10000, true );
         ctx.json( "{\"redirect\": \"/salon/" + salonId.replace( " ", "%20" ) + "/conversations\"}" );
     }
 
@@ -448,22 +383,7 @@ public class SalonAdminController extends BaseController
         {
             String storageUri = Files.readString( storageUriFile ).strip();
             List<ParticipantManager.SalonParticipantRecord> admins = participantManager.getSalonAdmins( salonId );
-            if (storageUri.startsWith( "dav://" ) || storageUri.startsWith( "davs://" ))
-            {
-                target.vcsUsername = ocisAdminClient.sanitizeUser(
-                        salonId + "-" + requester.participantName );
-                target.vcsPassword = admins.getFirst().vcsPassword;
-                String clientId = ocisAdminClient.createUser( target.vcsUsername,
-                        requester.displayName, requester.email, target.vcsPassword );
-                int idIndex = storageUri.indexOf( "/dav/spaces/" ) + 12;
-                String spaceId = storageUri.substring( idIndex, idIndex + 73 );
-                ocisAdminClient.addSpaceUser( spaceId, clientId, "admin" );
-                welcome += "\n\nYou may access the Salon's WebDAV file repository using the username: "
-                        + target.vcsUsername
-                        + ((null == target.vcsPassword || target.vcsPassword.isBlank())
-                        ? "." : " and the password: " + target.vcsPassword + ".");
-            }
-            else if (storageUri.startsWith( "svn://" ) || storageUri.startsWith( "file:///" ))
+            if (storageUri.startsWith( "svn://" ) || storageUri.startsWith( "file:///" ))
             {
                 target.vcsUsername = requester.participantName;
                 target.vcsPassword = admins.getFirst().vcsPassword;
