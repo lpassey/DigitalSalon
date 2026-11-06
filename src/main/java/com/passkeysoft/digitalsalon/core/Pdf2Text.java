@@ -13,13 +13,14 @@ public class Pdf2Text
         Properties props = new Properties();
         Path tempFile = null;
         String content = "";
-        String transformer = "";
+        String transformer = null;
         try
         {
-            transformer = DigitalSalon.mcpConfig.getProperty( "tools.kreuzberg" );
+            if (null != DigitalSalon.mcpConfig)
+                transformer = DigitalSalon.mcpConfig.getProperty( "tools.kreuzberg" );
             if (null == transformer)
             {
-                props.load( DigitalSalon.class.getClassLoader()
+                props.load( Pdf2Text.class.getClassLoader()
                         .getResourceAsStream( "mcp.properties" ) );
                 transformer = props.getProperty( "tools.kreuzberg" );
             }
