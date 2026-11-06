@@ -1,9 +1,11 @@
 package com.passkeysoft.digitalsalon.dto;
 
+import com.passkeysoft.digitalsalon.ui.Tron;
+
 /**
  * Wire format for a single contribution delivered to the browser via SSE.
  *
- * <p>Constructed by {@link com.passkeysoft.digitalsalon.core.Tron} from
+ * <p>Constructed by {@link Tron} from
  * an {@link Acknowledgement}, with display name resolved and any fields
  * not needed by the client omitted.</p>
  *
@@ -27,7 +29,7 @@ public class ContributionEvent
 
     /**
      * The contribution body as HTML. Markdown has been converted to HTML
-     * by {@link com.passkeysoft.digitalsalon.core.Tron#md2html(String)}
+     * by {@link Tron#md2html(String)}
      * at serialization time.
      */
     public final String full_content;
