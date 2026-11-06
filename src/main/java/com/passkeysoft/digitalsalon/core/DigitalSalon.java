@@ -6,7 +6,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.time.ZonedDateTime;
 import java.util.Properties;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 
 /**
@@ -49,6 +54,54 @@ public class DigitalSalon
     static Properties mcpConfig;
 
     /**
+     * Schedules the nightly activity alert: the first run at the next 2 a.m.
+     * server local time, then every 24 hours. The alert thread is a daemon,
+     * like the MCP thread, so it never keeps the JVM alive.
+     *
+     * <p>Nothing is scheduled when {@code smtp.host} is not configured.
+     * {@link Mailer} would silently skip every send, and the alerter would
+     * still advance every watermark, so alerts would be consumed without
+     * anyone being told.</p>
+     *
+     * @param tron           supplies the shared managers, the mailer and tron.properties
+     * @param programDataDir the program data directory
+     * @param smtpConfig     the loaded smtp.properties, possibly empty
+     */
+    private static void startActivityAlerts( Tron tron, Path programDataDir, Properties smtpConfig )
+    {
+        String smtpHost = smtpConfig.getProperty( "smtp.host" );
+        if (null == smtpHost || smtpHost.isBlank())
+        {
+            log.warning( "smtp.host is not configured; activity alert emails are disabled." );
+            return;
+        }
+        String publicUrl = tron.tronConfig.getProperty( "tron.public.url",
+                "http://localhost:8080/" );
+        if (!publicUrl.endsWith( "/" ))
+            publicUrl += "/";
+
+        ActivityAlerter alerter = new ActivityAlerter( programDataDir, tron.participantManager,
+                tron.contributionManager, tron.mailer, publicUrl + "salons" );
+
+        ZonedDateTime now = ZonedDateTime.now();
+        ZonedDateTime nextRun = now.toLocalDate().atTime( 2, 0 ).atZone( now.getZone() );
+        if (!nextRun.isAfter( now ))
+            nextRun = nextRun.plusDays( 1 );
+
+        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor( task ->
+        {
+            Thread alertThread = new Thread( task, "activity-alerter" );
+            alertThread.setDaemon( true );
+            return alertThread;
+        } );
+        scheduler.scheduleAtFixedRate( alerter::alert,
+                Duration.between( now, nextRun ).toMillis(), // initial delay: wait for the next 2 a.m.
+                TimeUnit.DAYS.toMillis( 1 ),        // period: every 24 hours after that
+                TimeUnit.MILLISECONDS );
+        log.info( "Activity alerts scheduled; first run at " + nextRun + "." );
+    }
+
+    /**
      * Application entry point.
      *
      * @param args  Command-line arguments. Currently unused; configuration
@@ -76,6 +129,7 @@ public class DigitalSalon
         if (null == dir || dir.isBlank() )
             dir = ".";
         Path programDataDir = Path.of( dir );
+
         Tron tron = new Tron(  programDataDir, configPath, smtpConfig );
 
         MasterControlProgram mcp = new MasterControlProgram(
@@ -91,7 +145,17 @@ public class DigitalSalon
         log.info( "MCP service thread started." );
 
         tron.start();
-
+        try
+        {
+            startActivityAlerts( tron, programDataDir, smtpConfig );
+        }
+        catch (Exception ignore)
+        {
+            // Inability to start alerting is a non-fatal error.
+            // Log an error to keep Claude happy, even though it will
+            // never be looked at.
+            log.warning( "Unable to start scheduler: " + ignore.getMessage() );
+        }
         log.info( "Digital Salon is running." );
     }
 
