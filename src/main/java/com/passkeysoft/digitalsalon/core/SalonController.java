@@ -1,6 +1,7 @@
 package com.passkeysoft.digitalsalon.core;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.passkeysoft.digitalsalon.api.MimeTypeDetector;
 import com.passkeysoft.digitalsalon.dto.Acknowledgement;
 import com.passkeysoft.digitalsalon.dto.Submission;
@@ -11,7 +12,6 @@ import com.passkeysoft.digitalsalon.persistence.ParticipantManager.SalonParticip
 import com.passkeysoft.digitalsalon.persistence.ParticipantRecord;
 import com.passkeysoft.digitalsalon.persistence.ToolDefinitionManager;
 import com.passkeysoft.digitalsalon.svn.FileStore;
-import com.passkeysoft.digitalsalon.svn.SvnAdmin.*;
 import io.javalin.http.Context;
 import io.javalin.http.HttpStatus;
 import io.javalin.http.sse.SseClient;
@@ -22,20 +22,19 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
-import java.util.function.BooleanSupplier;
 import java.util.logging.Level;
 
 import static com.vladsch.flexmark.util.sequence.Escaping.escapeHtml;
 
 public class SalonController extends BaseController
 {
-    private final BooleanSupplier webdavAvailable;
     private List<String> ctr;
 
     static class SavePayload
@@ -64,16 +63,22 @@ public class SalonController extends BaseController
         public String apiKey;
     }
 
+    record PreferencesPayload( List<AlertPreference> alerts )
+    {
+    }
+
+    record AlertPreference( String  salonId, Boolean enabled )    // Boolean, not boolean: a missing value must not read as "opt out"
+    {}
+
     // ==================================
     // Constructor
     //===================================
 
     public SalonController(  Path programDataDirectory,
-            Properties tronConfig, Properties smtpConfig, BooleanSupplier isWebDavAvailable  )
+            Properties tronConfig, Properties smtpConfig )
             throws SQLException
     {
         super( programDataDirectory, tronConfig, smtpConfig );
-        this.webdavAvailable = isWebDavAvailable;
     }
 
     // -------------------------------------------------------------------------
@@ -206,81 +211,118 @@ public class SalonController extends BaseController
     </div>
     """;
 
+        StringBuilder salonPrefs = new StringBuilder();
+        if (null != participantId)
+        {
+            for (SalonParticipantRecord membership : participantManager.getSalonsForParticipant( participantId ))
+            {
+                if (   Files.exists( salonsRoot.resolve( membership.salonId ) )
+                    && SalonParticipantRecord.ROLE_PARTICIPANT.equals( membership.role ))
+                {
+                   boolean alertsOn = 0 != membership.lastAlerted;
+                    salonPrefs.append( "<li><label style=\"font-weight:normal\">" )
+                            .append( "<input type=\"checkbox\" autocomplete=\"off\" data-salon-id=\"" )
+                            .append( escapeHtml( membership.salonId, true ) )
+                            .append( "\" data-original=\"" ).append( alertsOn ).append( "\"" )
+                            .append( alertsOn ? " checked" : "" )
+                            .append( "> <strong>" ).append( escapeHtml( membership.salonId, true ) )
+                            .append( "</strong></label></li>\n" );
+                }
+            }
+        }
+        String prefsList = salonPrefs.isEmpty()
+                ? "<p>None of your Salons have an editable alert setting.</p>"
+                : "<ul style=\"list-style:none; padding:0; margin:0;\">\n" + salonPrefs + "</ul>";
+
          // Hydrate placeholders
         String html = template
                 .replace( "%DISPLAY_NAME%", displayName )
                 .replace( "%SALON_LIST%", salonList.toString() )
                 .replace( "%USER_PROFILE%", userProfile
                 .replace( "%CLIENT_CLASSES%", classes ))
-                .replace( "%WEBDAV_HIDDEN%", webdavAvailable.getAsBoolean() ? "" : "hidden" )
+                .replace( "%SALON_PREFS%", prefsList )
                 .replace( "%SALON_SCRIPTS%", scripts );
 
        ctx.html( html );
     }
 
     /**
-     * Handles POST /salon/{salonId}/join.
+     * Handles POST /salon/preferences.
      *
-     * <p>Records a pending {@code salon_participants} row for the
-     * requesting participant and emails every Salon admin. The request
-     * sits in {@link SalonParticipantRecord#ROLE_PENDING} until an admin
-     * approves it via {@link SalonAdminController#handlePostApproveParticipant} or rejects it
-     * via {@link SalonAdminController#handlePostRemoveParticipant} from the Salon
-     * Administration dialog.</p>
+     * <p>Saves the caller's alert setting for each Salon named in the
+     * request body, {@code {"alerts":[{"salonId":"...","enabled":true}, ...]}}.
+     * Only the caller's own rows are touched: the participant is taken from
+     * the session, never from the request. The Salon Preferences dialog
+     * sends only the entries the user changed.</p>
+     *
+     * <p>Disabling writes zero, which {@code ActivityAlerter} treats as
+     * never alert. Enabling writes the current time, so the participant is
+     * alerted only about contributions made from now on, not about the
+     * Salon's backlog. Both writes use {@code overwrite = true}: the user's
+     * explicit choice always wins, including moving a row off zero.</p>
+     *
+     * <p>The entries are applied independently. If one fails, the others
+     * are still saved, and the response lists the Salons that were not.
+     * Resending the same request is safe, since the writes are
+     * idempotent.</p>
+     *
+     * <p>The role of the caller in each Salon is not checked here. The
+     * dialog lists only Salons where the caller is a participant.</p>
      *
      * @param ctx the Javalin request/response context
      */
-    void handlePostJoin( Context ctx )
+    void handlePostPreferences( Context ctx )
     {
-        String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
-
         Integer participantId = resolveParticipantId( ctx );
         if (null == participantId)
+        {
+            ctx.json( "{\"success\":false,\"message\":\"Not logged in\"}" );
             return;
+        }
+
+        PreferencesPayload payload;
         try
         {
-            ParticipantRecord participant = participantManager.findParticipant( participantId );
-            if (null == participant)
-                return;
+            payload = ctx.bodyAsClass( PreferencesPayload.class );
+        }
+        catch (RuntimeException e)
+        {
+            // Javalin reports a body that is not valid JSON, or does not fit
+            // the payload class, as a runtime exception.
+            ctx.json( "{\"success\":false,\"message\":\"Unreadable request\"}" );
+            return;
+        }
+        if (null == payload.alerts)
+        {
+            ctx.json( "{\"success\":true}" );
+            return;
+        }
 
-            log.info( "handlePostJoin: participant " + participantId
-                    + " asked to join salon '" + salonId + "'" );
-            participantManager.addSalonParticipant( salonId, participantId, null, null,
-                    SalonParticipantRecord.ROLE_PENDING );
-            participantManager.updateLastAlerted( salonId, participantId,
-                    Instant.now().toEpochMilli() + 900000, true );
-
-            List<SalonParticipantRecord> admins = participantManager.getSalonAdmins(
-                    salonId );
-            if (!admins.isEmpty())
+        long nowMillis = Instant.now().toEpochMilli();
+        List<String> failedSalonIds = new ArrayList<>();
+        for (AlertPreference alert : payload.alerts)
+        {
+            if (null == alert.salonId || null == alert.enabled)
+                continue;
+            try
             {
-                for (SalonParticipantRecord adminRec : admins)
-                {
-                    // Send email to all salon admins.
-                    ParticipantRecord admin = participantManager.findParticipant(
-                            adminRec.participantId );
-                    try
-                    {
-                        mailer.sendEmail( admin.email, "New join request for " + salonId,
-                                participant.displayName + " (" + participantId + ") at "
-                                + participant.email + " has requested to join " + salonId + "." );
-                    }
-                    catch (MessagingException e)
-                    {
-                        // Our SMTP configuration or network is at fault, not the
-                        // registrant. Keep the registration; make the failure loud
-                        // for the operator since the participant has no way to know
-                        // their code never arrived.
-                        log.log( Level.SEVERE, "handlePostJoin: failed to notify admin "
-                                + admin.displayName + " could not be sent due to a mail "
-                                +  " of join request from participant "
-                                + participantId, e );
-                    }
-                }
+                participantManager.updateLastAlerted( alert.salonId, participantId,
+                        alert.enabled ? nowMillis : 0, true );
+            }
+            catch (SQLException e)
+            {
+                log.log( Level.WARNING, "handlePostPreferences: could not save the alert setting for "
+                        + "participant " + participantId + " in salon '" + alert.salonId + "'", e );
+                failedSalonIds.add( alert.salonId );
             }
         }
-        catch (SQLException ignore) {}
-        ctx.result( "Thank you for your interest, we'll get back to you shortly." );
+
+        if (failedSalonIds.isEmpty())
+            ctx.json( "{\"success\":true}" );
+        else
+            ctx.json( Map.of( "success", false,
+                    "message", "Could not save the alert setting for: "
+                            + String.join( ", ", failedSalonIds ) ) );
     }
 
 
@@ -328,7 +370,7 @@ public class SalonController extends BaseController
         if (isAdmin || isParticipant) try
         {
             participantManager.updateLastAlerted( salonId, participantId,
-                    Instant.now().toEpochMilli() + 900000, false );
+                    Instant.now().toEpochMilli() + 10000, false );
         } catch (Exception ignore) {}   // Inability to set last alerted is a minor problem
 
         // Read short description from .salon/short-description.html
@@ -517,6 +559,79 @@ public class SalonController extends BaseController
         ctx.status( HttpStatus.OK );
     }
 
+    /**
+     * Handles POST /salon/{salonId}/join.
+     *
+     * <p>Records a pending {@code salon_participants} row for the
+     * requesting participant and emails every Salon admin. The request
+     * sits in {@link SalonParticipantRecord#ROLE_PENDING} until an admin
+     * approves it via {@link SalonAdminController#handlePostApproveParticipant} or rejects it
+     * via {@link SalonAdminController#handlePostRemoveParticipant} from the Salon
+     * Administration dialog.</p>
+     *
+     * @param ctx the Javalin request/response context
+     */
+    void handlePostJoin( Context ctx )
+    {
+        String salonId = ctx.pathParam( "salonId" ).replace( '+', ' ' );
+
+        Integer participantId = resolveParticipantId( ctx );
+        if (null == participantId)
+            return;
+        try
+        {
+            ParticipantRecord participant = participantManager.findParticipant( participantId );
+            if (null == participant)
+                return;
+
+            log.info( "handlePostJoin: participant " + participantId
+                    + " asked to join salon '" + salonId + "'" );
+            participantManager.addSalonParticipant( salonId, participantId, null, null,
+                    SalonParticipantRecord.ROLE_PENDING );
+            participantManager.updateLastAlerted( salonId, participantId,
+                    Instant.now().toEpochMilli() + 10000, true );
+
+            List<SalonParticipantRecord> admins = participantManager.getSalonAdmins(
+                    salonId );
+            if (!admins.isEmpty())
+            {
+                for (SalonParticipantRecord adminRec : admins)
+                {
+                    // Send email to all salon admins.
+                    ParticipantRecord admin = participantManager.findParticipant(
+                            adminRec.participantId );
+                    try
+                    {
+                        mailer.sendEmail( admin.email, "New join request for " + salonId,
+                                participant.displayName + " (" + participantId + ") at "
+                                        + participant.email + " has requested to join " + salonId + "." );
+                    }
+                    catch (MessagingException e)
+                    {
+                        // Our SMTP configuration or network is at fault, not the
+                        // registrant. Keep the registration; make the failure loud
+                        // for the operator since the participant has no way to know
+                        // their code never arrived.
+                        log.log( Level.SEVERE, "handlePostJoin: failed to notify admin "
+                                + admin.displayName + " could not be sent due to a mail "
+                                +  " of join request from participant "
+                                + participantId, e );
+                    }
+                }
+            }
+        }
+        catch (SQLException ignore) {}
+        ctx.result( "Thank you for your interest, we'll get back to you shortly." );
+    }
+
+
+
+    /**
+     * Handles POST /salon/{salonId}/contribution/{recordId}/retry
+     *
+     * @param ctx  the Javalin request/response context
+     * @throws SQLException When SQLite isn't responding
+     */
     void handlePostRetryContribution( Context ctx )
             throws SQLException
     {
@@ -534,7 +649,8 @@ public class SalonController extends BaseController
         {
             String modelName = getModelName( contribution.participantId );
             Submission submission = new Submission( salonId, participantId, null,
-                    null, modelName, null, List.of(), null );
+                    null, modelName, null,  // not branching
+                    null, List.of(), null );
             int queueDepth = queuer.submit( submission );
             ctx.json( "{\"success\":true,\"queue_depth\":" + queueDepth + "}" );
         }
@@ -593,7 +709,18 @@ public class SalonController extends BaseController
         try (FileStore store = FileStore.build( salonDir, participant.vcsUsername, participant.vcsPassword ))
         {
             assert store != null;
-            List<String> files = store.listFiles();
+//            List<FileStore.FileEntry> files = store.listFiles();
+            List<ObjectNode> files = store.listFiles().stream().map( entry -> {
+                ObjectNode node = objectMapper.createObjectNode()
+                        .put( "name", entry.name() )
+                        .put( "sizeBytes", entry.sizeBytes() )
+                        .put( "lastModified", null == entry.lastModified()
+                                ? null
+                                : entry.lastModified().truncatedTo(
+                                ChronoUnit.SECONDS ).toString() );
+                return node;
+            } ).toList();
+
             ctx.json( objectMapper.writeValueAsString( files ) );
         }
     }
@@ -704,6 +831,7 @@ public class SalonController extends BaseController
                 connectionId,
                 utterance,
                 modelId,
+                ctx.formParam( "branch" ),
                 fileNames.isEmpty() ? null : fileNames,
                 toolIds,
                 null );   // customInstruction — TODO: wire up instruction dialog
@@ -712,6 +840,16 @@ public class SalonController extends BaseController
         ctx.json( "{\"queue_depth\": " + queueDepth + "}" );
     }
 
+
+    /**
+     * Handles POST /salon/{salonId}/transcript
+     *
+     * A participant calls this endpoint to request a transcript. This method
+     * does not actually create the transcript, but sends an email to the
+     * Salon admin to generate a transcript on his/her behalf.
+     *
+     * @param ctx  the Javalin request/response context
+     */
     void handlePostRequestTranscript( Context ctx )
     {
         ParticipantManager.SalonParticipantRecord caller = getCaller( ctx );
@@ -751,21 +889,4 @@ public class SalonController extends BaseController
         else
             ctx.json( "{\"success\":false,\"message\":\"No participant was found\"}" );
     }
-
-
-    /**
-     * Writes {@code content} to {@code target}, creating any missing parent
-     * directories first. Shared by every handler that persists text content
-     * under the salons directory tree.
-     *
-     * @param target  the file to write
-     * @param content the text to write
-     * @throws IOException if the write fails
-     */
-    private void saveFile( Path target, String content ) throws IOException
-    {
-        Files.createDirectories( target.getParent() );
-        Files.writeString( target, content );
-    }
-
 }
