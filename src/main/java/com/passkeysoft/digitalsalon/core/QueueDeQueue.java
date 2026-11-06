@@ -6,46 +6,41 @@ import com.passkeysoft.digitalsalon.dto.Submission;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import org.eclipse.jetty.security.UserStore;
 
 /**
- * Mediates between the HTTP layer ({@link Tron}) and the service layer
- * ({@link MasterControlProgram}), decoupling the two entirely.
- *
- * <p>Neither Tron nor MCP holds a reference to the other. Any caller
- * that can reach {@link #submit(Submission)} and provide a
- * {@link Broadcaster} implementation can participate in the Digital
- * Salon — HTTP, CLI, or any other transport.</p>
- *
- * <p>For MVP, {@link #submit(Submission)} calls
- * {@link MasterControlProgram#processSubmission(Submission)} directly
- * on the calling thread. The {@link java.util.concurrent.BlockingQueue}
- * and service thread that replace this synchronous call are added in a
- * later iteration without touching Tron or MCP.</p>
+ * Mediates messages between the user layer (e.g. {@link Tron}) and
+ * the service layer ({@link MasterControlProgram}).
  *
  * <p>Construction order in {@link DigitalSalon}:
  * <ol>
- *   <li>Construct {@link Tron}</li>
  *   <li>Construct {@link MasterControlProgram}</li>
- *   <li>Construct {@link QueueDeQueue}{@code (tron, mcp)}</li>
- *   <li>Call {@link Tron#setQueue(QueueDeQueue)}</li>
- *   <li>Call {@link MasterControlProgram#setQueue(QueueDeQueue)}</l->
- *   <li>Construct {@link QueueDeQueue}{@code (capacity, tron, mcp)}</li>
+ *   <li>Construct a {@link UserFacade}</li>
+ *   <li>Construct {@link QueueDeQueue}{@code (capacity, facade, mcp)}, which calls
+ *   <ol>
+ *   <li>{@link UserFacade#setQueue(QueueDeQueue)}</li>
+ *   <li>{@link MasterControlProgram#setQueue(QueueDeQueue)}</li>
+ *   </ol></li>
  *   <li>Start the MCP service thread ({@code new Thread(mcp, "mcp-service").start()})</li>
- *   <li>Call {@link Tron#start()}</li>
+ *   <li>Start the UserFacade</li>
  * </ol>
  * </p>
  */
 public class QueueDeQueue implements Broadcaster
 {
-    /** The HTTP layer broadcaster — the actual SSE push implementation. */
-    private final TronFacade tron;
+    /** The user layer broadcaster — broadcasts messages to connected
+     *  user interfaces. Holds a reference to this instance.
+     */
+    private final UserFacade facade;
 
-    /** The service layer — owns contribution persistence and LLM dispatch. */
+    /** The service layer — owns contribution persistence and LLM dispatch.
+     *  Holds a reference to this instance.
+     */
     private final MasterControlProgram mcp;
 
     /**
-     * Bounded submission queue. Submissions are placed here by HTTP handler
-     * threads via {@link #submit} and drained by the MCP service thread via
+     * Bounded submission queue. Submissions are placed here by the UserFacade
+     * thread via {@link #submit} and drained by the MCP service thread via
      * {@link #getSubmission}.
      */
     private final BlockingQueue<Submission> queue;
@@ -55,20 +50,21 @@ public class QueueDeQueue implements Broadcaster
     // -------------------------------------------------------------------------
 
     /**
-     * Constructs a QueueDeQueue wiring Tron and MCP together.
+     * Constructs a QueueDeQueue object, wiring a Facade and MCP together
+     * by calling {@code setQueue()} on each object
      *
      * @param capacity the maximum number of pending submissions the queue will
      *                 hold; submissions offered when the queue is full are
      *                 rejected immediately
-     * @param tron the Tron instance that implements the SSE broadcast
+     * @param facade the UserFacade instance that implements the broadcast function
      * @param mcp  the MasterControlProgram that processes submissions
      */
-    public QueueDeQueue( int capacity, TronFacade tron, MasterControlProgram mcp )
+    public QueueDeQueue( int capacity, UserFacade facade, MasterControlProgram mcp )
     {
-        this.tron = tron;
+        this.facade = facade;
         this.mcp  = mcp;
         this.queue = new LinkedBlockingQueue<>( capacity );
-        tron.setQueue( this );
+        facade.setQueue( this );
         mcp.setQueue( this );
     }
 
@@ -78,52 +74,51 @@ public class QueueDeQueue implements Broadcaster
 
     /**
      * Delivers acknowledgements to all logged-in participants by delegating
-     * to {@link Tron#broadcast(List)}.
+     * to {@link UserFacade#broadcast(List)}.
      *
      * @param acks the acknowledgements to broadcast
      */
     @Override
     public void broadcast( List<Acknowledgement> acks )
     {
-        tron.broadcast( acks );
+        facade.broadcast( acks );
     }
 
     @Override
-    public void sendError( String salonId, int participantId, String connectionId, String message )
+    public void sendError( String connectionId, String message )
     {
-        tron.sendError( salonId, participantId, connectionId, message );
+        facade.sendError( connectionId, message );
     }
 
     @Override
     public void setDone( String connectionId )
     {
-        tron.setDone( connectionId );
+        facade.setDone( connectionId );
     }
+
+    @Override
+    public void setRedirect( String connectionId, String salonId, int waiter )
+    {
+        facade.setRedirect( connectionId, salonId, waiter );
+    }
+
     // -------------------------------------------------------------------------
     // Submit
     // -------------------------------------------------------------------------
 
     /**
-     * Accepts a submission from the HTTP layer and arranges for it to be
-     * processed by the MCP.
-     *
-     * <p>For MVP, calls {@link MasterControlProgram#processSubmission(Submission)}
-     * directly on the calling thread. The queue depth returned is always 0
-     * until the {@link java.util.concurrent.BlockingQueue} is implemented.</p>
-     *
-     * <p>TODO: replace direct call with {@code BlockingQueue.put(submission)}
-     * and implement a service thread that calls
-     * {@link #getSubmission()} in a loop.</p>
+     * Accepts a submission from the user layer and arranges for it to be
+     * processed by the MCP, by placing the submission in the incoming
+     * submission queue.
      *
      * @param submission the submission to process
-     * @return the current queue depth; always 0 for MVP
+     * @return the current queue depth, or -1 if the server is busy or the queue is full
      */
     public int submit( Submission submission )
     {
         if ( !queue.offer( submission ) )
         {
-            tron.sendError( submission.salonId, submission.participantId,
-                    submission.connectionId,
+            facade.sendError( submission.connectionId,
                     "Server is busy — please try again in a moment." );
             return -1;
         }
