@@ -9,6 +9,7 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.SerializerProvider;
@@ -808,26 +809,50 @@ public class GeminiClient extends AIClient
                         toolCall = tc;
                     }
                 }
-                GeminiPart redacted = null;
-                if (null != toolCall)
+//                GeminiPart redacted = null;
+                // This assistant message is either a tool call or an
+                // assistant message after a tool result.
+                if (null != toolCall && null != toolResult)
                 {
-                    // This assistant message is either a tool call or an
-                    // assistant message after a tool result.
-                    if (null != toolResult)
-                    {
-                        // A result of a gemini text output call immediately following
-                        // a tool call response pair. Add a text part to the list of parts.
-                        redacted = new GeminiPart(
-                                "This text is a result of a function call that has been redacted." );
-                        hasRedacted = true;
-
+//                    if (null != toolResult && null != toolResult.contentParts && !toolResult.contentParts.isEmpty())
+//                    {
+//                        // A result of a gemini text output call immediately following
+//                        // a tool call response pair. Add a text part to the list of parts.
+//                        redacted = new GeminiPart( formatAsMessage( part )
+//                                "This text is a result of a function call that has been redacted." );
+//                        hasRedacted = true;
+//
                         toolCall = null;
-                        toolResult = null;
-                    }
-                }
+//                        toolResult = null;
+//                    }
+               }
                 if (null == toolCall) // not a tool call part.
                 {
-                    List<GeminiPart> parts = buildGeminiParts( exchange, redacted );
+                     // Is there an unrecorded tool result? If so, add it to this list as grounding data
+                    AiResponsePart extra = null;
+                    if (null != toolResult)
+                    {
+                        String grounding = toolResult.resultJson;
+                        try
+                        {
+                            JsonNode trNode = MAPPER.readTree( grounding );
+                            grounding = trNode.path( "content" ).path( 0 ).path( "text" ).asText();
+                        }
+                        catch (JsonMappingException ignore)
+                        { }
+                        catch (JsonProcessingException e)
+                        {
+                            throw new RuntimeException( e );
+                        }
+                        Part refPart = exchange.parts.getFirst();
+                            extra = new AiResponsePart( refPart.participantId,
+                                    refPart.participantName, refPart.timestamp,
+                                    refPart.contributionId, grounding,
+                                    refPart.participantId, null, null, null );
+                            extra.setGrounding();
+                    }
+                    List<GeminiPart> parts = buildGeminiParts( exchange, extra );
+                    toolResult = null;
                     if (!parts.isEmpty())
                         contents.add(
                                 new GeminiContent( ROLE.assistant, new ArrayList<>( parts ) ) );
@@ -1383,12 +1408,12 @@ code JSON
      * @param exchange the model-role Exchange to translate
      * @return list of GeminiParts, possibly empty
      */
-    private List<GeminiPart> buildGeminiParts( Exchange exchange, GeminiPart extra )
+    private List<GeminiPart> buildGeminiParts( Exchange exchange, Part extra ) // , GeminiPart extra )
     {
         List<GeminiPart> geminiParts = new ArrayList<>();
-        if ( null != extra && extra.text != null && !extra.text.isBlank())
+        if ( null != extra )
         {
-            geminiParts.add( extra );
+            geminiParts.add( new GeminiPart( formatAsMessage( extra )));
         }
         for (Part part : exchange.parts )
         {
