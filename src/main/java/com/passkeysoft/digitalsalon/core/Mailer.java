@@ -16,9 +16,15 @@ import jakarta.mail.internet.MimeMessage;
 
 import jakarta.mail.util.ByteArrayDataSource;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
 import java.util.Properties;
+import java.util.logging.FileHandler;
+import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.logging.SimpleFormatter;
 
 /**
  * Sends outbound registration email for the Digital Salon.
@@ -61,6 +67,42 @@ import java.util.logging.Logger;
 public class Mailer
 {
     private static final Logger log = Logger.getLogger( Mailer.class.getName() );
+    private static final Logger MAIL_LOG = createMailLog();
+
+    /**
+     * Creates the outgoing-mail log: one line per message, written to {data-dir}/logs/mail.N.log,
+     * rotated at 1 MB across five files, and kept out of the service's general log.
+     */
+    private static Logger createMailLog()
+    {
+        Logger mailLog = Logger.getLogger( "digitalsalon.mail" );
+        mailLog.setUseParentHandlers( false );
+        try
+        {
+            Path logDirectory = Path.of( System.getProperty( "data-dir", "." ), "logs" );
+            Files.createDirectories( logDirectory );
+            FileHandler handler = new FileHandler(
+                    logDirectory.resolve( "mail.%g.log" ).toString(), 1_000_000, 5, true );
+            handler.setFormatter( new SimpleFormatter()
+            {
+                @Override
+                public String format( LogRecord entry )
+                {
+                    return entry.getInstant().truncatedTo( ChronoUnit.SECONDS ) + " " + entry.getLevel()
+                            + " " + formatMessage( entry )
+                            + (null == entry.getThrown() ? "" : " | " + entry.getThrown())
+                            + System.lineSeparator();
+                }
+            } );
+            mailLog.addHandler( handler );
+        }
+        catch (IOException unwritable)
+        {
+            // Fall back to the service log rather than lose the entries.
+            mailLog.setUseParentHandlers( true );
+        }
+        return mailLog;
+    }
 
     private final boolean configured;
     private final Session session;
@@ -151,6 +193,13 @@ public class Mailer
         message.setText( body );
 
         Transport.send( message );
+        try
+        {
+        MAIL_LOG.info( "SENT to=" + Arrays.toString( message.getAllRecipients() )
+                + " subject=\"" + message.getSubject()
+                +  "\n\n" + message.getContent().toString() );
+        }
+        catch (IOException ignore ) {}
     }
 
     /**
