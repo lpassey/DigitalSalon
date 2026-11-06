@@ -4,18 +4,7 @@ import com.passkeysoft.digitalsalon.dto.Acknowledgement;
 import java.util.List;
 
 /**
- * Delivers Acknowledgements to logged-in human participants in a Salon.
- *
- * <p>The MCP holds a reference to a {@code Broadcaster} implementation
- * and calls {@link #broadcast} after each conversation-visible contribution
- * is persisted. The MCP never implements this interface itself.</p>
- *
- * <p>Proposed implementations:</p>
- * <ul>
- *   <li><strong>Tron</strong> — delivers Acknowledgements to logged-in
- *       participants via WebSocket (transport TBD).</li>
- *   <li><strong>CLI</strong> — prints the Acknowledgement to stdout.</li>
- * </ul>
+ * Delivers messages to logged-in human participants in a Salon.
  *
  * <p>The broadcast contract is fire-and-forget from the MCP's perspective.
  * The MCP calls {@code broadcast()} and considers its responsibility
@@ -32,7 +21,9 @@ public interface Broadcaster
      */
     void broadcast( List<Acknowledgement> acknowledgements );
 
-    void sendError( String salonId, int participantId, String connectionId, String message );
+    void sendError( String connectionId, String message );
 
     void setDone( String connectionId );
+
+    void setRedirect( String connectionId, String salonId, int waiter );
 }
