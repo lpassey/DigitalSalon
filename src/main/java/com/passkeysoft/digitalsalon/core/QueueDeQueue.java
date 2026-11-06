@@ -3,10 +3,10 @@ package com.passkeysoft.digitalsalon.core;
 import com.passkeysoft.digitalsalon.dto.Acknowledgement;
 import com.passkeysoft.digitalsalon.dto.Submission;
 
+import com.passkeysoft.digitalsalon.ui.Tron;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
-import org.eclipse.jetty.security.UserStore;
 
 /**
  * Mediates messages between the user layer (e.g. {@link Tron}) and
