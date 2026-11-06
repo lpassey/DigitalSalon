@@ -38,7 +38,12 @@ public class Submission
      * The natural language text of the contribution. May be null if
      * this is a file-only submission.
      */
-    public final String utterance;
+    public String utterance;
+
+    /**
+     * This submission contains a request to create a new Salon branch
+     */
+    public String newBranch;
 
     /**
      * The model to invoke after persisting this contribution. Null if
@@ -77,6 +82,7 @@ public class Submission
                               String connectionId,
                               String utterance,
                               String modelName,
+                              String newBranch,
                               List<String> fileNames,
                               List<Integer> toolIds,
                               String customInstruction )
@@ -85,6 +91,7 @@ public class Submission
         this.participantId     = participantId;
         this.connectionId      = connectionId;
         this.utterance         = utterance;
+        this.newBranch         = newBranch;
         this.modelId           = modelName;
         this.fileNames         = fileNames;
         this.toolIds = toolIds;
