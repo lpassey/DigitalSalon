@@ -1,5 +1,6 @@
 package com.passkeysoft.digitalsalon.persistence;
 
+import com.passkeysoft.digitalsalon.dto.VcsUser;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -892,6 +894,7 @@ public class ParticipantManager
 
         final Path programDataDirectory;
 
+        // constructor
         SalonParticipantRecord( Path programDataDirectory )
         {
             this.programDataDirectory = programDataDirectory;
@@ -992,6 +995,14 @@ public class ParticipantManager
             record.joinedAt        = resultSet.getLong(   "joined_at" );
             record.lastAlerted     = resultSet.getLong(   "last_alerted" );
             return record;
+        }
+
+        public VcsUser getVcsDetails()
+                throws SQLException
+        {
+            ParticipantRecord dao = new ParticipantRecord( programDataDirectory );
+            Optional<ParticipantRecord> participant = dao.findById( participantId );
+            return new VcsUser( participant.get().displayName, vcsUsername, vcsPassword );
         }
     }
 

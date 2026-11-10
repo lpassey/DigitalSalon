@@ -2,6 +2,7 @@ package com.passkeysoft.digitalsalon.persistence;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.passkeysoft.digitalsalon.vcs.IFileStore;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -122,7 +123,7 @@ public class ContributionRecord extends Record<ContributionRecord>
 
     /**
      * filesystem path to the uploaded file for this contribution,
-     * within the {@link com.passkeysoft.digitalsalon.vcs.FileStore}
+     * within the {@link IFileStore}
      * Non-null only when this contribution includes a file upload.
      */
     public String localFilePath;
