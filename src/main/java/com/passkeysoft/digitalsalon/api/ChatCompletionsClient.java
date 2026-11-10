@@ -6,7 +6,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.passkeysoft.digitalsalon.dto.*;
-import com.passkeysoft.digitalsalon.svn.FileStore;
+import com.passkeysoft.digitalsalon.vcs.IFileStore;
 
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -592,7 +592,7 @@ public class ChatCompletionsClient extends AIClient
             String           modelId,
             int              modelParticipantId,
             String           apiKey,
-            FileStore        fileStore )
+            IFileStore fileStore )
     {
         List<Exchange>    exchangeCache     = new ArrayList<>();
         List<ChatMessage> messages          = new ArrayList<>();
@@ -644,7 +644,7 @@ public class ChatCompletionsClient extends AIClient
                             if (content != null && !content.isBlank())
                             {
                                 // 3. Cache the .html version back to FileStore (best-effort)
-                                fileStore.write( Path.of( htmlFilePath ), content );
+                                fileStore.write( htmlFilePath, content );
                             }
                         }
                     }
@@ -856,7 +856,7 @@ public class ChatCompletionsClient extends AIClient
      */
     @Override
     protected List<AIResponsePair> parseResponse( HttpResponse<String> httpResponse,
-            int modelParticipantId, String modelId, FileStore fileStore, String request )
+            int modelParticipantId, String modelId, IFileStore fileStore, String request )
     {
         int statusCode = httpResponse.statusCode();
         String rawBody = httpResponse.body();

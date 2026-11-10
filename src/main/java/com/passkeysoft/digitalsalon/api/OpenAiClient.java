@@ -7,7 +7,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.passkeysoft.digitalsalon.dto.*;
 
-import com.passkeysoft.digitalsalon.svn.FileStore;
+import com.passkeysoft.digitalsalon.vcs.IFileStore;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -816,7 +816,7 @@ public class OpenAiClient extends AIClient
             String modelId,
             int modelParticipantId,
             String           apiKey,
-            FileStore fileStore  )
+            IFileStore fileStore  )
     {
         // Compute which tool call IDs are owned by the target model.
         // Owned tool calls are emitted as structured tool_calls / tool
@@ -888,7 +888,7 @@ public class OpenAiClient extends AIClient
      */
     @Override
     protected List<AIResponsePair> parseResponse( HttpResponse<String> httpResponse,
-            int modelParticipantId, String modelId, FileStore fileStore, String request )
+            int modelParticipantId, String modelId, IFileStore fileStore, String request )
     {
         String rawResponseBody = httpResponse.body();   // the raw JSON string from OpenAI
         try

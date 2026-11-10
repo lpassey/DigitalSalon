@@ -9,7 +9,7 @@ import com.passkeysoft.digitalsalon.dto.GenerationConfig;
 import com.passkeysoft.digitalsalon.dto.ProviderFile;
 
 import com.passkeysoft.digitalsalon.dto.ToolCallPart;
-import com.passkeysoft.digitalsalon.svn.FileStore;
+import com.passkeysoft.digitalsalon.vcs.IFileStore;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -139,7 +139,7 @@ public class OpenAiChatClient extends ChatCompletionsClient
             String           modelName,
             int              modelParticipantId,
             String           apiKey,
-            FileStore fileStore )
+            IFileStore fileStore )
     {
         return super.buildRequestBody( aiRequest, generationConfig, modelName, modelParticipantId, apiKey, fileStore );
     }

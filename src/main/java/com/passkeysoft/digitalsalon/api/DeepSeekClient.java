@@ -1,6 +1,5 @@
 package com.passkeysoft.digitalsalon.api;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.passkeysoft.digitalsalon.dto.AIRequest;
 import com.passkeysoft.digitalsalon.dto.AIResponse;
 import com.passkeysoft.digitalsalon.dto.AIResponsePair;
@@ -11,7 +10,7 @@ import com.passkeysoft.digitalsalon.dto.Part;
 import com.passkeysoft.digitalsalon.dto.TextPart;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
 
-import com.passkeysoft.digitalsalon.svn.FileStore;
+import com.passkeysoft.digitalsalon.vcs.IFileStore;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -20,11 +19,7 @@ import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
-import java.util.Map;
-
-import static com.passkeysoft.digitalsalon.api.ClaudeClient.ClaudeBlock.text;
 
 /**
  * DeepSeek-specific AIClient that uses Markdown for collapsed history.
@@ -124,7 +119,7 @@ public class DeepSeekClient extends ChatCompletionsClient
             String           modelId,
             int              modelParticipantId,
             String           apiKey,
-            FileStore        fileStore )
+            IFileStore fileStore )
     {
 
         if (null == generationConfig.systemInstructions)

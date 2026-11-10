@@ -1,6 +1,6 @@
 package com.passkeysoft.digitalsalon.api;
 
-import com.passkeysoft.digitalsalon.svn.FileStore;
+import com.passkeysoft.digitalsalon.vcs.IFileStore;
 
 import java.io.File;
 import java.io.IOException;
@@ -205,7 +205,7 @@ public class MimeTypeDetector
      *
      * <p>This overload is used when file content has already been read into
      * memory — for example, when bytes were obtained from SVN via
-     * {@link FileStore#readBytes} — so
+     * {@link IFileStore#readBytes} — so
      * that a redundant file read is avoided.</p>
      *
      * @param fileBytes the raw file bytes; only the first

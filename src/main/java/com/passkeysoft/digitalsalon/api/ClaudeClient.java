@@ -9,7 +9,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.passkeysoft.digitalsalon.dto.*;
 
-import com.passkeysoft.digitalsalon.svn.FileStore;
+import com.passkeysoft.digitalsalon.vcs.IFileStore;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -815,7 +815,7 @@ public class ClaudeClient extends AIClient
            String           modelId,
            int              modelParticipantId,
            String           apiKey,
-           FileStore        fileStore  )
+           IFileStore fileStore  )
     {
         boolean thinking = supportsThinking( modelId );
 
@@ -1274,7 +1274,7 @@ public class ClaudeClient extends AIClient
             String modelId,
             String responseId,
             ClaudeUsage usage,
-            FileStore fileStore )
+            IFileStore fileStore )
     {
         String thoughtSignature = null;
         List<AIResponsePair> pairs    = new ArrayList<>();
@@ -1424,7 +1424,7 @@ public class ClaudeClient extends AIClient
     private ToolResultPart buildWebFetchResultPart( ClaudeBlock resultBlock,
             int modelParticipantId,
             String modelId,
-            FileStore fileStore )
+            IFileStore fileStore )
     {
         Map<String, Object> outerContent = (Map<String, Object>) resultBlock.content;
         String url         = (String) outerContent.get( "url" );
@@ -1478,7 +1478,7 @@ public class ClaudeClient extends AIClient
 
         // Use forward slashes in the stored path for cross-platform consistency.
         String localPath = "fetch/" + baseName + "." + ext;
-        fileStore.write( Path.of( localPath ), data );
+        fileStore.write( localPath, data );
 
         // Metadata only — raw content is in the FileStore, not in the database record.
         Map<String, Object> meta = new LinkedHashMap<>();
@@ -1519,7 +1519,7 @@ public class ClaudeClient extends AIClient
      */
     @SuppressWarnings("unchecked")
     private ToolResultPart buildCodeExecutionResultPart( ClaudeBlock resultBlock, int modelParticipantId,
-            String modelId, FileStore fileStore )
+            String modelId, IFileStore fileStore )
     {
         Map<String, Object> content     = (Map<String, Object>) resultBlock.content;
         String              stdout      = (String)  content.get( "stdout" );
@@ -1549,7 +1549,7 @@ public class ClaudeClient extends AIClient
 
     private ToolResultPart buildWebSearchResultPart( ClaudeBlock resultBlock, StringBuilder preamble,
             int modelParticipantId,
-            String modelId, FileStore fileStore )
+            String modelId, IFileStore fileStore )
     {
         List<ClaudeCitation> results = MAPPER.convertValue(
                 resultBlock.content,
@@ -1647,7 +1647,7 @@ public class ClaudeClient extends AIClient
      */
     @Override
     protected List<AIResponsePair> parseResponse( HttpResponse<String> httpResponse,
-            int modelParticipantId, String modelId, FileStore fileStore, String request )
+            int modelParticipantId, String modelId, IFileStore fileStore, String request )
     {
         String rawResponseBody = httpResponse.body();   //the raw JSON string from Anthropic
         /*

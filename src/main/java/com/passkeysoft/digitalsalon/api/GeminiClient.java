@@ -17,7 +17,7 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.passkeysoft.digitalsalon.dto.*;
 
-import com.passkeysoft.digitalsalon.svn.FileStore;
+import com.passkeysoft.digitalsalon.vcs.IFileStore;
 import java.io.IOException;
 import java.net.URI;
 import java.util.*;
@@ -731,7 +731,7 @@ public class GeminiClient extends AIClient
                                        String           modelId,
                                        int              modelParticipantId,
             String           apiKey,
-            FileStore fileStore  )
+            IFileStore fileStore  )
     {
         boolean gemini3 = isGemini3( modelId );
 
@@ -1070,7 +1070,7 @@ public class GeminiClient extends AIClient
      */
     @Override
     protected List<AIResponsePair> parseResponse( HttpResponse<String> httpResponse,
-            int modelParticipantId, String modelId, FileStore fileStore, String request )
+            int modelParticipantId, String modelId, IFileStore fileStore, String request )
     {
         String rawResponseBody = httpResponse.body();
         if (httpResponse.statusCode() != 200)

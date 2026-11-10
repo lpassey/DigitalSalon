@@ -5,7 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.passkeysoft.digitalsalon.dto.*;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
-import com.passkeysoft.digitalsalon.svn.FileStore;
+import com.passkeysoft.digitalsalon.vcs.IFileStore;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
@@ -55,10 +55,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * <ul>
  *   <li>{@link #getEndpointUrl(String, String)} — returns the full provider
  *       endpoint URL for the given model ID.</li>
- *   <li>{@link #buildRequestBody(AIRequest, GenerationConfig, String, int, String, FileStore)}
+ *   <li>{@link #buildRequestBody(AIRequest, GenerationConfig, String, int, String, IFileStore)}
  *       — translates the canonical AIRequest and GenerationConfig into the
  *       provider's JSON wire format.</li>
- *   <li>{@link #parseResponse(HttpResponse, int, String, FileStore, String )} — parses the provider's response
+ *   <li>{@link #parseResponse(HttpResponse, int, String, IFileStore, String )} — parses the provider's response
  *      into a canonical {@link AIResponse}, which may include a failure message.</li>
  *   <li>{@link #uploadFile(byte[], String, String )} — uploads a file to the provider's
  *       file storage and returns the provider file URI or ID.</li>
@@ -324,7 +324,7 @@ public abstract class AIClient
      * <p>The file bytes are supplied directly — callers are responsible for
      * reading from SVN or the filesystem before invoking this method. This
      * avoids redundant I/O: SVN-sourced files are read once via
-     * {@link FileStore#readBytes} and passed directly; filesystem-sourced
+     * {@link IFileStore#readBytes} and passed directly; filesystem-sourced
      * files are read once via {@link java.nio.file.Files#readAllBytes}.</p>
      *
      * @param fileContent the raw file bytes to upload
@@ -484,7 +484,7 @@ public abstract class AIClient
             String           modelId,
             int              modelParticipantId,
             String           apiKey,
-            FileStore        fileStore )
+            IFileStore fileStore )
     {
         List<Exchange>      exchangeCache   = new ArrayList<>();
 
@@ -622,7 +622,7 @@ public abstract class AIClient
             GenerationConfig generationConfig,
             String           modelName,
             String           apiKey,
-            FileStore        fileStore )
+            IFileStore fileStore )
     {
         int modelParticipantId = 0;
         try
@@ -760,7 +760,7 @@ public abstract class AIClient
      * @return a canonical AIResponse; never null
      */
     protected abstract List<AIResponsePair> parseResponse( HttpResponse<String> httpResponse,
-            int modelParticipantId, String modelName, FileStore fileStore, String request );
+            int modelParticipantId, String modelName, IFileStore fileStore, String request );
 
     // -------------------------------------------------------------------------
     // Protected helpers
@@ -800,7 +800,7 @@ public abstract class AIClient
 
         /**
          * Reads the raw bytes of a file referenced by a salon-relative path of
-         * the form {@code "{salonId}/{filename}"}. Constructs a {@link FileStore}
+         * the form {@code "{salonId}/{filename}"}. Constructs a {@link IFileStore}
          * rooted at {@code {programDataDirectory}/salons/{salonId}} and reads
          * the remainder of the path from it.
          *
@@ -811,7 +811,7 @@ public abstract class AIClient
          * @return the file bytes, or null on any failure
          */
     protected byte[] readFileBytes( String localFilePath,
-            FileStore fileStore )
+            IFileStore fileStore )
     {
         try
         {
@@ -833,7 +833,7 @@ public abstract class AIClient
     }
 
     protected void writeFileString( String localFilePath, String content,
-            String vcsUsername, String vcsPassword )
+            ParticipantManager.SalonParticipantRecord participant )
     {
         try
         {
@@ -841,9 +841,9 @@ public abstract class AIClient
             Path salonDir = programDataDirectory.resolve( "salons" )
                     .resolve( localPath.getName( 0 ).toString() );
             Path filePath = localPath.subpath( 1, localPath.getNameCount() );
-            try (FileStore fileStore = FileStore.build( salonDir, vcsUsername, vcsPassword ))
+            try (IFileStore fileStore = IFileStore.build( salonDir, List.of( participant.getVcsDetails() )))
             {
-                fileStore.write( filePath, content );
+                fileStore.write( filePath.toString(), content );
             }
         }
         catch (UnsupportedOperationException e)
