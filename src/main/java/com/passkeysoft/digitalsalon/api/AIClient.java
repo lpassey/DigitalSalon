@@ -230,7 +230,7 @@ public abstract class AIClient
      * as unavailable for this session, and continue serving other
      * participants.</p>
      *
-     * @param modelName              the model identifier; used as the singleton
+     * @param modelName            the model identifier; used as the singleton
      *                             map key
      * @param clientClass          the fully-qualified AIClient subclass name
      *                             from the {@code models} table
@@ -249,7 +249,7 @@ public abstract class AIClient
      *         does not provide the canonical constructor, or throws during
      *         instantiation
      */
-    public static AIClient forModel( String     modelName,
+    public static AIClient forModel( String modelName,
             String     clientClass,
             String     endpoint,
             String     filesEndpoint,
