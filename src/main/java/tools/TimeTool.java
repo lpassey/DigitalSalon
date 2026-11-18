@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.passkeysoft.digitalsalon.dto.ToolDefinition;
 
 import com.passkeysoft.digitalsalon.tool.McpToolInstance;
+import java.nio.file.Path;
 import java.text.ParseException;
 import java.time.DateTimeException;
 import java.time.LocalDate;
@@ -88,7 +89,7 @@ public class TimeTool extends McpToolInstance
                 null, -1,
                 "get_current_time", "Get current time",
                 "Get the current date and time in a specific IANA timezone.",
-                getCurrentTimeInputSchema, null, false
+                getCurrentTimeInputSchema, null, 0, false
         );
 
         // isJit=false: a conversion result depends only on its own
@@ -98,14 +99,14 @@ public class TimeTool extends McpToolInstance
                 null, -1,
                 "convert_time", "Convert from TZ",
                 "Convert a clock time from one IANA timezone to another.",
-                convertTimeInputSchema, null, false
+                convertTimeInputSchema, null, 0, false
         );
 
         return List.of( getCurrentTime, convertTime );
     }
 
     @Override
-    public String execute( String toolName, String arguments, String sandbox )
+    public String execute( String toolName, String arguments, Path salonPath, String sandbox )
     {
         JsonNode root;
 
