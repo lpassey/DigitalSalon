@@ -56,6 +56,8 @@ public class ToolCallPart extends Part
      */
     public final String argumentsJson;
 
+    public final String reasoning_content;
+
     /**
      * Constructs a ToolCallPart with the given attribution, timestamp,
      * contribution ID, tool call ID, tool name, arguments, and model ID.
@@ -74,13 +76,14 @@ public class ToolCallPart extends Part
                          String toolCallId,
                          String toolName,
                          String argumentsJson,
-                         String utterance )
+                         String utterance, String reasoning_content )
     {
         super( modelParticipandId, modelName, timestamp, contributionId );
         this.toolCallId     = toolCallId;
         this.toolName       = toolName;
         this.argumentsJson  = argumentsJson;
         this.text           = utterance;
+        this.reasoning_content = reasoning_content;
     }
 
     @Override

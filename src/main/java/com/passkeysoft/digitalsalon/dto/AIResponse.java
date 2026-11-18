@@ -110,7 +110,12 @@ public class AIResponse
      * <p>Use {@link #isFailure()} rather than null-checking this field
      * directly.</p>
      */
-    public final String failureReason;
+    public String failureReason;
+
+    public void setToolFailure()
+    {
+        failureReason = "TOOL_" + failureReason;
+    }
 
     /**
      * Provider's explanation of the failure. Non-null when
@@ -124,7 +129,7 @@ public class AIResponse
      * this response. 0 is reserved for the Master Control Program
      */
     public final int modelParticipantId;
-    
+
     public final String modelId;
 
     /**

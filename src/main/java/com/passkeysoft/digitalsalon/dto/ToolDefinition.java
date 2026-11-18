@@ -57,6 +57,7 @@ public class ToolDefinition
      */
     public boolean isJit = false;
 
+    public int selectionState;
 
     /**
      * Constructs a ToolDefinition with the given name, description,
@@ -78,6 +79,7 @@ public class ToolDefinition
             String description,
             String inputSchema,
             String outputSchema,
+            int isPreselected,
             boolean isJit )
     {
         this.classRecord = classRecord;
@@ -87,6 +89,7 @@ public class ToolDefinition
         this.description = description;
         this.inputSchema = inputSchema;
         this.outputSchema = outputSchema;
+        this.selectionState = isPreselected;
         this.isJit = isJit;
     }
 
@@ -117,6 +120,7 @@ public class ToolDefinition
         this.inputSchema = record.inputSchema;
         this.outputSchema = record.outputSchema;
         this.isJit = record.isJit;
+        this.selectionState = record.isEnabled;
         this.recordId = record.getRecordId();
     }
 
