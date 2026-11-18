@@ -622,7 +622,7 @@ public abstract class AIClient
             GenerationConfig generationConfig,
             String           modelName,
             String           apiKey,
-            IFileStore fileStore )
+            IFileStore       fileStore )
     {
         int modelParticipantId = 0;
         try
@@ -643,7 +643,16 @@ public abstract class AIClient
             // response. If the error is a network error (e.g. timeout, 404-not found,
             // authentication failure etc.) the subclass must create the appropriate
             // "scar" AIResponse. parseResponse must not throw any exception.
-            return parseResponse( httpResponse, modelParticipantId, modelName, fileStore, requestBody );
+            List<AIResponsePair> response = parseResponse( httpResponse, modelParticipantId,
+                    modelName, fileStore, requestBody );
+            AIResponse assistantTurn = response.getLast().assistantTurn;
+            if (assistantTurn.isFailure())
+            {
+                Part lastPart = aiRequest.exchanges.getLast().parts.getLast();
+                if ( lastPart instanceof ToolResultPart)
+                    assistantTurn.setToolFailure();
+            }
+            return response;
         }
         catch ( InterruptedException interruptedException )
         {
