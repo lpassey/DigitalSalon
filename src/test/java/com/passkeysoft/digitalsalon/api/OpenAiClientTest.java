@@ -672,7 +672,7 @@ public class OpenAiClientTest
                 TEST_DATA_DIR, null, null );
         HttpResponse<String> httpResponse = mockResponse( 200, CHAT_TEXT_RESPONSE_JSON );
         List<AIResponsePair> responses = client.parseResponse(
-                httpResponse, 3, MODEL_GPT, null );
+                httpResponse, 3, MODEL_GPT, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertFalse( response.isFailure() );
@@ -705,7 +705,7 @@ public class OpenAiClientTest
         HttpResponse<String> httpResponse = mockResponse( 200, CHAT_TOOL_USE_RESPONSE_JSON );
 
         List <AIResponsePair> responses = client.parseResponse(
-                httpResponse, 3, MODEL_GPT, null );
+                httpResponse, 3, MODEL_GPT, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertFalse( response.isFailure() );
@@ -732,7 +732,7 @@ public class OpenAiClientTest
         HttpResponse<String> httpResponse = mockResponse( 200, CHAT_CONTENT_FILTER_RESPONSE_JSON );
 
         List <AIResponsePair> responses = client.parseResponse(
-                httpResponse, 3, MODEL_GPT, null );
+                httpResponse, 3, MODEL_GPT, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertTrue( response.isFailure() );
@@ -753,7 +753,7 @@ public class OpenAiClientTest
         HttpResponse<String> httpResponse = mockResponse( 401, CHAT_AUTH_ERROR_JSON );
 
         List <AIResponsePair> responses = client.parseResponse(
-                httpResponse, 3, MODEL_GPT, null );
+                httpResponse, 3, MODEL_GPT, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertTrue( response.isFailure() );
@@ -802,7 +802,7 @@ public class OpenAiClientTest
         HttpResponse<String> httpResponse = mockResponse( 200, RESPONSES_TEXT_RESPONSE_JSON );
 
         List <AIResponsePair> responses = client.parseResponse(
-                httpResponse, 3, MODEL_O3, null );
+                httpResponse, 3, MODEL_O3, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertFalse( response.isFailure() );
@@ -839,7 +839,7 @@ public class OpenAiClientTest
         HttpResponse<String> httpResponse = mockResponse( 200, RESPONSES_TOOL_USE_JSON );
 
         List <AIResponsePair> responses = client.parseResponse(
-                httpResponse, 3, MODEL_O3, null );
+                httpResponse, 3, MODEL_O3, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertFalse( response.isFailure() );
@@ -866,7 +866,7 @@ public class OpenAiClientTest
         HttpResponse<String> httpResponse = mockResponse( 200, RESPONSES_AUTH_ERROR_JSON );
 
         List <AIResponsePair> responses = client.parseResponse(
-                httpResponse, 3, MODEL_O3, null );
+                httpResponse, 3, MODEL_O3, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertTrue( response.isFailure() );

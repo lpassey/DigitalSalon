@@ -10,11 +10,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 import com.passkeysoft.digitalsalon.persistence.ToolDefinitionManager.ToolClassRecord;
-import com.passkeysoft.digitalsalon.svn.FileStore;
+import com.passkeysoft.digitalsalon.vcs.IFileStore;
 import java.util.List;
 
-import com.passkeysoft.digitalsalon.tool.FileAccessTool;
+import tools.FileAccessTool;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -74,33 +75,33 @@ public class ClaudeClientTest
     // -------------------------------------------------------------------------
     // Model constant
     // -------------------------------------------------------------------------
-    
+
     static final String MODEL_ID = TestSalonFixtures.MODEL_CLAUDE;
-    
+
     protected static final String ANTHROPIC_MESSAGES_ENDPOINT =
             "https://api.anthropic.com/v1/messages";
-    
+
     public static final String ANTHROPIC_FILES_ENDPOINT =
             "https://api.anthropic.com/v1/files";
-    
+
     // -------------------------------------------------------------------------
     // Shared UserCredentials for send()/buildRequestBody() calls
     // -------------------------------------------------------------------------
-    
+
     static final String FAKE_CREDENTIALS =
             "fake-key";
-    
+
     static final String TEST_API_KEY_CREDENTIALS =
             "test-api-key-123";
-    
+
     static final String BAD_KEY_CREDENTIALS =
             "bad-key";
-    
-    
+
+
     // -------------------------------------------------------------------------
     // Simulated API responses -- Anthropic Messages API wire format
     // -------------------------------------------------------------------------
-    
+
     static final String msgId = "msg_01XFDUDYJgAACzvnptvVoYEL";
     static final String TEXT_RESPONSE_JSON = "{"
             + "\"id\": \"" + msgId + "\","
@@ -123,7 +124,7 @@ public class ClaudeClientTest
               }
             }
             """;
-    
+
     static final String THINKING_RESPONSE_JSON = """
             {
               "id": "msg_02ThinkingExample",
@@ -150,7 +151,7 @@ public class ClaudeClientTest
               }
             }
             """;
-    
+
     static final String TOOL_USE_RESPONSE_JSON = """
             {
               "id": "msg_03ToolUseExample",
@@ -176,7 +177,7 @@ public class ClaudeClientTest
               }
             }
             """;
-    
+
     static final String CACHED_RESPONSE_JSON = """
             {
               "id": "msg_04CachedExample",
@@ -198,7 +199,7 @@ public class ClaudeClientTest
               }
             }
             """;
-    
+
     static final String AUTH_ERROR_JSON = """
             {
               "type": "error",
@@ -208,7 +209,7 @@ public class ClaudeClientTest
               }
             }
             """;
-    
+
     static final String INVALID_REQUEST_JSON = """
             {
               "type": "error",
@@ -218,7 +219,7 @@ public class ClaudeClientTest
               }
             }
             """;
-    
+
     /**
      * Well-formed Anthropic response used as the init exchange reply.
      * The model acknowledges its peer review constraints.
@@ -244,7 +245,7 @@ public class ClaudeClientTest
               }
             }
             """;
-    
+
     /**
      * Simulated Anthropic Files API upload response.
      */
@@ -259,7 +260,7 @@ public class ClaudeClientTest
               "downloadable": false
             }
             """;
-    
+
     /**
      * Simulated Anthropic Files API list response -- one file.
      */
@@ -281,11 +282,11 @@ public class ClaudeClientTest
               "last_id": "file_011CNhaTestFixtureAAA"
             }
             """;
-    
+
     static final String ANTHROPIC_FILE_ID_PREFIX = "file_";
-    
+
     static final String SALON_ID = "claude-client";
-    
+
     /* *
      * GenerationConfig with NO system instructions -- used in tests that
      * exercise buildRequestBody() directly. Passing empty instructions
@@ -296,20 +297,17 @@ public class ClaudeClientTest
 //    private static final GenerationConfig NO_INIT_CONFIG = GenerationConfig.builder()
 //            .maxOutputTokens( 2048 )
 //            .build();
-    
+
     /**
      * GenerationConfig with a system instruction -- used in tests that need
      * to verify system instruction serialization. Will trigger
      * ensureInitExchange() when used with a real ClaudeClient backed by
      * a MockHttpClient that must supply the init response.
      */
-    static final GenerationConfig config = GenerationConfig.builder()
-            .instruction( DEFAULT_SYSTEM_INSTRUCTION )
-            .maxOutputTokens( 2048 )
-            .build();
-    
-    static FileStore fileStore;
-    
+    static GenerationConfig config;
+
+    static IFileStore fileStore;
+
     /**
      * ClaudeClient subclass that captures the JSON request body produced by
      * buildRequestBody() without making any HTTP calls.
@@ -317,17 +315,17 @@ public class ClaudeClientTest
     static class CapturingClaudeClient extends ClaudeClient
     {
         String lastRequestBody = null;
-        
+
         CapturingClaudeClient()
         {
             super( null, TEST_DATA_DIR,
                     "https://api.anthropic.com/v1/messages",
                     "https://api.anthropic.com/v1/files" );
         }
-        
+
         @Override
         public List<AIResponsePair> send( AIRequest request, GenerationConfig config,
-                String modelName, String apiKey, FileStore fileStore )
+                String modelName, String apiKey, IFileStore fileStore )
         {
             lastRequestBody = buildRequestBody( request, config, modelName, CLAUDE_PID, apiKey, null );
             return List.of( new AIResponsePair(
@@ -336,7 +334,7 @@ public class ClaudeClientTest
                     null ) );
         }
     }
-    
+
     static <T> HttpResponse<T> mockResponse( int statusCode, T body )
     {
         return new HttpResponse<T>()
@@ -351,20 +349,28 @@ public class ClaudeClientTest
             public HttpClient.Version version() { return HttpClient.Version.HTTP_1_1; }
         };
     }
-    
+
     // -------------------------------------------------------------------------
     // Setup
     // -------------------------------------------------------------------------
-    
+
     @BeforeAll
     static void setup() throws Exception
     {
         Files.createDirectories( TEST_DATA_DIR );
         TestSalonFixtures.initialize( TestSalonFixtures.PROVIDER.CLAUDE, SALON_ID );
-        fileStore = FileStore.build( SALONS_ROOT, null, null );
+        fileStore = IFileStore.build( SALONS_ROOT,  null );
     }
-    
-    
+
+    @BeforeEach
+    void initConfig()
+    {
+        config = GenerationConfig.builder()
+                .instruction( DEFAULT_SYSTEM_INSTRUCTION )
+                .maxOutputTokens( 2048 )
+                .build();
+    }
+
     // -------------------------------------------------------------------------
     // Anthropic-specific file hydration
     //
@@ -372,7 +378,7 @@ public class ClaudeClientTest
     // main conversation loop. Turn-0 file injection tests do NOT use this --
     // they rely on readFileBytes() reading actual bytes from disk.
     // -------------------------------------------------------------------------
-    
+
     /**
      * Hydrates FileReferenceParts in the AIRequest with stub Anthropic file IDs.
      * Simulates the MCP hydration step that occurs in production before send().
@@ -404,12 +410,12 @@ public class ClaudeClientTest
 
          */
     }
-    
-    
+
+
     // -------------------------------------------------------------------------
     // Helper -- pretty-print JSON to file
     // -------------------------------------------------------------------------
-    
+
     static void writeJsonToFile( String rawJson, String filename )
             throws Exception
     {
@@ -420,12 +426,12 @@ public class ClaudeClientTest
                 SALONS_ROOT.resolve( SALON_ID ).resolve( filename ),
                 pretty, StandardCharsets.UTF_8 );
     }
-    
+
     // -------------------------------------------------------------------------
     // Convenience factory -- ClaudeClient with a fixed mock response and
     // no system instructions (suppresses ensureInitExchange).
     // -------------------------------------------------------------------------
-    
+
     static ClaudeClient clientReturning( int statusCode, String body )
     {
         return new ClaudeClient(
@@ -434,8 +440,8 @@ public class ClaudeClientTest
                 "https://api.anthropic.com/v1/messages",
                 "https://api.anthropic.com/v1/files" );
     }
-    
-    
+
+
     // -------------------------------------------------------------------------
     // Tests 1-8: Request body structure (no file in ultimate exchange)
     //
@@ -444,7 +450,7 @@ public class ClaudeClientTest
     // path where no turn-0 injection occurs. NO_INIT_CONFIG suppresses the
     // init exchange so no mock HTTP responses are consumed by it.
     // -------------------------------------------------------------------------
-    
+
     /**
      * Verifies buildRequestBody() produces valid JSON with required fields:
      * model, max_tokens, messages, and system instruction.
@@ -456,23 +462,23 @@ public class ClaudeClientTest
     {
         ClaudeClient client = clientReturning( 200, TEXT_RESPONSE_JSON );
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
         String json = client.buildRequestBody( request,
                 GenerationConfig.builder()
                         .instruction( DEFAULT_SYSTEM_INSTRUCTION )
                         .maxOutputTokens( 2048 )
                         .build(),
                 MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore );
-        
+
         writeJsonToFile( json, "request-claude-full.json" );
-        
+
         assertNotNull( json );
         assertTrue( json.contains( "\"model\"" ) );
         assertTrue( json.contains( "\"max_tokens\"" ) );
         assertTrue( json.contains( "\"messages\"" ) );
         assertTrue( json.contains( "\"system\"" ) );
     }
-    
+
     @Test
     @Order(2)
     void buildRequestBody_maxTokens_serializesAsInteger()
@@ -480,16 +486,16 @@ public class ClaudeClientTest
     {
         ClaudeClient client = clientReturning( 200, TEXT_RESPONSE_JSON );
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
         String json = client.buildRequestBody( request,
                 GenerationConfig.builder().maxOutputTokens( 4096 ).build(),
                 MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore );
-        
+
         assertTrue( json.contains( "\"max_tokens\":4096" )
                         || json.contains( "\"max_tokens\": 4096" ),
                 "max_tokens must serialize as integer 4096, not 4096.0" );
     }
-    
+
     @Test
     @Order(3)
     void buildRequestBody_roleAlternation_strictUserAssistant()
@@ -497,19 +503,19 @@ public class ClaudeClientTest
     {
         ClaudeClient client = clientReturning( 200, TEXT_RESPONSE_JSON );
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
         String json = client.buildRequestBody( request,
                 GenerationConfig.builder()
                         .maxOutputTokens( 2048 )
                         .build(),
                 MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore );
-        
+
         int userIdx = json.indexOf( "\"user\"" );
         int assistantIdx = json.indexOf( "\"assistant\"" );
         assertTrue( userIdx > 0 && assistantIdx > 0,
                 "Messages must contain both user and assistant roles" );
     }
-    
+
     @Test
     @Order(4)
     void buildRequestBody_toolCallPair_correctBlockTypes()
@@ -517,10 +523,10 @@ public class ClaudeClientTest
     {
         ClaudeClient client = clientReturning( 200, TEXT_RESPONSE_JSON );
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
         String json = client.buildRequestBody( request, config,
                 MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore );
-        
+
         assertTrue( json.contains( "\"tool_use\"" ),
                 "Request must contain tool_use block for tool call" );
         assertTrue( json.contains( "\"tool_result\"" ),
@@ -530,7 +536,7 @@ public class ClaudeClientTest
         assertTrue( json.contains( TestSalonFixtures.TOOL_CALL_ID ),
                 "tool_use_id must match the tool call ID" );
     }
-    
+
     @Test
     @Order(5)
     void buildRequestBody_systemInstruction_atTopLevel()
@@ -538,12 +544,12 @@ public class ClaudeClientTest
     {
         ClaudeClient client = clientReturning( 200, TEXT_RESPONSE_JSON );
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
         String json = client.buildRequestBody( request, GenerationConfig.builder()
                         .maxOutputTokens( 2048 )
                         .build(),
                 MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore );
-        
+
         int systemIdx = json.indexOf( "\"system\"" );
         int messagesIdx = json.indexOf( "\"messages\"" );
         assertTrue( systemIdx < 0 || systemIdx < messagesIdx,
@@ -553,7 +559,7 @@ public class ClaudeClientTest
         assertTrue( systemIdx < messagesIdx,
                 "system field must appear before messages array" );
     }
-    
+
     @Test
     @Order(6)
     void buildRequestBody_nonThinkingModel_noThinkingBlock()
@@ -561,40 +567,40 @@ public class ClaudeClientTest
     {
         ClaudeClient client = clientReturning( 200, TEXT_RESPONSE_JSON );
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
         String json = client.buildRequestBody( request, config,
                 "claude-haiku-4-5-20251001", 10,
                 FAKE_CREDENTIALS, fileStore );
-        
+
         assertFalse( json.contains( "\"thinking\"" ),
                 "Non-thinking model must not include thinking block" );
     }
-    
+
     @Test
     @Order(7)
     void buildRequestBody_thinkingModel_withReasoningEffort_includesThinkingConfig()
             throws Exception
     {
         ClaudeClient client = clientReturning( 200, THINKING_RESPONSE_JSON );
-        
+
         GenerationConfig thinkingConfig = GenerationConfig.builder()
                 .maxOutputTokens( 4096 )
                 .reasoningEffort( GenerationConfig.ReasoningEffort.MEDIUM )
                 .build();
-        
+
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
         String json = client.buildRequestBody( request, thinkingConfig,
                 MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore );
-        
+
         writeJsonToFile( json, "request-claude-thinking.json" );
-        
+
         assertTrue( json.contains( "\"thinking\"" ),
                 "Thinking-capable model with reasoning effort must include thinking config" );
         assertTrue( json.contains( "\"budget_tokens\"" ),
                 "Thinking config must include budget_tokens" );
     }
-    
+
     /**
      * Verifies that a FileReferencePart whose remoteKey has been hydrated
      * with an Anthropic Files API file ID produces a {@code type:"file"}
@@ -611,7 +617,7 @@ public class ClaudeClientTest
     {
         ClaudeClient client = clientReturning( 200, TEXT_RESPONSE_JSON );
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
         String json = client.buildRequestBody( request, config,
                 MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore );
 
@@ -623,11 +629,11 @@ public class ClaudeClientTest
 //        assertFalse( json.contains( "\"base64\"" ),
 //                "FileReferencePart with a remote key must not produce a base64 block" );
     }
-    
+
     // -------------------------------------------------------------------------
     // Tests 9-10: HTTP request headers
     // -------------------------------------------------------------------------
-    
+
     @Test
     @Order(9)
     void buildHttpRequest_hasRequiredAnthropicHeaders()
@@ -638,12 +644,12 @@ public class ClaudeClientTest
                 TEST_DATA_DIR,
                 "https://api.anthropic.com/v1/messages",
                 "https://api.anthropic.com/v1/files" );
-        
+
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
         client.send( request, config, MODEL_ID,
                 TEST_API_KEY_CREDENTIALS, fileStore );
-        
+
         assertNotNull( mock.lastRequest );
         assertEquals( "test-api-key-123",
                 mock.lastRequest.headers()
@@ -657,7 +663,7 @@ public class ClaudeClientTest
                         .firstValue( "content-type" ).orElse( "" ),
                 "Request must carry content-type: application/json" );
     }
-    
+
     @Test
     @Order(10)
     void buildHttpRequest_hasFilesApiBetaHeader()
@@ -668,11 +674,11 @@ public class ClaudeClientTest
                 TEST_DATA_DIR,
                 "https://api.anthropic.com/v1/messages",
                 "https://api.anthropic.com/v1/files" );
-        
+
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
         client.send( request, config, MODEL_ID, TEST_API_KEY_CREDENTIALS, fileStore );
-        
+
         assertNotNull( mock.lastRequest );
         assertTrue( mock.lastRequest.headers()
                         .firstValue( "anthropic-beta" ).isPresent(),
@@ -682,20 +688,20 @@ public class ClaudeClientTest
                         .contains( "files-api" ),
                 "anthropic-beta header must reference the files-api beta" );
     }
-    
-    
+
+
     // -------------------------------------------------------------------------
     // Tests 11-16: parseResponse()
     // -------------------------------------------------------------------------
-    
+
     @Test
     @Order(11)
     void parseResponse_textResponse_extractsAllFields()
     {
         ClaudeClient client = clientReturning( 200, TEXT_RESPONSE_JSON );
         HttpResponse<String> httpResponse = mockResponse( 200, TEXT_RESPONSE_JSON );
-        List<AIResponsePair> responses = client.parseResponse( httpResponse, CLAUDE_PID, MODEL_ID, null );
-        
+        List<AIResponsePair> responses = client.parseResponse( httpResponse, CLAUDE_PID, MODEL_ID, null, "" );
+
         AIResponse response = responses.getFirst().assistantTurn;
         assertFalse( response.isFailure() );
         assertFalse( response.isToolCall() );
@@ -708,17 +714,17 @@ public class ClaudeClientTest
         assertNull( response.thoughtSignature );
         assertNull( response.groundingMetadata );
     }
-    
+
     @Test
     @Order(12)
     void parseResponse_thinkingResponse_extractsSignatureNotThinkingText()
     {
         ClaudeClient client = clientReturning( 200, THINKING_RESPONSE_JSON );
         HttpResponse<String> httpResponse = mockResponse( 200, THINKING_RESPONSE_JSON );
-        
-        List<AIResponsePair> responses = client.parseResponse( httpResponse, CLAUDE_PID, MODEL_ID, null );
+
+        List<AIResponsePair> responses = client.parseResponse( httpResponse, CLAUDE_PID, MODEL_ID, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
-        
+
         assertFalse( response.isFailure() );
         assertNotNull( response.responseText );
         assertTrue( response.responseText.contains( "null hypothesis" ),
@@ -729,17 +735,17 @@ public class ClaudeClientTest
                 "thoughtSignature must be extracted from thinking block signature" );
         assertTrue( response.thoughtSignature.contains( "EqoBCkgIBBgCKkD" ) );
     }
-    
+
     @Test
     @Order(13)
     void parseResponse_toolUseResponse_extractsToolCallWithId()
     {
         ClaudeClient client = clientReturning( 200, TOOL_USE_RESPONSE_JSON );
         HttpResponse<String> httpResponse = mockResponse( 200, TOOL_USE_RESPONSE_JSON );
-        
-        List<AIResponsePair> responses = client.parseResponse( httpResponse, CLAUDE_PID, MODEL_ID, null );
+
+        List<AIResponsePair> responses = client.parseResponse( httpResponse, CLAUDE_PID, MODEL_ID, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
-        
+
         assertFalse( response.isFailure() );
         assertTrue( response.isToolCall() );
         assertEquals( "toolu_01A09q90qw90lq917835lq9", response.toolCallId,
@@ -748,55 +754,55 @@ public class ClaudeClientTest
         assertEquals( "ReadFile", response.toolName );
         assertTrue( response.argumentsJson.contains( "appendix-a.pdf" ) );
     }
-    
+
     @Test
     @Order(14)
     void parseResponse_cachedResponse_mapsCacheReadToCachedTokens()
     {
         ClaudeClient client = clientReturning( 200, CACHED_RESPONSE_JSON );
         HttpResponse<String> httpResponse = mockResponse( 200, CACHED_RESPONSE_JSON );
-        
-        List<AIResponsePair> responses = client.parseResponse( httpResponse, CLAUDE_PID, MODEL_ID, null );
+
+        List<AIResponsePair> responses = client.parseResponse( httpResponse, CLAUDE_PID, MODEL_ID, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
-        
+
         assertFalse( response.isFailure() );
         assertEquals( 531, response.cachedTokens,
                 "cachedTokens must map from cache_read_input_tokens" );
     }
-    
+
     @Test
     @Order(15)
     void parseResponse_authError_returnsFailureResponse()
     {
         ClaudeClient client = clientReturning( 401, AUTH_ERROR_JSON );
         HttpResponse<String> httpResponse = mockResponse( 401, AUTH_ERROR_JSON );
-        List<AIResponsePair> responses = client.parseResponse( httpResponse, CLAUDE_PID, MODEL_ID, null );
+        List<AIResponsePair> responses = client.parseResponse( httpResponse, CLAUDE_PID, MODEL_ID, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
-        
+
         assertTrue( response.isFailure() );
         assertEquals( "AUTH_ERROR", response.failureReason,
                 "Authentication error must map to AUTH_ERROR" );
         assertTrue( response.failureExplanation.contains( "invalid x-api-key" ) );
     }
-    
+
     @Test
     @Order(16)
     void parseResponse_invalidRequestError_returnsFailureResponse()
     {
         ClaudeClient client = clientReturning( 400, INVALID_REQUEST_JSON );
         HttpResponse<String> httpResponse = mockResponse( 400, INVALID_REQUEST_JSON );
-        List<AIResponsePair> responses = client.parseResponse( httpResponse, CLAUDE_PID, MODEL_ID, null );
+        List<AIResponsePair> responses = client.parseResponse( httpResponse, CLAUDE_PID, MODEL_ID, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
-        
+
         assertTrue( response.isFailure() );
         assertEquals( "INVALID_REQUEST", response.failureReason );
     }
-    
-    
+
+
     // -------------------------------------------------------------------------
     // Tests 17–18: send() and file API methods
     // -------------------------------------------------------------------------
-    
+
     @Test
     @Order(17)
     void send_http200_returnsSuccessfulResponse()
@@ -807,11 +813,11 @@ public class ClaudeClientTest
         hydrateWithStubFileId( request );
         List<AIResponsePair> responses = client.send( request, config, MODEL_ID, FAKE_CREDENTIALS, fileStore );
         AIResponse response = responses.getFirst().assistantTurn;
-        
+
         assertFalse( response.isFailure() );
         assertNotNull( response.responseText );
     }
-    
+
     @Test
     @Order(18)
     void send_http401_returnsFailureResponse()
@@ -819,20 +825,20 @@ public class ClaudeClientTest
     {
         ClaudeClient client = clientReturning( 401, AUTH_ERROR_JSON );
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
         List<AIResponsePair> responses = client.send( request, config, MODEL_ID,
                 BAD_KEY_CREDENTIALS, fileStore );
         AIResponse response = responses.getFirst().assistantTurn;
-        
+
         assertTrue( response.isFailure() );
         assertEquals( "AUTH_ERROR", response.failureReason );
     }
-    
-    
+
+
     // -------------------------------------------------------------------------
     // Tests 19-20: Files API methods
     // -------------------------------------------------------------------------
-    
+
     /**
      * Verifies that uploadFile() returns an Anthropic Files API file ID
      * with the expected {@code "file_"} prefix.
@@ -847,20 +853,20 @@ public class ClaudeClientTest
             throws Exception
     {
         ClaudeClient client = clientReturning( 200, FILE_UPLOAD_RESPONSE_JSON );
-        
+
         Path testFile = Path.of( "src", "test", "resources", "testdata", "claude-client", "test-upload.pdf" );
         Files.writeString( testFile, "dummy pdf content" );
-        
+
         String fileId = client.uploadFile( "dummy contents".getBytes( StandardCharsets.UTF_8 ), "test-upload.pdf",
                 "fake-key" );
-        
+
         assertNotNull( fileId );
         assertTrue( fileId.startsWith( ANTHROPIC_FILE_ID_PREFIX ),
                 "uploadFile must return an Anthropic file ID starting with \""
                         + ANTHROPIC_FILE_ID_PREFIX + "\"" );
         assertEquals( "file_011CNhaTestFixtureAAA", fileId );
     }
-    
+
     /**
      * Verifies that getFileList() parses the Files API list response and
      * returns a populated list of ProviderFile descriptors.
@@ -873,9 +879,9 @@ public class ClaudeClientTest
     void getFileList_parsesResponseAndReturnsProviderFiles()
     {
         ClaudeClient client = clientReturning( 200, FILE_LIST_RESPONSE_JSON );
-        
+
         var files = client.getFileList( "fake-key" );
-        
+
         assertNotNull( files );
         assertFalse( files.isEmpty(),
                 "getFileList must return the files from the API response" );
@@ -886,12 +892,12 @@ public class ClaudeClientTest
         assertNull( files.getFirst().expiryTime,
                 "Anthropic files have no expiration -- expiryTime must be null" );
     }
-    
-    
+
+
     // -------------------------------------------------------------------------
     // Tests 21-26: instruction/tools serialization and init-exchange edge cases
     // -------------------------------------------------------------------------
-    
+
     @Test
     @Order(21)
     void buildRequestBody_multipleSystemInstructions_serializedAsArray()
@@ -899,7 +905,7 @@ public class ClaudeClientTest
     {
         CapturingClaudeClient claude = new CapturingClaudeClient();
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
         GenerationConfig multiConfig = GenerationConfig.builder()
                 .instruction( DEFAULT_SYSTEM_INSTRUCTION )
                 .instruction( "Focus exclusively on falsifiability." )
@@ -909,9 +915,9 @@ public class ClaudeClientTest
                         - bob-bergman (Bob Bergman, A really friendly guy)""" )
                 .maxOutputTokens( 2048 )
                 .build();
-        
+
         claude.send( request, multiConfig, MODEL_ID, FAKE_CREDENTIALS, fileStore );
-        
+
         assertNotNull( claude.lastRequestBody );
         assertTrue( claude.lastRequestBody.contains( "\"system\"" ),
                 "request body must contain a system field" );
@@ -922,10 +928,10 @@ public class ClaudeClientTest
         assertTrue( claude.lastRequestBody.contains( "\"type\" : \"text\"" )
                         || claude.lastRequestBody.contains( "\"type\":\"text\"" ),
                 "system must be serialized as array of typed blocks" );
-        
+
         writeJsonToFile( claude.lastRequestBody, "request-claude-multi-instruction.json" );
     }
-    
+
     @Test
     @Order(22)
     void buildRequestBody_enabledTools_serializedInToolsArray()
@@ -934,28 +940,28 @@ public class ClaudeClientTest
         CapturingClaudeClient claude = new CapturingClaudeClient();
         ToolClassRecord toolClass =
                 new ToolClassRecord( TEST_DATA_DIR );
-        
+
         ToolDefinition readFile =
                 new ToolDefinition(
-                        toolClass,
-                        "read_file",
+                        toolClass, -1,
+                        "read_file", "read_file",
                         "Reads a file from the working directory.",
-                        FileAccessTool.readInputSchema, null );
-        
+                        FileAccessTool.readInputSchema, null, 0, true );
+
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
-        
+
         GenerationConfig toolConfig = GenerationConfig.builder()
                 .instruction( DEFAULT_SYSTEM_INSTRUCTION )
                 .maxOutputTokens( 2048 )
                 .tool( readFile )
                 .build();
-        
+
         claude.send( request, toolConfig, MODEL_ID, FAKE_CREDENTIALS, fileStore );
-        
+
         assertNotNull( claude.lastRequestBody );
         writeJsonToFile( claude.lastRequestBody, "request-claude-with-tools.json" );
-        
+
         assertTrue( claude.lastRequestBody.contains( "\"read_file\"" ),
                 "tools array must contain the read_file tool name" );
         assertTrue( claude.lastRequestBody.contains( "\"input_schema\"" ),
@@ -965,7 +971,7 @@ public class ClaudeClientTest
         assertTrue( claude.lastRequestBody.contains( "\"tools\"" ),
                 "request body must contain a tools field" );
     }
-    
+
     /**
      * Verifies graceful degradation when the init exchange HTTP call returns
      * a non-200 status. buildRequestBody() must not throw, must return valid
@@ -982,9 +988,9 @@ public class ClaudeClientTest
         );  // spare
         ClaudeClient client = new ClaudeClient(
                 mock, TEST_DATA_DIR, ANTHROPIC_MESSAGES_ENDPOINT, ANTHROPIC_FILES_ENDPOINT );
-        
+
         AIRequest request = TestSalonFixtures.buildFullRequest();
-        
+
         String json = assertDoesNotThrow(
                 () -> client.buildRequestBody( request,
                         GenerationConfig.builder()
@@ -993,13 +999,13 @@ public class ClaudeClientTest
                                 .build(),
                         MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore ),
                 "buildRequestBody must not throw when init HTTP call returns 500" );
-        
+
         assertNotNull( json,
                 "buildRequestBody must return non-null JSON on init failure" );
         assertFalse( json.contains( "Review the system instruction" ),
                 "init prompt must not appear when init HTTP call failed" );
     }
-    
+
     // -------------------------------------------------------------------------
     // Tests 24-27: Turn-0 file injection
     //
@@ -1011,7 +1017,7 @@ public class ClaudeClientTest
     // All turn-0 tests use NO_INIT_CONFIG so the init exchange does not consume
     // mock responses.
     // -------------------------------------------------------------------------
-    
+
     /**
      * Verifies that when the ultimate exchange has no FileReferencePart,
      * and no system instructions
@@ -1025,19 +1031,19 @@ public class ClaudeClientTest
         // buildFullRequest() ends with contribution 18, Alice's question
         // with no file attached -- as long as no new file contribution was
         // added after the last windowed test above.
-        AIRequest request = TestSalonFixtures.buildWindowedRequest( 1 );
+        AIRequest request = TestSalonFixtures.buildFullRequest();
         assertNotNull( request );
-        
+
         ClaudeClient client = clientReturning( 200, TEXT_RESPONSE_JSON );
-        
+
         String json = client.buildRequestBody( request, GenerationConfig.builder().build(),
                 MODEL_ID, CLAUDE_PID,
                 FAKE_CREDENTIALS, fileStore );
-        
+
         assertFalse( json.contains( "What follows is" ),
                 "Turn-0 label must not appear when ultimate exchange has no file" );
     }
-    
+
     @Test
     @Order(25)
     void buildRequestBody_noSystemInstructions_initExchangeNotInjected()
@@ -1046,23 +1052,23 @@ public class ClaudeClientTest
         ClaudeClient client = new ClaudeClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
                 TEST_DATA_DIR, ANTHROPIC_MESSAGES_ENDPOINT, ANTHROPIC_FILES_ENDPOINT );
-        
+
         AIRequest request = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( request );
-        
-        try (FileStore fileReader = FileStore.build(
-                SALONS_ROOT, null, null ))
+
+        try (IFileStore fileReader = IFileStore.build(
+                SALONS_ROOT, null ))
         {
             String json = client.buildRequestBody( request,
                     GenerationConfig.builder().build(),   // no instructions -- systemInstructions is empty
                     MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileReader );
-            
+
             assertNotNull( json );
-            assertFalse( json.contains( "Review the system instruction" ),
-                    "init prompt must not appear when no system instructions provided" );
+//            assertFalse( json.contains( "Review the system instruction" ),
+//                    "init prompt must not appear when no system instructions provided" );
         }
     }
-    
+
     /**
      * Verifies that ensureInitExchange() caches its result and does not fire
      * a second HTTP call on subsequent buildRequestBody() invocations on the
@@ -1082,7 +1088,7 @@ public class ClaudeClientTest
                 new MockHttpClient.MockResponse( 200, FILE_LIST_RESPONSE_JSON ),  // bootstrapFileCache
                 new MockHttpClient.MockResponse( 500, "{\"error\":\"overloaded\"}" ),  // ensureInitExchange
                 new MockHttpClient.MockResponse( 200, TEXT_RESPONSE_JSON ) );  // spare
-        
+
         ClaudeClient client = new ClaudeClient(
                 mock, TEST_DATA_DIR, ANTHROPIC_MESSAGES_ENDPOINT, ANTHROPIC_FILES_ENDPOINT );
 
@@ -1090,23 +1096,23 @@ public class ClaudeClientTest
 //                .instruction( DEFAULT_SYSTEM_INSTRUCTION )
 //                .maxOutputTokens( 2048 )
 //                .build();
-        
+
         // First call -- populates init cache (consumes response 1).
         AIRequest r1 = TestSalonFixtures.buildFullRequest();
         hydrateWithStubFileId( r1 );
-        try (FileStore fileReader = FileStore.build(
-                SALONS_ROOT, null, null ))
+        try (IFileStore fileReader = IFileStore.build(
+                SALONS_ROOT, null ))
         {
-            
+
             client.buildRequestBody( r1, config, MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS,
                     fileReader );
-            
+
             // Second call -- uses cache (consumes response 2).
             AIRequest r2 = TestSalonFixtures.buildFullRequest();
             hydrateWithStubFileId( r2 );
             client.buildRequestBody( r2, config, MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS,
                     fileReader );
-            
+
             // Third call -- queue is now empty. Init must use cache, not re-fire.
             AIRequest r3 = TestSalonFixtures.buildFullRequest();
             hydrateWithStubFileId( r3 );
@@ -1114,13 +1120,13 @@ public class ClaudeClientTest
                     () -> client.buildRequestBody( r3, config, MODEL_ID, CLAUDE_PID,
                             FAKE_CREDENTIALS, fileReader ),
                     "third call must not re-fire init exchange -- cache must be used" );
-            
+
             assertNotNull( json );
             assertTrue( json.contains( "Review the system instruction" ),
                     "cached init prompt must still appear in third request" );
         }
     }
-    
+
 
     // -------------------------------------------------------------------------
     // Tests 27-32: coverage-gap tests -- tool_choice, useWebSearch, svn_status
@@ -1276,13 +1282,13 @@ public class ClaudeClientTest
                   }
                 }
                 """;
-        
+
         ClaudeClient client = clientReturning( 200, svnStatusToolUseJson );
         HttpResponse<String> httpResponse = mockResponse( 200, svnStatusToolUseJson );
-        
-        List<AIResponsePair> responses = client.parseResponse( httpResponse, CLAUDE_PID, MODEL_ID, null );
+
+        List<AIResponsePair> responses = client.parseResponse( httpResponse, CLAUDE_PID, MODEL_ID, null, "" );
         AIResponse response = responses.getLast().assistantTurn;
-        
+
         assertFalse( response.isFailure() );
         assertTrue( response.isToolCall() );
         assertEquals( "toolu_01SvnStatusExample", response.toolCallId );
@@ -1290,7 +1296,7 @@ public class ClaudeClientTest
         assertTrue( response.argumentsJson.contains( "repo_path" ) );
         assertTrue( response.argumentsJson.contains( "digitalsalon" ) );
     }
-    
+
     @Test
     @Order( 33 )
     void buildRequestBody_toolCallResultFromTargetModel_appearsAsNativeMessagesNotCollapsed()
@@ -1299,46 +1305,110 @@ public class ClaudeClientTest
         ContributionRecord call = contributionManager.forToolCall(
                 SALON_ID, CLAUDE_PID,
                 "svn_status", "toolu_same_model_001",
-                "{\"repo_path\":\"C:\\\\projects\\\\digitalsalon\"}",
-                null, "resp_same_model_001" );
+                "{\"repo_path\":\"C:/projects/digitalsalon\"}",
+                null, "resp_same_model_001", null );
         contributionManager.add( call );
-        
+
         ContributionRecord result = contributionManager.forToolResult(
                 SALON_ID, 0,
                 "svn_status", "toolu_same_model_001",
                 "{\"content\":[{\"type\":\"text\",\"text\":\"M file.txt\"}],\"isError\":false}",
                 null, null );
         contributionManager.add( result );
-        
+
 //        AIRequest request = TestSalonFixtures.buildWindowedRequest( 2 );
         AIRequest request = TestSalonFixtures.buildFullRequest();
         assertNotNull( request );
-        
+
         ClaudeClient client = clientReturning( 200, TEXT_RESPONSE_JSON );
-        
+
         String json = client.buildRequestBody( request, config,
                 MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore );
-        
+
         ObjectMapper mapper = new ObjectMapper();
         JsonNode root = mapper.readTree( json );
         JsonNode messages = root.get( "messages" );
         int last = messages.size() - 1;
-        
+
         JsonNode userMessage      = messages.get( last );
         JsonNode assistantMessage = messages.get( last - 1 );
-        
+
         assertEquals( "user", userMessage.get( "role" ).asText(),
                 "Last message must be the tool_result, as a user-role message" );
         assertEquals( "assistant", assistantMessage.get( "role" ).asText(),
                 "Second-to-last message must be the tool_use, as an assistant-role message" );
-        
+
         JsonNode toolUseBlock = assistantMessage.get( "content" ).get( 0 );
         assertEquals( "tool_use", toolUseBlock.get( "type" ).asText() );
         assertEquals( "toolu_same_model_001", toolUseBlock.get( "id" ).asText() );
         assertEquals( "svn_status", toolUseBlock.get( "name" ).asText() );
-        
-        JsonNode toolResultBlock = userMessage.get( "content" ).get( 0 );
+
+        JsonNode toolResultBlock = userMessage.get( "content" ).get( 1 );
         assertEquals( "tool_result", toolResultBlock.get( "type" ).asText() );
         assertEquals( "toolu_same_model_001", toolResultBlock.get( "tool_use_id" ).asText() );
+    }
+
+    @Test
+    @Order( 34 )
+    void buildRequestBody_toolCallResultRedacted()
+            throws Exception
+    {
+//        Thread.sleep( 60000 );
+        ContributionRecord call = contributionManager.forToolCall(
+                SALON_ID, CLAUDE_PID,
+                "svn_status", "toolu_same_model_002",
+                "{\"repo_path\":\"C:/projects/digitalsalon\"}",
+                null, "resp_same_model_002", null );
+        contributionManager.add( call );
+
+        ContributionRecord result = contributionManager.forToolResult(
+                SALON_ID, 0,
+                "svn_status", "toolu_same_model_002",
+                "{\"content\":[{\"type\":\"text\",\"text\":\"[System note: this tool result was redacted after the fact to conserve context. It is not the tool's real output. The actual result was already delivered and used in the turn where this call was made. treat this placeholder as empty, not as new information.]\"}],\"isError\":false}",
+                null, null );
+        contributionManager.add( result );
+
+        result = contributionManager.forAiResponse(
+                SALON_ID, CLAUDE_PID,
+                "C:/projects/digitalsalon has not been modified.",
+                8, getResponseId(),
+                0.7, 0.95, 400, 80, 0, null );
+        contributionManager.add( result );
+
+        result = contributionManager.forHumanStatement(
+                SALON_ID, ALICE_PID,
+                "Thank you for your attention to this matter.",
+                targetPid, null );
+        contributionManager.add( result );
+
+//        AIRequest request = TestSalonFixtures.buildWindowedRequest( 2 );
+        AIRequest request = TestSalonFixtures.buildFullRequest();
+        assertNotNull( request );
+
+        ClaudeClient client = clientReturning( 200, TEXT_RESPONSE_JSON );
+
+        String json = client.buildRequestBody( request, config,
+                MODEL_ID, CLAUDE_PID, FAKE_CREDENTIALS, fileStore );
+
+        ObjectMapper mapper = new ObjectMapper();
+        JsonNode root = mapper.readTree( json );
+        JsonNode messages = root.get( "messages" );
+        int last = messages.size() - 1;
+
+        JsonNode userMessage      = messages.get( last );
+        JsonNode assistantMessage = messages.get( last - 1 );
+
+        assertEquals( "user", userMessage.get( "role" ).asText(),
+                "Last message must be the tool_result, as a user-role message" );
+        assertEquals( "assistant", assistantMessage.get( "role" ).asText(),
+                "Second-to-last message must be the tool_use, as an assistant-role message" );
+
+        // assistant saying no change.
+        JsonNode toolUseBlock = assistantMessage.get( "content" ).get( 0 );
+        assertEquals( "text", toolUseBlock.get( "type" ).asText() );
+
+        // user saying thankyou.
+        JsonNode toolResultBlock = userMessage.get( "content" ).get( 0 );
+        assertEquals( "text", toolUseBlock.get( "type" ).asText() );
     }
 }

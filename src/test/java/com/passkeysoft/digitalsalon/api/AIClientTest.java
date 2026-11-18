@@ -1,8 +1,7 @@
 package com.passkeysoft.digitalsalon.api;
 
 import com.passkeysoft.digitalsalon.dto.*;
-import com.passkeysoft.digitalsalon.svn.FileStore;
-import java.io.File;
+import com.passkeysoft.digitalsalon.vcs.IFileStore;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -100,14 +99,14 @@ public class AIClientTest
                                            String           modelId,
                                            int  modelParticipantId,
                                            String apiKey,
-                                            FileStore fileStore )
+                                            IFileStore fileStore )
         {
             throw new UnsupportedOperationException( "stub" );
         }
 
         @Override
         protected List<AIResponsePair> parseResponse( HttpResponse<String> httpResponse,
-                                            int participantModelId, String modelId, FileStore fileStore )
+                                            int participantModelId, String modelId, IFileStore fileStore, String r )
         {
             throw new UnsupportedOperationException( "stub" );
         }
@@ -165,7 +164,7 @@ public class AIClientTest
     void collapse_singleTextExchange_producesConversationRoot()
     {
         List<Exchange> exchanges = List.of(
-                 new Exchange( new TextPart( ALICE_PID, ALICE, timestamp, 1, "Hello." )));
+                 new Exchange( new TextPart( ALICE_PID, ALICE, timestamp, 1, "Hello." ), 0));
         String xml = client.collapse( exchanges );
 
         assertNotNull( xml );
@@ -180,7 +179,7 @@ public class AIClientTest
     void collapse_singleTextExchange_producesCorrectMessageAttributes()
     {
         List<Exchange> exchanges = List.of(
-                new Exchange( new TextPart( ALICE_PID, ALICE, timestamp, 42, "Does section 3 hold?" )));
+                new Exchange( new TextPart( ALICE_PID, ALICE, timestamp, 42, "Does section 3 hold?" ), MODEL_PID ));
 
         String xml = client.collapse( exchanges );
 
@@ -199,7 +198,7 @@ public class AIClientTest
     void collapse_singleTextExchange_textInCdata()
     {
         List<Exchange> exchanges = List.of(
-                new Exchange( new TextPart( ALICE_PID, ALICE, timestamp, 1, "Does section 3 hold?" )));
+                new Exchange( new TextPart( ALICE_PID, ALICE, timestamp, 1, "Does section 3 hold?" ), MODEL_PID));
 
         String xml = client.collapse( exchanges );
 
@@ -222,7 +221,7 @@ public class AIClientTest
                 new Exchange( List.of(
                         new FileReferencePart( ALICE_PID, ALICE, timestamp, 1, "yaddatest.pdf",
                                 "application/pdf" ),
-                        new TextPart( ALICE_PID, ALICE, timestamp, 1, "Please review section 4." ))));
+                        new TextPart( ALICE_PID, ALICE, timestamp, 1, "Please review section 4." )), MODEL_PID));
 
         String xml = client.collapse( exchanges );
 
@@ -239,7 +238,7 @@ public class AIClientTest
         List<Exchange> exchanges = List.of(
                 new Exchange( List.of(
                         new FileReferencePart( ALICE_PID, ALICE, timestamp, 1, "/salon/paper.pdf", "application/pdf" ),
-                        new TextPart( ALICE_PID, ALICE, timestamp, 1, "Please review section 4." ))));
+                        new TextPart( ALICE_PID, ALICE, timestamp, 1, "Please review section 4." )), MODEL_PID ));
 
         String xml = client.collapse( exchanges );
 
@@ -263,7 +262,7 @@ public class AIClientTest
                 new Exchange( List.of(
                         new FileReferencePart( ALICE_PID, ALICE, timestamp, 1, "/salon/paper.pdf","application/pdf" ),
                         new FileReferencePart( ALICE_PID, ALICE, timestamp, 1, "/salon/appendix.pdf", "application/pdf" ),
-                        new TextPart( ALICE_PID, ALICE, timestamp, 1, "Compare these two documents." ))));
+                        new TextPart( ALICE_PID, ALICE, timestamp, 1, "Compare these two documents." )), MODEL_PID));
 
         String xml = client.collapse( exchanges );
 
@@ -289,7 +288,7 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange(
-                        new FileReferencePart( ALICE_PID, ALICE, timestamp, 1, "/salon/paper.pdf", "application/pdf" )));
+                        new FileReferencePart( ALICE_PID, ALICE, timestamp, 1, "/salon/paper.pdf", "application/pdf" ), MODEL_PID));
 
         String xml = client.collapse( exchanges );
 
@@ -312,7 +311,7 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange( List.of( new ToolCallPart( MODEL_PID, MODEL, timestamp, 5, "tc-001", "ReadFile",
-                        "{\"path\":\"appendix.pdf\"}", ""  ))));
+                        "{\"path\":\"appendix.pdf\"}", "", null  )), MODEL_PID));
 
         String xmlString = client.collapse( exchanges );
 
@@ -334,7 +333,7 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange( new ToolResultPart( MCP_PID, MCP, timestamp, 6, "ReadFile", "tc-001",
-                        "Appendix A: convergence proof...", false )));
+                        "Appendix A: convergence proof...", false ), MODEL_PID));
 
         String xml = client.collapse( exchanges );
 
@@ -356,9 +355,9 @@ public class AIClientTest
     {
         List<Exchange> exchanges = List.of(
                 new Exchange( new ToolCallPart( MODEL_PID, MODEL, timestamp, 5, "ReadFile", "tc-001",
-                        "{\"path\":\"appendix.pdf\"}", ""  )),
+                        "{\"path\":\"appendix.pdf\"}", "", null  ), MODEL_PID ),
                 new Exchange( new ToolResultPart( MCP_PID, MCP, timestamp, 6, "ReadFile", "tc-001",
-                        "Appendix A content...", false )));
+                        "Appendix A content...", false ), MODEL_PID));
 
         String xml = client.collapse( exchanges );
 
@@ -392,9 +391,9 @@ public class AIClientTest
     void collapse_multipleExchanges_allAppearInOrder()
     {
         List<Exchange> exchanges = List.of(
-                new Exchange( new TextPart( ALICE_PID, ALICE, timestamp, 1, "First message." )),
-                new Exchange( new TextPart( BOB_PID, BOB, timestamp,   2, "Second message." )),
-                new Exchange( new TextPart( ALICE_PID, ALICE, timestamp, 3, "Third message." )));
+                new Exchange( new TextPart( ALICE_PID, ALICE, timestamp, 1, "First message." ), MODEL_PID ),
+                new Exchange( new TextPart( BOB_PID, BOB, timestamp,   2, "Second message." ), MODEL_PID ),
+                new Exchange( new TextPart( ALICE_PID, ALICE, timestamp, 3, "Third message." ), MODEL_PID ));
 
         String xml = client.collapse( exchanges );
 
@@ -417,14 +416,14 @@ public class AIClientTest
         // One TEXT, one FILE+TEXT (combined → 1), one TOOL_CALL, one TOOL_RESULT
         // Expected message count: 4
         List<Exchange> exchanges = List.of(
-                new Exchange( new TextPart( ALICE_PID, ALICE, timestamp,1, "Please review." )),
+                new Exchange( new TextPart( ALICE_PID, ALICE, timestamp,1, "Please review." ), MODEL_PID ),
                 new Exchange( List.of(
                         new FileReferencePart( ALICE_PID, ALICE, timestamp, 2, "/salon/paper.pdf", "application/pdf" ),
-                        new TextPart( ALICE_PID, ALICE, timestamp, 2, "Here is the paper." ))),
+                        new TextPart( ALICE_PID, ALICE, timestamp, 2, "Here is the paper." )), MODEL_PID ),
                 new Exchange( new ToolCallPart( MODEL_PID, MODEL, timestamp, 3, "ReadFile", "tc-002",
-                        "{\"path\":\"paper.pdf\"}", "" )),
+                        "{\"path\":\"paper.pdf\"}", "", null ), 0),
                 new Exchange( new ToolResultPart( MCP_PID, MCP, timestamp, 4, "ReadFile", "tc-002",
-                        "File contents...", false )));
+                        "File contents...", false ), MODEL_PID ));
 
         String xml = client.collapse( exchanges );
 
@@ -461,10 +460,10 @@ public class AIClientTest
         }
 
         @Override protected String buildRequestBody( AIRequest r, GenerationConfig c,
-                String m, int p, String k, FileStore f ) { return ""; }
+                String m, int p, String k, IFileStore f ) { return ""; }
 
         @Override protected List<AIResponsePair> parseResponse( HttpResponse<String> b,
-                int participantModelId, String m, FileStore f )
+                int participantModelId, String m, IFileStore f, String r )
         { return null; }
 
         @Override protected java.net.http.HttpRequest buildHttpRequest(
@@ -498,10 +497,10 @@ public class AIClientTest
         }
 
         @Override protected String buildRequestBody( AIRequest r, GenerationConfig c,
-                String m, int p, String k, FileStore f ) { return ""; }
+                String m, int p, String k, IFileStore f ) { return ""; }
 
         @Override protected List<AIResponsePair> parseResponse( HttpResponse<String> b,
-                int participantModelId, String m, FileStore f ) { return null; }
+                int participantModelId, String m, IFileStore f, String r ) { return null; }
         @Override protected java.net.http.HttpRequest buildHttpRequest(
                 String b, String m, String k ) { return null; }
     }
@@ -632,7 +631,7 @@ public class AIClientTest
                 new Exchange( new AiResponsePart( MODEL_PID, MODEL, timestamp, 11,
                          " Follow-up blocked by safety filters", -1,
                         "Thoughts", null, "SAFETY_BLOCK"
-                        )));
+                        ), MODEL_PID ));
 
         String xml = client.collapse( exchanges );
 
@@ -654,7 +653,7 @@ public class AIClientTest
         List<Exchange> exchanges = List.of(
                 new Exchange( new FileReferencePart( ALICE_PID, ALICE, timestamp, 2,
                         "paper.pdf",
-                        "application/pdf" )));
+                        "application/pdf" ), MODEL_PID ));
 
         String xml = client.collapse( exchanges );
 
@@ -677,7 +676,7 @@ public class AIClientTest
         byte[] data = "hello inline".getBytes( UTF_8 );
         List<Exchange> exchanges = List.of(
                 new Exchange( new InlineDataPart( MODEL_PID, MODEL, timestamp, 7,
-                        data, "text/plain" )));
+                        data, "text/plain" ), MODEL_PID ));
 
         String xml = client.collapse( exchanges );
 

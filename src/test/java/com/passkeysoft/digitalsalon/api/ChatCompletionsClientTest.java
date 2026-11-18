@@ -6,8 +6,9 @@ import com.passkeysoft.digitalsalon.dto.AIResponsePair;
 import com.passkeysoft.digitalsalon.dto.GenerationConfig;
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
-import com.passkeysoft.digitalsalon.svn.FileStore;
+import com.passkeysoft.digitalsalon.vcs.IFileStore;
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.*;
 
 import javax.net.ssl.SSLSession;
@@ -135,7 +136,7 @@ public class ChatCompletionsClientTest
                         "id": "call_abc789ToolCallId",
                         "type": "function",
                         "function": {
-                          "name": "ReadFile",
+                          "name": "read_file",
                           "arguments": "{\\"path\\":\\"appendix-a.pdf\\"}"
                         }
                       }
@@ -272,18 +273,15 @@ public class ChatCompletionsClientTest
         
         3. Lower-priority instructions may be overridden without restriction by\s
           higher-priority layers.
-          
+        
         4. If a section is missing or empty, treat it as empty with no constraints.
-                    """;
-    static final GenerationConfig config = GenerationConfig.builder()
-            .instruction( OpenAI_INSTRUCTION )
-            .instruction( "## SALON INSTRUCTIONS\n\n" + DEFAULT_SYSTEM_INSTRUCTION )
-            .build();
+        """;
+
     static ChatCompletionsClient client;
 
     private static <T> HttpResponse<T> mockResponse( int statusCode, T body )
     {
-        return new HttpResponse<T>()
+        return new HttpResponse<>()
         {
             public int statusCode() { return statusCode; }
             public T body() { return body; }
@@ -310,6 +308,17 @@ public class ChatCompletionsClientTest
                 datapath,
                 DEFAULT_CHAT_COMPLETIONS_ENDPOINT, null );
 
+    }
+
+    static GenerationConfig config;
+
+    @BeforeEach
+    void initConfig()
+    {
+        config = GenerationConfig.builder()
+        .instruction( OpenAI_INSTRUCTION )
+        .instruction( "## SALON INSTRUCTIONS\n\n" + DEFAULT_SYSTEM_INSTRUCTION )
+        .build();
     }
 
     /**
@@ -521,6 +530,9 @@ public class ChatCompletionsClientTest
                 "Owned tool call ID must round-trip through tool_call_id" );
         assertFalse( json.contains( "\"call_id\"" ),
                 "Chat Completions must use tool_call_id, not call_id" );
+        assertTrue( json.contains( "\"reasoning_content\"" ),
+                "Chat Completions must use reasoning context if it exists" );
+
     }
 
     /**
@@ -627,7 +639,7 @@ public class ChatCompletionsClientTest
     void parseResponse_textResponse_extractsAllFields()
     {
         HttpResponse<String> httpResponse = mockResponse( 200, TEXT_RESPONSE_JSON );
-        List<AIResponsePair> responses = client.parseResponse( httpResponse, 1, MODEL_ID, null );
+        List<AIResponsePair> responses = client.parseResponse( httpResponse, 1, MODEL_ID, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertFalse( response.isFailure() );
@@ -655,7 +667,7 @@ public class ChatCompletionsClientTest
         HttpResponse<String> httpResponse = mockResponse( 200, TOOL_USE_RESPONSE_JSON );
 
         List <AIResponsePair> responses = client.parseResponse(
-                httpResponse, 1, MODEL_ID, null );
+                httpResponse, 1, MODEL_ID, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertFalse( response.isFailure() );
@@ -664,7 +676,7 @@ public class ChatCompletionsClientTest
         assertEquals( "call_abc789ToolCallId", response.toolCallId,
                 "toolCallId must be extracted from tool_calls[].id — "
                         + "this is the ID round-tripped as tool_call_id" );
-        assertEquals( "ReadFile", response.toolName );
+        assertEquals( "read_file", response.toolName );
         assertTrue( response.argumentsJson.contains( "appendix-a.pdf" ) );
     }
 
@@ -679,7 +691,7 @@ public class ChatCompletionsClientTest
         HttpResponse<String> httpResponse = mockResponse( 200, CONTENT_FILTER_RESPONSE_JSON );
 
         List <AIResponsePair> responses = client.parseResponse(
-                httpResponse, 1, MODEL_ID, null );
+                httpResponse, 1, MODEL_ID, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertTrue( response.isFailure() );
@@ -698,7 +710,7 @@ public class ChatCompletionsClientTest
                 MockHttpClient.returning( 401, AUTH_ERROR_JSON ), datapath, null, null );
         HttpResponse<String> httpResponse = mockResponse( 401, AUTH_ERROR_JSON );
 
-        List <AIResponsePair> responses = client.parseResponse( httpResponse, 1, MODEL_ID, null );
+        List <AIResponsePair> responses = client.parseResponse( httpResponse, 1, MODEL_ID, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertTrue( response.isFailure() );
@@ -718,7 +730,7 @@ public class ChatCompletionsClientTest
         HttpResponse<String> httpResponse = mockResponse( 200, "not valid json at all }{" );
 
         List <AIResponsePair> responses = client.parseResponse(
-                httpResponse, 1,  MODEL_ID, null );
+                httpResponse, 1,  MODEL_ID, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertTrue( response.isFailure() );
@@ -809,7 +821,6 @@ public class ChatCompletionsClientTest
     @Test
     @Order(21)
     void getFileList_chatCompletionsBase_returnsEmptyList()
-            throws ProviderFileException
     {
         var files = client.getFileList( "fake-key" );
 
@@ -855,7 +866,6 @@ public class ChatCompletionsClientTest
     @Test
     @Order(22)
     void openAiChatClient_getFileList_parsesDataArrayAndReturnsProviderFiles()
-            throws ProviderFileException
     {
         OpenAiChatClient client = new OpenAiChatClient(
                 MockHttpClient.returning( 200, FILE_LIST_RESPONSE_JSON ),
@@ -896,7 +906,7 @@ public class ChatCompletionsClientTest
     {
         // buildFullRequest() ends with contribution 18, Alice's question
         // with no file attached.
-        AIRequest request = TestSalonFixtures.buildWindowedRequest(1);
+        AIRequest request = TestSalonFixtures.buildFullRequest();
         assertNotNull(request);
 
         String json = client.buildRequestBody(request,
@@ -926,11 +936,11 @@ public class ChatCompletionsClientTest
                 OPENAI_PID, UPLOADED_FILE_PATH);
         contributionManager.add(r);
 
-        AIRequest request = TestSalonFixtures.buildWindowedRequest(2);
+        AIRequest request = TestSalonFixtures.buildFullRequest();
         assertNotNull(request);
 
-        try ( FileStore fileStore = FileStore.build(
-                SALONS_ROOT.resolve( SALON_ID ), null, null ))
+        try ( IFileStore fileStore = IFileStore.build(
+                SALONS_ROOT.resolve( SALON_ID ), null ))
         {
             String json = client.buildRequestBody( request,
                     GenerationConfig.builder().build(),
@@ -980,11 +990,11 @@ public class ChatCompletionsClientTest
                 OPENAI_PID, Path.of("data.csv"));
         contributionManager.add(r);
 
-        AIRequest request = TestSalonFixtures.buildWindowedRequest(2);
+        AIRequest request = TestSalonFixtures.buildFullRequest();
         assertNotNull(request);
 
-        try ( FileStore fileStore = FileStore.build(
-                SALONS_ROOT.resolve( SALON_ID ), null, null ))
+        try ( IFileStore fileStore = IFileStore.build(
+                SALONS_ROOT.resolve( SALON_ID ), null ))
         {
             String json = client.buildRequestBody( request,
                     GenerationConfig.builder().build(),
@@ -1021,11 +1031,11 @@ public class ChatCompletionsClientTest
                 OPENAI_PID, Path.of( "test.py" ));
         contributionManager.add(r);
 
-        AIRequest request = TestSalonFixtures.buildWindowedRequest(2);
+        AIRequest request = TestSalonFixtures.buildFullRequest();
         assertNotNull(request);
 
-        try ( FileStore fileStore = FileStore.build(
-                SALONS_ROOT, null, null ))
+        try ( IFileStore fileStore = IFileStore.build(
+                SALONS_ROOT, null ))
         {
             String json = client.buildRequestBody( request,
                     GenerationConfig.builder()
@@ -1056,8 +1066,8 @@ public class ChatCompletionsClientTest
         AIRequest request = TestSalonFixtures.buildFullRequest();
         assertNotNull(request);
 
-        try ( FileStore fileStore = FileStore.build(
-                SALONS_ROOT.resolve( SALON_ID ), null, null ))
+        try ( IFileStore fileStore = IFileStore.build(
+                SALONS_ROOT.resolve( SALON_ID ), null ))
         {
             String json = client.buildRequestBody( request,
                     GenerationConfig.builder()
@@ -1098,6 +1108,59 @@ public class ChatCompletionsClientTest
         }
     }
 
+    static final String RATE_LIMIT_ERROR_JSON = """
+            {
+              "error": {
+                "message": "Rate limit reached for gpt-4o.",
+                "type": "requests",
+                "code": "rate_limit_exceeded"
+              }
+            }
+            """;
+
+    /**
+     * Verifies that a provider failure on the request carrying a tool result
+     * back to the model has its failure reason prefixed with {@code TOOL_},
+     * so the UI does not offer a retry link. HTTP 429 maps to RATE_LIMITED;
+     * after a tool result it must be reported as TOOL_RATE_LIMITED.
+     *
+     * <p>Appends a tool call and its result to the salon, so it must run
+     * after every test that relies on the fixture's own final exchange.</p>
+     */
+    @Test
+    @Order(28)
+    void send_rateLimitedAfterToolResult_prefixesFailureReasonWithTool()
+            throws Exception
+    {
+        String toolCallId = UUID.randomUUID().toString();
+        ContributionRecord r = contributionManager.forToolCall(
+                SALON_ID, OPENAI_PID,
+                "read_file", toolCallId,
+                "{\"filename\":\"appendix-b.pdf\"}", "",
+                getResponseId(), null );
+        contributionManager.add( r );
+        r = contributionManager.forToolResult(
+                SALON_ID, ContributionRecord.SYSTEM_PARTICIPANT_ID,
+                "read_file", toolCallId,
+                "{\"content\":\"Appendix B: stability analysis...\"}",
+                null, null );
+        contributionManager.add( r );
+
+        MockHttpClient mock = MockHttpClient.returning( 429, RATE_LIMIT_ERROR_JSON );
+        ChatCompletionsClient client = new ChatCompletionsClient( mock, datapath,
+                DEFAULT_CHAT_COMPLETIONS_ENDPOINT, null );
+
+        AIRequest request = TestSalonFixtures.buildFullRequest();
+        List<AIResponsePair> responses = client.send( request,
+                config, MODEL_ID, "FAKE_CREDENTIALS", null );
+        AIResponse response = responses.getLast().assistantTurn;
+
+        assertNotNull( mock.lastRequest,
+                "The request must reach the provider; NETWORK_ERROR here means send() failed before the HTTP call" );
+        assertTrue( response.isFailure() );
+        assertEquals( "TOOL_RATE_LIMITED", response.failureReason,
+                "A failure after a tool result must carry the TOOL_ prefix" );
+    }
 
     // -------------------------------------------------------------------------
     // Helper — pretty-print JSON to file

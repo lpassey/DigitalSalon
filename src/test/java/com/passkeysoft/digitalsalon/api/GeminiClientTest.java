@@ -5,9 +5,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.passkeysoft.digitalsalon.dto.*;
 
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
+import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
+import com.passkeysoft.digitalsalon.persistence.ParticipantManager.SalonParticipantRecord;
 import com.passkeysoft.digitalsalon.persistence.ToolDefinitionManager;
-import com.passkeysoft.digitalsalon.svn.FileStore;
-import com.passkeysoft.digitalsalon.tool.FileAccessTool;
+import com.passkeysoft.digitalsalon.vcs.IFileStore;
+import java.util.UUID;
+import tools.FileAccessTool;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -153,10 +156,10 @@ public class GeminiClientTest
         TestSalonFixtures.initialize( TestSalonFixtures.PROVIDER.GEMINI, SALON_ID );
         ToolDefinition readFile =
                 new ToolDefinition(
-                        toolClass,
-                        "ReadFile",
+                        toolClass,  -1,
+                        "read_file","read_file",
                         "Reads a file from the working directory.",
-                        FileAccessTool.readInputSchema, null );
+                        FileAccessTool.readInputSchema, null, 0, true );
 
         defaultConfig = GenerationConfig.builder()
                 .instruction( DEFAULT_SYSTEM_INSTRUCTION )
@@ -411,7 +414,7 @@ public class GeminiClientTest
     @Order( 13 )
     void buildRequestBody_windowedContext_stillAlternates() throws Exception
     {
-        AIRequest request = TestSalonFixtures.buildWindowedRequest( 5 );
+        AIRequest request = TestSalonFixtures.buildFullRequest();
         assertNotNull( request );
 
         String json = client.buildRequestBody( request, defaultConfig,
@@ -467,7 +470,7 @@ public class GeminiClientTest
 
         HttpResponse<String> httpResponse = mockResponse( 200, simulatedResponse );
         List <AIResponsePair> responses = client.parseResponse( httpResponse, GEMINI_PRO_PID,
-                MODEL_GEMINI_PRO, null );
+                MODEL_GEMINI_PRO, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertFalse( response.isFailure() );
@@ -485,18 +488,21 @@ public class GeminiClientTest
     void parseResponse_toolCallResponse()
     {
         // Note: Gemini public v1beta API does not return id on function_call.
-        // toolCallId is always null for Gemini responses.
+        // toolCallId is generated when missing for Gemini responses.
         String simulatedResponse = """
                 {
                   "candidates": [{
                     "content": {
                       "role": "model",
-                      "parts": [{
-                        "function_call": {
-                          "name": "ReadFile",
-                          "args": { "path": "appendix-a.pdf" }
+                      "parts": [
+                      {
+                        "function_call":
+                        {
+                          "name": "read_file",
+                          "args": { "filename": "appendix-a.pdf" }
                         }
-                      }]
+                      }
+                      ]
                     },
                     "finishReason": "STOP"
                   }],
@@ -506,16 +512,15 @@ public class GeminiClientTest
                   }
                 }
                 """;
-
         HttpResponse<String> httpResponse = mockResponse( 200, simulatedResponse );
         List <AIResponsePair> responses = client.parseResponse( httpResponse,
-                GEMINI_FLASH_PID, MODEL_GEMINI_FLASH, null );
+                GEMINI_FLASH_PID, MODEL_GEMINI_FLASH, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertFalse( response.isFailure() );
         assertTrue( response.isToolCall() );
 
-        assertEquals( "ReadFile", response.toolName );
+        assertEquals( "read_file", response.toolName );
         assertNotNull( response.toolCallId,
                 "Gemini public API should return a random UUID on function_call" );
         assertNotNull( response.argumentsJson );
@@ -535,7 +540,7 @@ public class GeminiClientTest
                 """;
         HttpResponse<String> httpResponse = mockResponse( 200, simulatedResponse );
         List <AIResponsePair> responses = client.parseResponse( httpResponse,
-                GEMINI_FLASH_PID, MODEL_GEMINI_FLASH, null );
+                GEMINI_FLASH_PID, MODEL_GEMINI_FLASH, null, "" );
         AIResponse response = responses.getFirst().assistantTurn;
 
         assertTrue( response.isFailure() );
@@ -646,16 +651,17 @@ public class GeminiClientTest
                 GEMINI_FLASH_PID, UPLOADED_FILE_PATH );
         contributionManager.add( r );
 
-        request = TestSalonFixtures.buildWindowedRequest( 2 );
+        request = TestSalonFixtures.buildFullRequest();
         assertNotNull( request );
-
-        try ( FileStore fileStore = FileStore.build(
-                SALONS_ROOT.resolve( SALON_ID ), null, null ))
+        SalonParticipantRecord alice = pm.getSalonParticipant( SALON_ID,
+                ALICE_PID );
+        try ( IFileStore fileStore = IFileStore.build(
+                SALONS_ROOT.resolve( SALON_ID ), List.of( alice.getVcsDetails() )))
         {
             String json = client.buildRequestBody( request, defaultConfig,
                     MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, "test-api-key", fileStore );
 
-            assertTrue( json.contains( "\"inline_data\"" ),
+            assertTrue( json.contains( "\"inlineData\"" ),
                     "file_data must be emitted when the ultimate exchange has a file" );
             assertTrue( json.contains( "yaddatest.pdf" ),
                     "Anchor text must include the filename" );
@@ -670,9 +676,11 @@ public class GeminiClientTest
         // After TestSalonFixtures ensures the last exchange has a FileReferencePart,
         // turn 0 must be a user-role content entry containing a file_data part.
         request = TestSalonFixtures.buildFullRequest(); // Now 19 exchanges with file reference last
+        SalonParticipantRecord alice = pm.getSalonParticipant( SALON_ID,
+                ALICE_PID );
 
-        try ( FileStore fileStore = FileStore.build(
-                SALONS_ROOT.resolve( SALON_ID ), null, null ))
+        try ( IFileStore fileStore = IFileStore.build(
+                SALONS_ROOT.resolve( SALON_ID ), null ))
         {
             String json = client.buildRequestBody( request, defaultConfig,
                     MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, "test-api-key", fileStore );
@@ -708,8 +716,8 @@ public class GeminiClientTest
         // "What follows is the contents of {SalonName}/{FileName}".
         // AIRequest request = TestSalonFixtures.buildFullRequest();
 
-        try ( FileStore fileStore = FileStore.build(
-                SALONS_ROOT.resolve( SALON_ID ), null, null ))
+        try ( IFileStore fileStore = IFileStore.build(
+                SALONS_ROOT.resolve( SALON_ID ),  null ))
         {
             String json = client.buildRequestBody( request, defaultConfig,
                     MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, "test-api-key", fileStore );
@@ -740,8 +748,8 @@ public class GeminiClientTest
         // When the ultimate exchange contains a FileReferencePart the mandatory
         // annotation "The following text references" must appear in the
         // corresponding target-exchange user-role turn (not turn 0).
-        try ( FileStore fileStore = FileStore.build(
-                SALONS_ROOT, null, null ))
+        try ( IFileStore fileStore = IFileStore.build(
+                SALONS_ROOT, null ))
         {
             String json = client.buildRequestBody( request, defaultConfig,
                     MODEL_GEMINI_FLASH, GEMINI_FLASH_PID, "test-api-key", fileStore );
@@ -758,7 +766,7 @@ public class GeminiClientTest
      * (repo_path), not a generic placeholder argument.
      */
     @Test
-    @Order( 32 )
+    @Order( 24 )
     void parseResponse_toolUseResponse_svnStatus_extractsToolCallWithRepoPath()
     {
         String svnStatusToolUseJson = """
@@ -793,7 +801,7 @@ public class GeminiClientTest
 
         HttpResponse<String> httpResponse = mockResponse( 200, svnStatusToolUseJson );
 
-        List<AIResponsePair> responses = client.parseResponse( httpResponse, GEMINI_FLASH_PID, MODEL_GEMINI_FLASH, null );
+        List<AIResponsePair> responses = client.parseResponse( httpResponse, GEMINI_FLASH_PID, MODEL_GEMINI_FLASH, null, "" );
         AIResponse response = responses.getLast().assistantTurn;
 
         assertFalse( response.isFailure() );
@@ -804,21 +812,30 @@ public class GeminiClientTest
         assertTrue( response.argumentsJson.contains( "digitalsalon" ) );
     }
 
-    @Test
-    @Order( 33 )
+//    @Test
+//    @Order( 25 )
+
+    /**
+     * This test is no longer applicable. When Gemini sees a native tool call it assumes that
+     * it is enabled going forward, no mather what the enabled tool list says. Therefore, the
+     * only way to deal with Gemini is to simply collapse all native tool calls into user messages.
+     * Only the last model message and the last user message may reference tool calls.
+     * @throws Exception
+     */
     void buildRequestBody_toolCallResultFromTargetModel_appearsAsNativeMessagesNotCollapsed()
             throws Exception
     {
+        // must match an allowed name, or it will be excluded.
         ContributionRecord call = contributionManager.forToolCall(
                 SALON_ID, GEMINI_FLASH_PID,
-                "svn_status", "toolu_same_model_001",
-                "{\"repo_path\":\"C:\\\\projects\\\\digitalsalon\"}",
-                null, "resp_same_model_001" );
+                "read_file", "toolu_same_model_001",
+                "{\"path\":\"foo.bar\"}",
+                null, "resp_same_model_001", "reasoning" );
         contributionManager.add( call );
 
         ContributionRecord result = contributionManager.forToolResult(
                 SALON_ID, 0,
-                "svn_status", "toolu_same_model_001",
+                "read_file", "toolu_same_model_001",
                 "{\"content\":[{\"type\":\"text\",\"text\":\"M file.txt\"}],\"isError\":false}",
                 null, null );
         contributionManager.add( result );
@@ -842,17 +859,96 @@ public class GeminiClientTest
 
         assertEquals( "user", userMessage.get( "role" ).asText(),
                 "Last message must be the tool_result, as a user-role message" );
-        assertEquals( "assistant", assistantMessage.get( "role" ).asText(),
+        assertEquals( "model", assistantMessage.get( "role" ).asText(),
                 "Second-to-last message must be the tool_use, as an assistant-role message" );
 
-        JsonNode toolUseBlock = assistantMessage.get( "content" ).get( 0 );
-        assertEquals( "tool_use", toolUseBlock.get( "type" ).asText() );
-        assertEquals( "toolu_same_model_001", toolUseBlock.get( "id" ).asText() );
-        assertEquals( "svn_status", toolUseBlock.get( "name" ).asText() );
+        JsonNode parts = userMessage.path(  "parts" );
+        for ( JsonNode part : parts )
+        {
+            if ( part.has( "functionResponse" ) )
+            {
+                JsonNode functionResponse = part.get( "functionResponse" );
+                String   name             = functionResponse.path( "name" ).asText();
+                JsonNode response         = functionResponse.path( "response" );
+                assertEquals( "read_file", name );
+                for (JsonNode r : response.get( "content" ) )
+                {
+                    JsonNode foo = r.get( "text" );
+                    assertEquals( "M file.txt", foo.asText() );
+                    {
+                        JsonNode f = foo;
+                    }
+                }
+            }
+        }
 
-        JsonNode toolResultBlock = userMessage.get( "content" ).get( 0 );
-        assertEquals( "tool_result", toolResultBlock.get( "type" ).asText() );
-        assertEquals( "toolu_same_model_001", toolResultBlock.get( "tool_use_id" ).asText() );
+        JsonNode toolUseBlock = assistantMessage.get( "parts" ).get( 0 ).get("functionCall");
+        assertEquals( "read_file", toolUseBlock.get( "name" ).asText() );
+//        assertEquals( "tool_use", toolUseBlock.get(0).get( "type" ).asText() );
+        JsonNode args = toolUseBlock.get( "args" );
+        assertEquals( "foo.bar", args.get( "path" ).asText() );
     }
 
+    static final String RATE_LIMIT_ERROR_JSON = """
+            {
+              "error": {
+                "message": "Rate limit reached for gpt-4o.",
+                "type": "requests",
+                "code": "rate_limit_exceeded"
+              }
+            }
+            """;
+
+    /**
+     * Verifies that a provider failure on the request carrying a tool result
+     * back to the model has its failure reason prefixed with {@code TOOL_},
+     * so the UI does not offer a retry link. HTTP 429 maps to RATE_LIMITED;
+     * after a tool result it must be reported as TOOL_RATE_LIMITED.
+     *
+     * <p>Appends a tool call and its result to the salon, so it must run
+     * after every test that relies on the fixture's own final exchange.</p>
+     */
+    @Test
+    @Order(28)
+    void send_rateLimitedAfterToolResult_prefixesFailureReasonWithTool()
+            throws Exception
+    {
+
+        String toolCallId = UUID.randomUUID().toString();
+        ContributionRecord r = contributionManager.forToolCall(
+                SALON_ID, OPENAI_PID,
+                "read_file", toolCallId,
+                "{\"filename\":\"appendix-b.pdf\"}", "",
+                getResponseId(), null );
+        contributionManager.add( r );
+        r = contributionManager.forToolResult(
+                SALON_ID, ContributionRecord.SYSTEM_PARTICIPANT_ID,
+                "read_file", toolCallId,
+                "{\"content\":\"Appendix B: stability analysis...\"}",
+                null, null );
+        contributionManager.add( r );
+
+
+        MockHttpClient mock = MockHttpClient.returning( 503, RATE_LIMIT_ERROR_JSON );
+
+//        ChatCompletionsClient client = new ChatCompletionsClient( mock, datapath,
+//                DEFAULT_CHAT_COMPLETIONS_ENDPOINT, null );
+        client = new GeminiClient(mock,
+                TEST_DATA_DIR, customEndpoint, null );
+
+        AIRequest request = TestSalonFixtures.buildFullRequest();
+        List<AIResponsePair> responses = client.send( request,
+                GenerationConfig.builder()
+                        .maxOutputTokens( 4096 )
+                        .temperature( 0.7 )
+                        .build(),
+                MODEL_GEMINI_FLASH, "FAKE_CREDENTIALS", null );
+        AIResponse response = responses.getLast().assistantTurn;
+
+        assertNotNull( mock.lastRequest,
+                "The request must reach the provider; NETWORK_ERROR here means send() failed before the HTTP call" );
+        assertTrue( response.isFailure() );
+        assertEquals( "TOOL_RATE_LIMITED", response.failureReason,
+                "A failure after a tool result must carry the TOOL_ prefix" );
+    }
 }

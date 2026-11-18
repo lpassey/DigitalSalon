@@ -187,6 +187,7 @@ public class TestSalonFixtures
 
     private static void seedParticipantDb() throws Exception
     {
+        Files.createDirectories( TEST_DATA_DIR );
         Files.deleteIfExists( TEST_DATA_DIR.resolve( "participant.db" ) );
         pm = new ParticipantManager( TEST_DATA_DIR );
 
@@ -195,8 +196,8 @@ public class TestSalonFixtures
         insertParticipant( CLAUDE_PID,       MODEL_CLAUDE, MODEL_CLAUDE, ParticipantRecord.TYPE_AI );
         insertParticipant( GEMINI_FLASH_PID, MODEL_GEMINI_FLASH,  MODEL_GEMINI_FLASH, ParticipantRecord.TYPE_AI );
         insertParticipant( OPENAI_PID,       MODEL_OPENAI,  MODEL_OPENAI, ParticipantRecord.TYPE_AI );
-        insertParticipant( ALICE_PID,        "alice-ashford", "Alice Ashford", ParticipantRecord.TYPE_HUMAN );
-        insertParticipant( BOB_PID,          "bob-bergman",   "Bob Bergman",   ParticipantRecord.TYPE_HUMAN );
+        insertParticipant( ALICE_PID,        "alice", "Alice Ashford", ParticipantRecord.TYPE_HUMAN );
+        insertParticipant( BOB_PID,          "bobby",   "Bob Bergman",   ParticipantRecord.TYPE_HUMAN );
         insertParticipant( GEMINI_PRO_PID, MODEL_GEMINI_PRO, MODEL_GEMINI_PRO, ParticipantRecord.TYPE_AI );
 
         // Models — required for findModel(modelName) used by AIClient.send().
@@ -213,9 +214,9 @@ public class TestSalonFixtures
         // Assumption: ALICE_PID and BOB_PID are the callers in these tests
         // (the humans invoking the AI models), each getting one default key
         // per model used in GeminiClientTest.
-        pm.addParticipantModel( ALICE_PID, targetModel, "","test-api-key", true );
-        pm.addParticipantModel( ALICE_PID, MODEL_GEMINI_PRO, "","test-api-key", false );
-        pm.addParticipantModel( BOB_PID,   targetModel, "","test-api-key", true );
+        pm.addParticipantModel( ALICE_PID, targetModel, "targetModel","test-api-key", true );
+        pm.addParticipantModel( ALICE_PID, MODEL_GEMINI_PRO, "MODEL_GEMINI_PRO","test-api-key", false );
+        pm.addParticipantModel( BOB_PID,   targetModel, "targetModel","test-api-key", true );
 
         // salon_participants — links participants to SALON_ID with roles.
         // Assumption: Alice is admin (human owner), everyone else is a
@@ -240,9 +241,10 @@ public class TestSalonFixtures
         dao.ensureTableExists();
         dao.executeUpdate(
                 "INSERT INTO participants "
-                        + "(record_id, username, display_name, participant_type, created_at, is_active) "
-                        + "VALUES (?, ?, ?, ?, ?, 1)",
-                recordId, participantId, displayName, type, System.currentTimeMillis() );
+                        + "(record_id, username, display_name, email, participant_type, created_at, is_active) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, 1)",
+                recordId, participantId, displayName, participantId + "@example.com",
+                type, System.currentTimeMillis() );
     }
 
     /**
@@ -298,7 +300,7 @@ public class TestSalonFixtures
         try ( var paths = Files.list( SALONS_ROOT.resolve( SALON_ID ) ) )
         {
             paths.filter( p -> p.toString().endsWith( ".blob" )
-                          || p.toString().endsWith( ".grounding.json" ) )
+                          || p.toString().endsWith( ".grounding.txt" ) )
                     .forEach( p ->
                     {
                         try { Files.deleteIfExists( p ); }
@@ -357,7 +359,7 @@ public class TestSalonFixtures
     public static AIRequest buildFullRequest() throws Exception
     {
         assertInitialized();
-        return contributionManager.buildRequest( SALON_ID, ContextWindowPolicy.FULL_HISTORY, 0 );
+        return contributionManager.buildRequest( SALON_ID, 0 );
     }
 
     /**
@@ -368,12 +370,12 @@ public class TestSalonFixtures
      * @return a fresh windowed AIRequest; never null
      * @throws Exception if the manager is not initialized or the query fails
      */
-    public static AIRequest buildWindowedRequest( int windowSize ) throws Exception
-    {
-        assertInitialized();
-        return contributionManager.buildRequest( SALON_ID,
-                ContextWindowPolicy.WINDOWED, windowSize );
-    }
+//    public static AIRequest buildWindowedRequest( int windowSize ) throws Exception
+//    {
+//        assertInitialized();
+//        return contributionManager.buildRequest( SALON_ID,
+//                ContextWindowPolicy.FULL_HISTORY, windowSize );
+//    }
 
     /**
      * Returns the shared ContributionManager.
@@ -400,7 +402,7 @@ public class TestSalonFixtures
      * Contributions 6–9 use these constants — no further provider branching
      * is needed beyond the initial resolution.</p>
      */
-    private static void buildContributions( PROVIDER provider ) throws Exception
+    public static void buildContributions( PROVIDER provider ) throws Exception
     {
         ContributionRecord r;
 
@@ -461,8 +463,8 @@ public class TestSalonFixtures
         r = contributionManager.forToolCall(
                 SALON_ID, targetPid,
                 "read_file", TOOL_CALL_ID,
-                "{\"args\":{\"filename\":\"appendix-a.pdf\"}}", "",
-                 getResponseId() );
+                "{\"filename\":\"appendix-a.pdf\"}", "",
+                 getResponseId(), "Call this tool" );
         contributionManager.add( r );
 
         // 8. System tool result — identical regardless of which model
@@ -470,7 +472,7 @@ public class TestSalonFixtures
         // result; the originating model is irrelevant at this point.
         r = contributionManager.forToolResult(
                 SALON_ID, 0,
-                "read_file", TOOL_CALL_ID, "Appendix A: convergence proof...",
+                "read_file", TOOL_CALL_ID, "{\"content\": \"Appendix A: convergence proof...\"}",
                 null, null );
 
         contributionManager.add( r  );
@@ -566,16 +568,16 @@ code JSON
         r = contributionManager.forToolCall(
                 SALON_ID, 8,
                 "WebSearch", "foreign-test-001",
-                "{\"args\":{\"query\":\"morphogenesis emergence algorithms\"}}",
-                "", getResponseId() );
+                "{\"query\":\"morphogenesis emergence algorithms\"}",
+                "", getResponseId(), "Call this tool" );
         contributionManager.add( r );
 
         // 16. MCP tool result for Grok's WebSearch.
         r = contributionManager.forToolResult(
                 SALON_ID, ContributionRecord.SYSTEM_PARTICIPANT_ID,
                 "WebSearch", "foreign-test-001",
-                "WebSearch results: 3 recent papers found on morphogenetic "
-                        + "emergence in sorting algorithms.",
+                "{\"results\":\"WebSearch results: 3 recent papers found on morphogenetic "
+                        + "emergence in sorting algorithms.\"}",
                 null, null );
         contributionManager.add( r );
 
