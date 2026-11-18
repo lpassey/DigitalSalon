@@ -3,15 +3,24 @@ package com.passkeysoft.digitalsalon.vcs;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import org.tmatesoft.svn.core.SVNCommitInfo;
+import org.tmatesoft.svn.core.SVNDepth;
 import org.tmatesoft.svn.core.SVNErrorCode;
 import org.tmatesoft.svn.core.SVNErrorMessage;
 import org.tmatesoft.svn.core.SVNException;
 import org.tmatesoft.svn.core.SVNURL;
+import org.tmatesoft.svn.core.auth.ISVNAuthenticationManager;
 import org.tmatesoft.svn.core.internal.io.fs.FSRepositoryFactory;
 import org.tmatesoft.svn.core.io.SVNRepository;
 import org.tmatesoft.svn.core.io.SVNRepositoryFactory;
+import org.tmatesoft.svn.core.wc.ISVNOptions;
+import org.tmatesoft.svn.core.wc.SVNClientManager;
+import org.tmatesoft.svn.core.wc.SVNRevision;
+import org.tmatesoft.svn.core.wc.SVNUpdateClient;
+import org.tmatesoft.svn.core.wc.SVNWCUtil;
 
 public class SvnAdmin
 {
@@ -31,7 +40,7 @@ public class SvnAdmin
      * @throws SVNException if creation failed and nothing usable is there, or if the
      *         existing directory cannot be opened as a repository
      */
-    public static synchronized String createSvnRepository( File repositoryDirectory, String realm )
+    public static synchronized SVNURL createSvnRepository( File repositoryDirectory, String realm )
             throws SVNException
     {
         FSRepositoryFactory.setup();    // enables file:///; harmless if already done
@@ -41,7 +50,7 @@ public class SvnAdmin
         {
             try
             {
-                SVNRepositoryFactory.createLocalRepository( repositoryDirectory, false, false );
+                SVNRepositoryFactory.createLocalRepository( repositoryDirectory, false, true );
             }
             catch (SVNException exception)
             {
@@ -77,7 +86,7 @@ public class SvnAdmin
         {
             throw new SVNException( SVNErrorMessage.create( SVNErrorCode.IO_ERROR, ioe.getMessage(), null, ioe, 0 ));
         }
-        return repositoryUrl.toString();
+        return repositoryUrl;
     }
 
     /**
@@ -176,5 +185,62 @@ public class SvnAdmin
 //        addLineToSection( new File( confDirectory, "authz" ),
 //                "[/]", username, authzAccessLevel );
         return username;
+    }
+
+    public static synchronized void checkout( Path workingDir, SVNURL repositoryUrl )
+            throws SVNException
+    {
+         ISVNOptions options = SVNWCUtil.createDefaultOptions(true);
+
+        // Create an SVN client manager.
+        SVNClientManager clientManager =
+                SVNClientManager.newInstance(options, (ISVNAuthenticationManager) null );
+        try
+        {
+            // Check out the repository.
+            SVNUpdateClient updateClient =
+                    clientManager.getUpdateClient();
+
+            long checkoutRevision = updateClient.doCheckout(
+                    repositoryUrl,
+                    workingDir.toFile(),
+                    SVNRevision.HEAD,
+                    SVNRevision.HEAD,
+                    SVNDepth.INFINITY,
+                    true );
+        }
+        finally
+        {
+            clientManager.dispose();
+        }
+    }
+
+    static synchronized long addAndCommitAllFiles( Path workingCopyDirectory,
+            String authorName, String commitMessage )
+    {
+        SVNClientManager clientManager = SVNClientManager.newInstance(
+                SVNWCUtil.createDefaultOptions( true ),
+                SVNWCUtil.createDefaultAuthenticationManager( authorName, new char[0] ));
+        try
+        {
+            File workingCopyRoot = workingCopyDirectory.toFile();
+            // Like "svn add --force.": schedules every unversioned file and
+            // directory below the root, and skips anything already versioned.
+            clientManager.getWCClient().doAdd( workingCopyRoot, true, false, false,
+                    SVNDepth.INFINITY, false, true );
+            SVNCommitInfo commitInfo = clientManager.getCommitClient().doCommit(
+                    new File[] { workingCopyRoot }, false, commitMessage,
+                    null, null, false, false, SVNDepth.INFINITY );
+            return commitInfo.getNewRevision();     // -1 when there was nothing to commit
+        }
+        catch( SVNException ex )
+        {
+            System.out.println( ex.getMessage());
+            return -1;
+        }
+        finally
+        {
+            clientManager.dispose();
+        }
     }
 }

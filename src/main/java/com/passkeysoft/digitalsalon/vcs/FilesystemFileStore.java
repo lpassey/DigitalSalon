@@ -1,8 +1,10 @@
 package com.passkeysoft.digitalsalon.vcs;
 
+import com.passkeysoft.digitalsalon.dto.VcsUser;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
@@ -11,73 +13,31 @@ import java.util.List;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
- * Filesystem implementation of {@link FileStore}.
+ * Filesystem implementation of {@link IFileStore}.
  *
  * <p>Reads files from the local filesystem relative to a configured root
- * directory. Used when no {@code storageUri} file is present in the Salon
- * directory, or when SVNKit fails to connect to the configured repository.
- * In both cases the root directory is the Salon directory itself.</p>
- *
- * <p>Returns {@code null} (rather than throwing) when the requested file
- * does not exist, consistent with the {@link FileStore} contract.</p>
+ * directory.</p>
  *
  * <p>Every path is resolved against {@code root} and normalized before use;
  * a path that would resolve outside {@code root} — whether via a relative
  * {@code ../} traversal or by being absolute to begin with — is rejected
- * and treated the same as a missing file, exactly like any other
- * unavailable path under this store's fault-tolerant contract.</p>
+ * and treated the same as a missing file</p>
  *
  * <p>Holds no external resources. {@link #close()} is a no-op.</p>
  */
-public class FilesystemFileStore extends FileStore
+public class FilesystemFileStore extends IFileStore
 {
-    /** Root directory for all relative path reads. */
-    private final Path root;
-
     /**
      * Constructs a FilesystemFileReader rooted at the given directory.
      *
      * @param root the root directory for all reads; typically the Salon directory
-     *             as resolved by {@link FileStore#build(Path, String, String )}
+     *             as resolved by {@link IFileStore#build(Path, List )}
      */
-    FilesystemFileStore( Path root )
+    FilesystemFileStore( Path root, List<VcsUser> vcsUsers )
             throws IOException
     {
+        super( root, vcsUsers );
         Files.createDirectories( root );
-        this.root = root;
-    }
-
-    /**
-     * Resolves {@code path} against {@code root} and normalizes it, then
-     * verifies the result is still inside {@code root}.
-     *
-     * <p>Handles both known escape routes with the same check: a relative
-     * path containing {@code ../} segments is caught by normalization no
-     * longer starting with {@code root}; an absolute path is caught the
-     * same way, since {@link Path#resolve} returns an absolute argument
-     * unchanged, ignoring {@code root} — the resulting path then also
-     * fails the {@code startsWith( root )} check.</p>
-     *
-     * @param path the path to resolve, relative or absolute
-     * @return the resolved, normalized path if it is inside {@code root},
-     *         or {@code null} if it is not
-     */
-    private Path resolveWithinRoot( Path path )
-    {
-        Path normalizedRoot = root.normalize();
-        Path target = root.resolve( path ).normalize();
-
-        if ( !target.startsWith( normalizedRoot ) )
-        {
-            System.err.println( "FilesystemFileReader: rejected path outside root: " + path );
-            return null;
-        }
-        return target;
-    }
-
-    private Path resolveWithinRoot( String path )
-    {
-        return resolveWithinRoot( Path.of( path ) );
     }
 
     /**
@@ -139,9 +99,18 @@ public class FilesystemFileStore extends FileStore
 
         if ( null == target || !Files.exists( target ) || !Files.isRegularFile( target ) )
         {
-            System.err.println( "Could not find " + target );
+            log.warning( "Could not find " + target );
             return null;
         }
+        for (Path level : root.relativize( target ) )
+        {
+            if (level.toString().startsWith( "." ))
+            {
+                log.warning( "invalid file: " + path );
+                return null;
+            }
+        }
+
         try
         {
             return Files.readString( target );
@@ -171,6 +140,15 @@ public class FilesystemFileStore extends FileStore
 
         if ( null == target || !Files.exists( target ) || !Files.isRegularFile( target ) )
             return null;
+        for (Path level : root.relativize( target ) )
+        {
+            if (level.toString().startsWith( "." ))
+            {
+                log.warning( "invalid file: " + path );
+                return null;
+            }
+        }
+
         try
         {
             return Files.readAllBytes( target );
@@ -192,17 +170,25 @@ public class FilesystemFileStore extends FileStore
      * participant. If the write fails, or if {@code path} resolves outside
      * the root directory, logs to stderr and returns without throwing.</p>
      *
-     * @param path  path relative to the root directory
+     * @param pathName  path relative to the root directory
      * @param bytes the raw bytes to write
      */
     @Override
-    public void write( Path path, byte[] bytes )
+    public void write( String pathName, byte[] bytes )
     {
-        Path target = resolveWithinRoot( path );
+        Path target = resolveWithinRoot( pathName );
 
         if ( null == target )
         {
             return;
+        }
+        for (Path level : root.relativize( target ) )
+        {
+            if (level.toString().startsWith( "." ))
+            {
+                log.warning( "invalid file: " + pathName );
+                return;
+            }
         }
         try
         {
@@ -221,15 +207,115 @@ public class FilesystemFileStore extends FileStore
      * creating parent directories if they do not already exist.
      *
      * <p>If the write fails, logs to stderr and returns without throwing.
-     * Consistent with the fault-tolerant contract of {@link FileStore}
+     * Consistent with the fault-tolerant contract of {@link IFileStore}
      * read methods.</p>
      *
      * @param path    path relative to the root directory
      * @param content the UTF-8 text content to write
      */
     @Override
-    public void write( Path path, String content )
+    public void write( String path, String content )
     {
         write( path, content.getBytes( UTF_8 ));
     }
+
+    @Override
+    public void close()
+    {
+
+    }
+
+    @Override
+    public void cleanup()
+    {
+
+    }
+    /*     // ---- support for future WebDAV interface
+
+    @Override
+    public FileEntry getFileEntry( String path )
+    {
+        try
+        {
+            Path target = resolveWithinRoot( path );
+            if (null != target)
+            {
+                BasicFileAttributes attributes = Files.readAttributes( target,
+                        BasicFileAttributes.class );
+                Path other = root.relativize( target );
+                FileEntry answer = new FileEntry( other.toString()
+                        .replace( File.separatorChar, '/' ),
+                        attributes.size(), attributes.lastModifiedTime().toInstant() );
+                return answer;
+            }
+        }
+        catch (IOException ignore) {}
+
+        return null;
+    }
+
+    @Override
+    public void delete( String path )
+            throws IOException
+    {
+        Path notnull = resolveWithinRoot( path );
+        if (null != notnull)
+            Files.deleteIfExists( notnull );
+    }
+
+    @Override
+    public boolean createFolder( String path )
+    {
+        try
+        {
+            Path newpath = resolveWithinRoot( path );
+            Files.createDirectories( newpath );
+            return true;
+        }
+        catch (IOException | InvalidPathException ignore)
+        {}
+        return false;
+    }
+
+    @Override
+    public List<FileEntry> listChildren( String folder )
+            throws IOException
+    {
+        List<FileEntry> names = new ArrayList<>();
+        Path notnull = resolveWithinRoot( folder );
+        if (null != notnull) try ( var stream = Files.list( notnull ))
+        {
+            stream
+                    .filter( path ->
+                    {
+                        for (Path level : root.relativize( path ))
+                        {
+                            if (level.toString().startsWith( "." ))
+                            {
+                                return false;
+                            }
+                        }
+                        return true;
+                    } )
+                    .forEach( path ->
+                    {
+                        try
+                        {
+                            if (!Files.isHidden( path ))
+                            {
+                                BasicFileAttributes attributes = Files.readAttributes( path, BasicFileAttributes.class );
+                                names.add( new FileEntry( root.relativize(path).toString()
+                                        .replace( File.separatorChar, '/' ),
+                                        attributes.size(), attributes.lastModifiedTime().toInstant() ));
+                            }
+                        }
+                        catch (IOException ignore)
+                        {
+                            names.add( new FileEntry( root.relativize(path).toString(), -1, null ) );
+                        }
+                    } );
+        }
+        return names;
+    }
+*/
 }

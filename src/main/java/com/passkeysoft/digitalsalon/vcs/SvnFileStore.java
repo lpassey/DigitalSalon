@@ -1,43 +1,33 @@
 package com.passkeysoft.digitalsalon.vcs;
 
+import com.passkeysoft.digitalsalon.dto.VcsUser;
 import com.passkeysoft.digitalsalon.ui.Tron;
+import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.FileTime;
+import java.util.ArrayList;
+import java.util.Date;
 import org.tmatesoft.svn.core.*;
-import org.tmatesoft.svn.core.internal.io.dav.DAVRepositoryFactory;
 import org.tmatesoft.svn.core.internal.io.fs.FSRepositoryFactory;
-import org.tmatesoft.svn.core.internal.io.svn.SVNRepositoryFactoryImpl;
 import org.tmatesoft.svn.core.io.SVNRepository;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 
 import java.util.logging.Logger;
+import org.tmatesoft.svn.core.wc.SVNClientManager;
+import org.tmatesoft.svn.core.wc.SVNInfo;
+import org.tmatesoft.svn.core.wc.SVNRevision;
+import org.tmatesoft.svn.core.wc.SVNStatusType;
+import org.tmatesoft.svn.core.wc.SVNWCUtil;
 
 /**
- * SVNKit implementation of {@link FileStore}.
- *
- * <p>Reads files directly from a Subversion repository using SVNKit,
- * without requiring a local working copy. All reads are performed
- * against the HEAD revision. No working copy operations are performed.</p>
- *
- * <p>Three SVN access protocols are supported, registered at class
- * initialization time:</p>
- * <ul>
- *   <li>{@code file:///} — direct filesystem access to a local repository;
- *       used for development and testing</li>
- *   <li>{@code svn://} — the {@code svnserve} protocol; used for
- *       production deployments</li>
- *   <li>{@code http://} and {@code https://} — WebDAV/DeltaV protocol;
- *       used for Apache-served repositories</li>
- * </ul>
+ * SVNKit implementation of {@link IFileStore}.
  *
  * <p>A single {@link SVNRepository} instance is created at construction
  * time and reused across all {@link #read} and {@link #readBytes} calls.
- * SVNKit's {@code SVNRepository} is not thread-safe; callers that share a
- * single {@code SvnFileReader} instance across threads must synchronize
- * externally. In normal MCP usage each invocation constructs a new instance
- * via {@link FileStore#build( Path, String, String )}, so thread safety is not
- * a concern.</p>
  *
  * <p>Authentication is optional. If both {@code svnUsername} and
  * {@code svnPassword} are non-null and non-blank, SVNKit's basic
@@ -57,8 +47,6 @@ import java.util.logging.Logger;
  */
 public class SvnFileStore extends FilesystemFileStore
 {
-    private static final Logger log = Logger.getLogger( Tron.class.getName() );
-
     // =========================================================================
     // Static initializer — register all supported SVN protocol factories
     // =========================================================================
@@ -68,31 +56,9 @@ public class SvnFileStore extends FilesystemFileStore
         // file:/// protocol — local repository, no network required.
         // Used for development and test repositories.
         FSRepositoryFactory.setup();
-
-        // svn:// protocol — svnserve daemon.
-        // Used for production deployments.
-        SVNRepositoryFactoryImpl.setup();
-
-        // http:// and https:// protocols — Apache with mod_dav_svn.
-        // Registered for completeness; not the primary deployment target.
-        DAVRepositoryFactory.setup();
     }
 
-
-    // =========================================================================
-    // Instance fields
-    // =========================================================================
-
-    /* *
-     * The SVNKit repository connection, opened once at construction and
-     * reused for all subsequent reads. Points to the repository root URL
-     * supplied at construction time.
-     *
-     * <p>Not thread-safe. External synchronization is required if this
-     * instance is shared across threads.</p>
-     */
-//    private final SVNRepository svnRepository;
-
+    record UncommittedVersion(Path file, byte[] bytes, FileTime lastModified, boolean added ) {}
 
     // =========================================================================
     // Constructor — package-private; callers use FileReader.build()
@@ -109,73 +75,328 @@ public class SvnFileStore extends FilesystemFileStore
      * and non-blank, SVNKit's basic authentication manager is configured.
      * Otherwise, anonymous access is used.</p>
      *
-     * <p>Example URLs:</p>
-     * <ul>
-     *   <li>{@code file:///C:/svn-repos/digitalsalon} — local Windows repository</li>
-     *   <li>{@code file:///home/user/svn-repos/digitalsalon} — local Unix repository</li>
-     *   <li>{@code svn://localhost/digitalsalon} — local svnserve</li>
-     * </ul>
      *
-     * @param salonFileStore a path to the Salon working directory.
-     * @param svnUsername       the SVN username; may be null for anonymous access
-     * @param svnPassword       the SVN password; may be null for anonymous access
+     * @param salonFileStore a path to the Salon working directory, not the ./files subdirectory
      * @throws SVNException if the repository URL is malformed or the
      *                      connection cannot be established
      */
-    SvnFileStore( Path salonFileStore,
-                   String svnUsername,
-                   String svnPassword )
+    public SvnFileStore( Path salonFileStore,
+            List<VcsUser> vcsUsers )
             throws SVNException, IOException
     {
-        super( salonFileStore );
-//        SVNURL rootUrl = SVNURL.parseURIEncoded( salonFileStore );
-//        svnRepository = SVNRepositoryFactory.create( rootUrl );
-
-//        if (   svnUsername != null && !svnUsername.isBlank()
-//            && svnPassword != null && !svnPassword.isBlank() )
-//        {
-//            ISVNAuthenticationManager authManager =
-//                    SVNWCUtil.createDefaultAuthenticationManager(
-//                            svnUsername, svnPassword.toCharArray() );
-//            svnRepository.setAuthenticationManager( authManager );
-//        }
+        super( salonFileStore.resolve( "files" ), vcsUsers );    // This will create "files" if it does not yet exist.
+        String salonId = salonFileStore.getFileName().toString();
+        Path salonDir = salonFileStore.toAbsolutePath().getParent().getParent();
+        Path svnPath = salonFileStore.resolve( "files" ).resolve( ".svn" );
+        salonLock.lock();
+        try
+        {
+            if (Files.exists( svnPath ) && !Files.isDirectory( svnPath ))
+            {
+                // if svnPath is not a directory, delete it. If someone put it there, too bad, so sad
+                Files.deleteIfExists( svnPath );
+            }
+            if (!Files.exists( svnPath ))
+            {
+                // the working directory does not yet exist, so must be created.
+                SVNURL storageUri = SvnAdmin.createSvnRepository(
+                        salonDir.resolve( "svn" ).resolve( salonId ).toFile(), salonId );
+                SvnAdmin.checkout( salonFileStore.resolve( "files" ), storageUri );
+                // add and commit existing files.
+                SvnAdmin.addAndCommitAllFiles( salonFileStore.resolve( "files" ), "MCP",
+                        "commit existing files" );
+                // set username and password for remote access
+                for (VcsUser user : vcsUsers)
+                {
+                    SvnAdmin.addSvnUser( salonDir.resolve( "svn" ).resolve( salonId )
+                            .toFile(), user.username(), user.password(), "rw" );
+                }
+            }
+        } finally { salonLock.unlock(); }
     }
 
+    // Takes the repository lock on a file already in HEAD; if another client holds it,
+    // retries once a second and steals it on the last attempt. Returns true if the lock is held.
+    private boolean lockFile( SVNClientManager clientManager, Path target )
+    {
+        boolean fileLocked = false;
+        // Lock the file if it is already in HEAD; new files and folders cannot be locked.
+        boolean lockable = false;
+        if (Files.isRegularFile( target ))
+        {
+            try
+            {
+                SVNInfo info = clientManager.getWCClient().doInfo( target.toFile(), SVNRevision.WORKING );
+                lockable = !SVNProperty.SCHEDULE_ADD.equals( info.getSchedule() );
+                fileLocked = null != info.getLock();    // a token left in the working copy by an earlier write
+            }
+            catch (SVNException e)
+            {
+                log.warning( "SvnFileStore.write: info for " + target + " failed: " + e.getMessage() );
+            }
+        }
+        // If another client holds the lock, retry once a second; the last attempt steals it.
+        int secondsBeforeSteal = 30;
+        for (int attempt = 0; lockable && !fileLocked && attempt <= secondsBeforeSteal; attempt++)
+        {
+            try
+            {
+                clientManager.getWCClient().doLock( new File[] { target.toFile() },
+                        attempt == secondsBeforeSteal, null );
+                fileLocked = null != clientManager.getWCClient()
+                        .doInfo( target.toFile(), SVNRevision.WORKING ).getLock();
+            }
+            catch (SVNException e)
+            {
+                if (!SVNErrorCode.FS_PATH_ALREADY_LOCKED.equals( e.getErrorMessage().getErrorCode() ))
+                {
+                    log.warning( "SvnFileStore.write: lock of " + target + " failed: " + e.getMessage() );
+                    break;
+                }
+            }
+            if (!fileLocked && attempt < secondsBeforeSteal)
+            {
+                try
+                {
+                    Thread.sleep( 1000 );
+                }
+                catch (InterruptedException e)
+                {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        return fileLocked;
+    }
+
+    // Moves a saved copy back over the file and commits it.
+    private boolean restoreAndCommit( SVNClientManager clientManager, File file,
+            String suffix )
+    {
+        try
+        {
+            Files.move( Path.of( file.getPath() + suffix ), file.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING );
+            clientManager.getCommitClient().doCommit( new File[] { file },
+                    false, "", null, null, false, false, SVNDepth.EMPTY );
+            return true;
+        }
+        catch (IOException | SVNException e)
+        {
+            log.warning( "SvnFileStore: recommit of " + file + " failed: " + e.getMessage() );
+            return false;
+        }
+    }
+
+    private void updateWorkingDir()
+    {
+        SVNClientManager clientManager = SVNClientManager.newInstance(
+                SVNWCUtil.createDefaultOptions( true ),
+                SVNWCUtil.createDefaultAuthenticationManager( vcsUser.displayName(),
+                        new char[0] ) );
+        salonLock.lock();
+        try
+        {
+            // 1. Find files with uncommitted local changes: modified, added or replaced.
+            List<File> uncommittedFiles = new ArrayList<>();
+            List<File> newFiles = new ArrayList<>();
+            try
+            {
+                clientManager.getStatusClient().doStatus( root.toFile(), SVNRevision.WORKING,
+                        SVNDepth.INFINITY, false, false, true, false,
+                        status ->
+                        {
+                            SVNStatusType nodeStatus = status.getNodeStatus();
+                            if (   SVNNodeKind.FILE == status.getKind()
+                                && (   SVNStatusType.STATUS_MODIFIED == nodeStatus
+                                    || SVNStatusType.STATUS_ADDED == nodeStatus
+                                    || SVNStatusType.STATUS_REPLACED == nodeStatus))
+                            {
+                                uncommittedFiles.add( status.getFile() );
+                            }
+                            else if (SVNStatusType.STATUS_UNVERSIONED == nodeStatus)
+                            {
+                                String name = status.getFile().getName();
+                                if (!name.endsWith( ".save" ) && !name.endsWith( ".new" ))
+                                {
+                                    newFiles.add( status.getFile() );
+                                }
+                            }
+                        }, null );
+                for (File yetAnotherUnnecessaryVariable : newFiles)
+                {
+                    try
+                    {
+                        clientManager.getWCClient().doAdd( yetAnotherUnnecessaryVariable, true, false, true,
+                                SVNDepth.INFINITY, true, true );
+                        uncommittedFiles.add( yetAnotherUnnecessaryVariable );
+                    }
+                    catch (SVNException e )
+                    {
+                        log.warning( "SvnFileStore: couldn't add an unversioned file: " + e.getMessage() );
+                    }
+                }
+            }
+            catch (SVNException e)
+            {
+                log.warning( "SvnFileStore: status before update failed: " + e.getMessage() );
+            }
+
+            ArrayList<File> outOfDateFiles = new ArrayList<>();
+
+            // 2. Commit each one, with its folders; keep those that are out of date.
+            for (File uncommittedFile : uncommittedFiles)
+            {
+                List<File> commitTargets = new ArrayList<>();
+                Path current = root.relativize(
+                        uncommittedFile.toPath().toAbsolutePath().normalize() );
+                while (null != current)
+                {
+                    commitTargets.add( root.resolve( current ).toFile() );
+                    current = current.getParent();
+                }
+                try
+                {
+                    clientManager.getCommitClient().doCommit(
+                            commitTargets.toArray( File[]::new ),
+                            false, "", null, null, false, false, SVNDepth.EMPTY );
+                }
+                catch (SVNException e)
+                {
+                    boolean outOfDate = false;
+                    SVNErrorMessage error = e.getErrorMessage();
+                    while (null != error)
+                    {
+                        SVNErrorCode code = error.getErrorCode();
+                        if (SVNErrorCode.WC_NOT_UP_TO_DATE.equals( code )
+                                || SVNErrorCode.FS_TXN_OUT_OF_DATE.equals( code )
+                                || SVNErrorCode.FS_CONFLICT.equals( code ))
+                        {
+                            outOfDate = true;
+                            break;
+                        }
+                        error = error.getChildErrorMessage();
+                    }
+                    if (outOfDate)
+                    {
+                        outOfDateFiles.add( uncommittedFile );
+                    }
+                    else
+                    {
+                        log.warning(
+                                "SvnFileStore: commit of " + uncommittedFile + " failed: " + e.getMessage() );
+                    }
+                }
+            }
+
+            // 3. Move each out-of-date file aside, so the update replaces it instead of merging into it.
+            List<File> movedAside = new ArrayList<>();
+            for (File uncommitted : outOfDateFiles)
+            {
+                try
+                {
+                    Files.move( uncommitted.toPath(),
+                            Path.of( uncommitted.getPath() + ".save" ) );
+                    movedAside.add( uncommitted );
+                }
+                catch (IOException e)
+                {
+                    log.warning(
+                            "SvnFileStore: could not move aside " + uncommitted + ": " + e.getMessage() );
+                }
+            }
+
+            // 4. Update the working copy.
+            try
+            {
+                clientManager.getUpdateClient().doUpdate( root.toFile(),
+                        SVNRevision.HEAD,
+                        SVNDepth.INFINITY, true, false );
+            }
+            catch (SVNException e)
+            {
+                log.warning( "SvnFileStore: update failed: " + e.getMessage() );
+            }
+
+            // 5. When the repository's version is newer than ours, move it aside as well.
+            List<File> newerInRepository = new ArrayList<>();
+            for (File savedFile : movedAside)
+            {
+                try
+                {
+                    Date lastCommitted = clientManager.getStatusClient()
+                            .doStatus( savedFile, false ).getCommittedDate();
+                    FileTime ourLastModified = Files.getLastModifiedTime(
+                            Path.of( savedFile.getPath() + ".save" ));
+                    if (null != lastCommitted
+                            && lastCommitted.toInstant().isAfter( ourLastModified.toInstant() ))
+                    {
+                        Files.move( savedFile.toPath(), Path.of( savedFile.getPath() + ".new" ));
+                        newerInRepository.add( savedFile );
+                    }
+                }
+                catch (SVNException | IOException e)
+                {
+                    log.warning( "SvnFileStore: could not compare versions of "
+                            + savedFile + ": " + e.getMessage() );
+                }
+            }
+
+            // 5. Put our versions back over the updated files and commit them.
+            for (File savedFile : movedAside)
+            {
+                boolean oursCommitted = restoreAndCommit( clientManager, savedFile, ".save" );
+                if (newerInRepository.contains( savedFile ))
+                {
+                    // If theirs is newer, replace ours with theirs
+                    if (oursCommitted)
+                    {
+                        restoreAndCommit( clientManager, savedFile, ".new" );
+                    }
+                    else
+                    {
+                        // Theirs is already in the repository; ours stays uncommitted for the next pass.
+                        try
+                        {
+                            Files.deleteIfExists( Path.of( savedFile.getPath() + ".new" ));
+                        }
+                        catch (IOException e)
+                        {
+                            log.warning( "SvnFileStore: could not delete " + savedFile + ".new: " + e.getMessage() );
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            clientManager.dispose();
+            salonLock.unlock();
+        }
+    }
 
     // =========================================================================
-    // FileReader implementation
+    // FileStore implementation
     // =========================================================================
     @Override
     public List<FileEntry> listFiles()
             throws IOException // throws IOException
     {
-        // 1. TODO: update the working directory, resolve conflicts
-
-        // 2. Get the files from the working directory
-        return super.listFiles();
-/*
-        List<FileEntry> names = new ArrayList<>();
-
-        Collection<SVNDirEntry> entries = new ArrayList<>();
+        // 1. update the working directory, resolve conflicts
+        salonLock.lock();
+        List<FileEntry> entries = List.of();
         try
         {
-            svnRepository.getDir( "", -1, null, entries );
-            for ( SVNDirEntry entry : entries )
-            {
-                if ( SVNNodeKind.FILE.equals( entry.getKind() )
-                        && !entry.getName().startsWith( "." ) )
-                    names.add( new FileEntry( entry.getName(), entry.getSize(),
-                            null == entry.getDate() ? null : entry.getDate().toInstant() ));
-            }
+            updateWorkingDir();
+            // 2. Get the files from the working directory
+            entries = super.listFiles();
         }
-        catch ( SVNException e )
+        finally
         {
-            log.warning( "handlePostLogin: VCS error: " + e.getMessage() );
-//            throw new IOException( "SvnFileStore.listFiles failed: "
-//                    + e.getMessage(), e );
+            salonLock.unlock();
         }
-        return names;
-        */
+        return entries;
     }
 
     /**
@@ -203,26 +424,16 @@ public class SvnFileStore extends FilesystemFileStore
     @Override
     public String read( String path )
     {
-        return super.read( path );
-        /*
+        salonLock.lock();
         try
         {
-            SVNNodeKind nodeKind = svnRepository.checkPath( path, -1 );
-            if ( nodeKind != SVNNodeKind.FILE )
-                return null;
-
-            ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
-            svnRepository.getFile( path, -1, null, outputStream );
-
-            return outputStream.toString( StandardCharsets.UTF_8 );
+            updateWorkingDir();
+            return super.read( path );
         }
-        catch ( SVNException svnException )
+        finally
         {
-            log.warning( "SvnFileReader.read: failed to read '"
-                    + path + "': " + svnException.getMessage() );
-            return null;
+            salonLock.unlock();
         }
-         */
     }
 
     /**
@@ -241,82 +452,17 @@ public class SvnFileStore extends FilesystemFileStore
     @Override
     public byte[] readBytes( String path )
     {
-        return super.readBytes( path );
-/*
+        salonLock.lock();
         try
         {
-            SVNNodeKind nodeKind = svnRepository.checkPath( path, -1 );
-            if ( nodeKind != SVNNodeKind.FILE )
-                return null;
-
-            ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
-            svnRepository.getFile( path, -1, null, outputStream );
-
-            return outputStream.toByteArray();
+            updateWorkingDir();
+            return super.readBytes( path );
         }
-        catch ( SVNException svnException )
+        finally
         {
-            log.warning( "SvnFileReader.readBytes: failed to read '"
-                    + path + "': " + svnException.getMessage() );
-            return null;
+            salonLock.unlock();
         }
- */
     }
-
-    record FileContent( byte[] bytes, String lastCommitDate ) {}
-
-//    @Override
-    public FileContent readBytesWithMetadata( String path )
-    {
-        return null;
-        /*
-        try
-        {
-            SVNNodeKind nodeKind = svnRepository.checkPath( path, -1 );
-            if ( nodeKind != SVNNodeKind.FILE )
-                return null;
-
-            SVNProperties props = new SVNProperties();
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            svnRepository.getFile( path, -1, props, out );
-
-            String rawDate = props.getStringValue( SVNProperty.COMMITTED_DATE );
-            String isoDate = null;
-            if ( rawDate != null )
-            {
-                // SVN date format: "2024-05-10T12:30:00.000000Z"
-                // Trim to yyyy-MM-dd for the file header.
-                isoDate = rawDate.substring( 0, 10 );
-            }
-
-            return new FileContent( out.toByteArray(), isoDate );
-        }
-        catch ( SVNException e )
-        {
-            log.warning( "SvnFileStore.readBytesWithMetadata: failed to read '"
-                    + path + "': " + e.getMessage() );
-            return null;
-        }
-         */
-    }
-
-    /* *
-     * Verifies that the repository is reachable and accessible by performing
-     * a lightweight round-trip (fetching the HEAD revision number).
-     *
-     * <p>Used as a connectivity probe in tests and at MCP startup. A
-     * successful return confirms that the repository exists, is accessible,
-     * and authentication succeeded.</p>
-     *
-     * @return the HEAD revision number
-     * @throws SVNException if the repository is unreachable, does not exist,
-     *                      or authentication fails
-     */
-//    public long verify() throws SVNException
-//    {
-//        return svnRepository.getLatestRevision();
-//    }
-
 
     // =========================================================================
     // AutoCloseable
@@ -330,7 +476,10 @@ public class SvnFileStore extends FilesystemFileStore
     @Override
     public void close()
     {
-//        svnRepository.closeSession();
+        while (salonLock.isHeldByCurrentThread())
+        {
+            salonLock.unlock();
+        }
     }
 
     /**
@@ -346,168 +495,318 @@ public class SvnFileStore extends FilesystemFileStore
      * not human-authored commits.</p>
      *
      * <p>If the commit fails, logs to stderr and returns without throwing,
-     * consistent with the fault-tolerant contract of {@link FileStore}.</p>
+     * consistent with the fault-tolerant contract of {@link IFileStore}.</p>
      *
      * @param path  repository-relative path to the file
      * @param bytes the raw bytes to write
      */
     @Override
-    public void write( Path path, byte[] bytes )
+    public void write( String path, byte[] bytes )
     {
-        super.write( path, bytes );
-        /*
+        Path target = resolveWithinRoot( path );
+
+        if ( null == target )
+        {
+            return;
+        }
+        for (Path level : root.relativize( target ) )
+        {
+            if (level.toString().startsWith( "." ))
+            {
+                log.warning( "invalid file: " + path );
+                return;
+            }
+        }
+        SVNClientManager clientManager = SVNClientManager.newInstance(
+                SVNWCUtil.createDefaultOptions( true ),     // a meaningless value
+                SVNWCUtil.createDefaultAuthenticationManager( vcsUser.displayName(), new char[0] ) );
+        boolean fileLocked = false;     // true while this write holds the repository lock on target
+        salonLock.lock();
         try
         {
-            String strPath = path.toString().replace( '\\', '/' );
-            // Determine whether the file already exists at HEAD.
-            SVNNodeKind nodeKind = svnRepository.checkPath( strPath, -1 );
-            boolean fileExists   = nodeKind == SVNNodeKind.FILE;
+            updateWorkingDir();
+            fileLocked = lockFile( clientManager, target );
 
-            // Ensure all intermediate directories exist before committing the file.
-            String parentPath    = getParentPath( strPath );
-            boolean parentExists = null == parentPath
-                    || svnRepository.checkPath( parentPath, -1 ) == SVNNodeKind.DIR;
-
-            // All checkPath() calls done — safe to open editor now.
-            // Open a commit editor against the repository root.
-            ISVNEditor editor = svnRepository.getCommitEditor(
-                    "Digital Salon automated commit", null );
-
+            super.write( path, bytes );     // Save the file to the file system
             try
             {
-                editor.openRoot( -1 );
+                // add the file to subversion, even if already added.
+                clientManager.getWCClient().doAdd( target.toFile(), true, false, true,
+                        SVNDepth.INFINITY, true, true );
 
-                // Open or add the parent directory.
-                if ( null != parentPath )
+                List<File> commitTargets = new ArrayList<>();
+                Path current = root.relativize( target );
+                while (null != current)
                 {
-                    if ( parentExists )
-                        editor.openDir( parentPath, -1 );
+                    Path newpath = resolveWithinRoot( current );
+                    if (null != newpath)
+                        commitTargets.add( resolveWithinRoot( current ).toFile() );
                     else
-                        editor.addDir( parentPath, null, -1 );
+                        log.severe( "There is an unrecognized bug here! Panic!" );
+                    current = current.getParent();
                 }
-
-                // Add or open the file.
-                if ( fileExists )
-                    editor.openFile( strPath, -1 );
-                else
-                    editor.addFile( strPath, null, -1 );
-
-                // Apply the text delta.
-                editor.applyTextDelta( strPath, null );
-                SVNDeltaGenerator deltaGenerator = new SVNDeltaGenerator();
-                String checksum = deltaGenerator.sendDelta(
-                        strPath, new java.io.ByteArrayInputStream( bytes ), editor, true );
-                editor.closeFile( strPath, checksum );
-
-                // Close directories and commit.
-                if ( null != parentPath )
-                    editor.closeDir();
-                editor.closeDir();
-                editor.closeEdit();
+                SVNCommitInfo commitInfo = clientManager.getCommitClient().doCommit(
+                        commitTargets.toArray( File[]::new ), false, "",
+                        null, null, false, false, SVNDepth.EMPTY );
             }
-            catch ( SVNException e )
+            catch (SVNException e)
             {
-                editor.abortEdit();
-                throw e;
+                log.severe( "The sky is falling, the sky is falling!" );
+                log.severe( "SvnFileStore.write: commit of " + path + " failed: " + e.getMessage() );
             }
         }
-        catch ( SVNException e )
+        finally
         {
-            log.warning( "SvnFileStore.write: failed to write '"
-                    + path + "': " + e.getMessage() );
+            // The commit releases the lock; it is still held if the commit failed or had nothing to commit.
+            if (fileLocked)
+            {
+                try
+                {
+                    if (null != clientManager.getWCClient().doInfo( target.toFile(), SVNRevision.WORKING ).getLock())
+                    {
+                        clientManager.getWCClient().doUnlock( new File[] { target.toFile() }, false );
+                    }
+                }
+                catch (SVNException e)
+                {
+                    log.warning( "SvnFileStore.write: unlock of " + path + " failed: " + e.getMessage() );
+                }
+            }
+            salonLock.unlock();
+            clientManager.dispose();
         }
-
-         */
     }
 
     /**
      * Writes the given text content to the file at the given
-     * repository-relative path. Delegates to {@link #write(Path, byte[])}.
+     * repository-relative path. Delegates to {@link #write(String, byte[])}.
      *
      * @param path    repository-relative path to the file
      * @param content the UTF-8 text content to write
      */
     @Override
-    public void write( Path path, String content )
+    public void write( String path, String content )
     {
         this.write( path, content.getBytes( StandardCharsets.UTF_8 ) );
     }
 
-    /**
-     * Extracts the parent directory path from a repository-relative file path.
-     * Returns {@code null} if the file is at the repository root.
-     *
-     * @param path repository-relative file path
-     * @return the parent directory path, or {@code null} if none
-     */
-    private String getParentPath( String path )
+    @Override
+    public void cleanup()
     {
-        int lastSlash = path.lastIndexOf( '/' );
-        return lastSlash > 0 ? path.substring( 0, lastSlash ) : null;
-    }
-
-    /* *
-     * Creates a new directory at the given repository-relative path,
-     * committing it directly to the repository without a working copy.
-     *
-     * <p>The parent directory of {@code path} must already exist in the
-     * repository. To create a nested directory structure, call this method
-     * once per level in order from outermost to innermost.</p>
-     *
-     * <p>If the commit fails, the exception is propagated to the caller.
-     * {@code ensureDirectoryPath()} is the appropriate call site for
-     * fault-tolerant directory creation.</p>
-     *
-     * @param path repository-relative path of the directory to create
-     * @throws SVNException if the directory cannot be created
-     * /
-    private void mkdir( String path ) throws SVNException
-    {
-        ISVNEditor editor = svnRepository.getCommitEditor(
-                "Digital Salon automated commit", null );
+        SVNClientManager clientManager = SVNClientManager.newInstance(
+                SVNWCUtil.createDefaultOptions( true ),
+                SVNWCUtil.createDefaultAuthenticationManager( vcsUser.displayName(), new char[0] ));
+        salonLock.lock();
         try
         {
-            editor.openRoot( -1 );
-            editor.addDir( path, null, -1 );
-            editor.closeDir();
-            editor.closeDir();
-            editor.closeEdit();
+            // 1. Clear working-copy locks and finish operations interrupted by a crash.
+            try
+            {
+                clientManager.getWCClient().doCleanup( root.toFile() );
+            }
+            catch (SVNException e)
+            {
+                log.severe( "SvnFileStore.cleanup: svn cleanup of " + root + " failed: " + e.getMessage() );
+                return;     // nothing else can work on a working copy that is still locked
+            }
+
+            // 2. Survey the working copy: copies left by an interrupted updateWorkingDir(),
+            //    lock tokens left by an interrupted write, and conflicts.
+            List<File> savedCopies = new ArrayList<>();
+            List<File> newCopies = new ArrayList<>();
+            List<File> lockedFiles = new ArrayList<>();
+            try
+            {
+                clientManager.getStatusClient().doStatus( root.toFile(), SVNRevision.WORKING,
+                        SVNDepth.INFINITY, false, true, false, false,
+                        status ->
+                        {
+                            String name = status.getFile().getName();
+                            if (SVNStatusType.STATUS_UNVERSIONED == status.getNodeStatus())
+                            {
+                                if (name.endsWith( ".save" ))
+                                {
+                                    savedCopies.add( status.getFile() );
+                                }
+                                else if (name.endsWith( ".new" ))
+                                {
+                                    newCopies.add( status.getFile() );
+                                }
+                            }
+                            if (null != status.getLocalLock())
+                            {
+                                lockedFiles.add( status.getFile() );
+                            }
+                            if (status.isConflicted())
+                            {
+                                log.severe( "SvnFileStore.cleanup: " + status.getFile()
+                                        + " is in conflict; commits of it will fail until it is resolved" );
+                            }
+                        }, null );
+            }
+            catch (SVNException e)
+            {
+                log.warning( "SvnFileStore.cleanup: status of " + root + " failed: " + e.getMessage() );
+            }
+
+            // 3. Finish what the interrupted updateWorkingDir() was doing: ours first, then theirs on top.
+            for (File savedCopy : savedCopies)
+            {
+                String savedPath = savedCopy.getPath();
+                File original = new File( savedPath.substring( 0, savedPath.length() - ".save".length() ));
+                boolean oursCommitted = restoreAndCommit( clientManager, original, ".save" );
+                File newCopy = new File( original.getPath() + ".new" );
+                if (!oursCommitted && newCopies.remove( newCopy ))
+                {
+                    // Theirs is already in the repository; ours stays uncommitted for updateWorkingDir().
+                    try
+                    {
+                        Files.deleteIfExists( newCopy.toPath() );
+                    }
+                    catch (IOException e)
+                    {
+                        log.warning( "SvnFileStore.cleanup: could not delete " + newCopy + ": " + e.getMessage() );
+                    }
+                }
+            }
+            for (File newCopy : newCopies)
+            {
+                String newPath = newCopy.getPath();
+                restoreAndCommit( clientManager,
+                        new File( newPath.substring( 0, newPath.length() - ".new".length() )), ".new" );
+            }
+
+            // 4. Release lock tokens left by an interrupted write.
+            if (!lockedFiles.isEmpty())
+            {
+                try
+                {
+                    clientManager.getWCClient().doUnlock( lockedFiles.toArray( File[]::new ), true );
+                }
+                catch (SVNException e)
+                {
+                    log.warning( "SvnFileStore.cleanup: unlock failed: " + e.getMessage() );
+                }
+            }
+
+            // 5. Commit whatever is still pending and bring the working copy up to date.
+            updateWorkingDir();
         }
-        catch ( SVNException e )
+        finally
         {
-            editor.abortEdit();
-            throw e;
+            clientManager.dispose();
+            salonLock.unlock();
         }
     }
 
-    / * *
-     * Ensures all intermediate directories in the given file path exist
-     * in the repository, creating any that are missing via direct commits.
-     *
-     * @param filePath repository-relative file path whose parent directories
-     *                 should be created if absent
-     * @throws SVNException if a directory cannot be created
-     *  /
-    private void ensureDirectoryPath( String filePath ) throws SVNException
+    /*
+     // ---- support for future WebDAV interface
+
+    @Override
+    public FileEntry getFileEntry( String path )
     {
-        // Phase 1: determine which directories are missing — no editor open.
-        String[] parts = filePath.split( "/" );
-        List<String> missingDirs = new ArrayList<>();
-        StringBuilder currentPath = new StringBuilder();
-        for ( int i = 0; i < parts.length - 1; i++ )
+        salonLock.lock();
+        try
         {
-            if ( i > 0 ) currentPath.append( '/' );
-            currentPath.append( parts[i] );
-            String dirPath = currentPath.toString();
-            if ( svnRepository.checkPath( dirPath, -1 ) != SVNNodeKind.DIR )
-                missingDirs.add( dirPath );
+            updateWorkingDir();
+            return super.getFileEntry( path );
         }
-
-        // Phase 2: create missing directories — one commit per directory.
-        for ( String dirPath : missingDirs )
+        finally
         {
-            mkdir( dirPath );
+            salonLock.unlock();
         }
     }
-    */
+
+    @Override
+    public FileEntry getFileEntry( String path )
+    {
+        return null;
+    }
+
+
+    @Override
+    public void delete( String path )
+            throws IOException
+    {
+        Path target = resolveWithinRoot( path );
+        if (null == target || target.equals( root ))    // never delete files/ itself
+        {
+            return;
+        }
+        salonLock.lock();
+        SVNClientManager clientManager = SVNClientManager.newInstance(
+                SVNWCUtil.createDefaultOptions( true ),
+                SVNWCUtil.createDefaultAuthenticationManager( vcsUser.displayName(), new char[0] ));
+        try
+        {
+            updateWorkingDir();
+            if (!Files.exists( target ))
+            {
+                return;
+            }
+            // Folders cannot be locked; a file locked by another client cannot be deleted without its lock.
+            boolean fileLocked = Files.isRegularFile( target ) && lockFile( clientManager, target );
+            try
+            {
+                clientManager.getWCClient().doDelete( target.toFile(), true, true, false );
+                clientManager.getCommitClient().doCommit( new File[] { target.toFile() },
+                        false, "", null, null, false, false, SVNDepth.INFINITY );
+            }
+            catch (SVNException e)
+            {
+                log.warning( "SvnFileStore.delete: delete of " + path + " failed: " + e.getMessage() );
+                try
+                {
+                    // Undo the scheduled delete, so the working copy holds no half-finished change.
+                    clientManager.getWCClient().doRevert( new File[] { target.toFile() },
+                            SVNDepth.INFINITY, null );
+                    if (fileLocked)
+                    {
+                        clientManager.getWCClient().doUnlock( new File[] { target.toFile() }, false );
+                    }
+                }
+                catch (SVNException undoFailure)
+                {
+                    log.warning( "SvnFileStore.delete: undo of " + path + " failed: " + undoFailure.getMessage() );
+                }
+            }
+        }
+        finally
+        {
+            salonLock.unlock();
+            clientManager.dispose();
+        }
+    }
+
+    @Override
+    public boolean createFolder( String path )
+    {
+        try
+        {
+            Path newpath = resolveWithinRoot( path );
+            Files.createDirectories( newpath );
+            return true;
+        }
+        catch (IOException | InvalidPathException ignore)
+        {}
+        return false;
+    }
+
+    @Override
+    public List<FileEntry> listChildren( String folder )
+            throws IOException
+    {
+        salonLock.lock();
+        try
+        {
+            updateWorkingDir();
+            return super.listChildren( folder );
+        }
+        finally
+        {
+            salonLock.unlock();
+        }
+    }
+*/
+
 }

@@ -1,10 +1,15 @@
 package com.passkeysoft.digitalsalon.vcs;
 
+import com.passkeysoft.digitalsalon.dto.VcsUser;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.logging.Logger;
 import org.tmatesoft.svn.core.SVNException;
 
 /**
@@ -12,7 +17,7 @@ import org.tmatesoft.svn.core.SVNException;
  *
  * <p>Each Salon directory may optionally contain a plain text file named
  * {@code storageUri} whose single line is a storage backend URI. The
- * {@link #build(Path,String,String)} factory method reads that file and constructs the
+ * {@link #build(Path,List)} factory method reads that file and constructs the
  * appropriate implementation:</p>
  *
  * <ul>
@@ -23,7 +28,7 @@ import org.tmatesoft.svn.core.SVNException;
  * </ul>
  *
  * <p>Future storage backends (e.g. {@code git://}) can be added by
- * extending the URI prefix dispatch in {@link #build(Path,String,String)}.</p>
+ * extending the URI prefix dispatch in {@link #build(Path,List)}.</p>
  *
  * <p>Both text and binary reads are supported. {@link #read} returns a
  * UTF-8 string and is appropriate for instruction files and other text
@@ -35,14 +40,45 @@ import org.tmatesoft.svn.core.SVNException;
  * connections) implement {@link AutoCloseable}. Callers should use
  * try-with-resources to ensure timely cleanup:</p>
  * <pre>
- *   try ( FileStore fileStore = FileStore.build( salonDirectory ) )
+ *   try ( IFileStore fileStore = FileStore.build( salonDirectory ) )
  *   {
  *       llm.hydrateFileReferences( request, fileStore, apiKey );
  *   }
  * </pre>
  */
-public abstract class FileStore implements AutoCloseable
+public abstract class IFileStore implements AutoCloseable
 {
+    static final Logger log = Logger.getLogger( IFileStore.class.getName() );
+
+    private static final ConcurrentHashMap<Path, ReentrantLock> salonLocks = new ConcurrentHashMap<>();
+
+    /** Root directory for all relative path reads and writes. */
+    protected final Path root;
+
+    /** Shared by every FileStore instance rooted at the same directory. */
+    protected final ReentrantLock salonLock;
+
+    public static ReentrantLock lockFor( Path salonDirectory )
+    {
+        return salonLocks.computeIfAbsent(
+                salonDirectory.toAbsolutePath().normalize(),
+                unused -> new ReentrantLock() );
+    }
+
+    // The user owning this instance. Typically, the first user in the list.
+    protected final VcsUser vcsUser;
+
+    protected IFileStore( Path root, List<VcsUser> vcsUsers )
+    {
+        this.root = root.toAbsolutePath().normalize();
+        this.salonLock = lockFor( this.root );
+        if (null != vcsUsers)
+            vcsUser = vcsUsers.getFirst();
+        else
+            vcsUser = new VcsUser( "MCP", null, null );
+    }
+
+
     // -------------------------------------------------------------------------
     // Nested types
     // -------------------------------------------------------------------------
@@ -62,7 +98,7 @@ public abstract class FileStore implements AutoCloseable
     // -------------------------------------------------------------------------
 
     /**
-     * Constructs the appropriate {@link FileStore} implementation for the
+     * Constructs the appropriate {@link IFileStore} implementation for the
      * given Salon directory.
      *
      * <p>Reads {@code salonDirectory/storageUri} to determine the backend:</p>
@@ -80,36 +116,17 @@ public abstract class FileStore implements AutoCloseable
      * @return a FileStore appropriate for this Salon's storage configuration;
      *         never null
      */
-    public static FileStore build( Path salonDirectory, String username, String password )
+    public static IFileStore build( Path salonDirectory, List<VcsUser> vcsUsers )
     {
+        if (null == vcsUsers)
+            vcsUsers = List.of( new VcsUser( "MCP", null, null ));
         Path svnPath = salonDirectory.resolve( "files" ).resolve( ".svn" );
         if ( Files.exists( svnPath ) && Files.isDirectory( svnPath ) )
         {
             try
             {
-                return new SvnFileStore( salonDirectory.resolve( "files" ), username, password );
+                return new SvnFileStore( salonDirectory, vcsUsers );
             }
-                /*
-                String uri = Files.readString( storageUriFile ).strip();
-                if (!uri.isBlank())
-                {
-                    if (uri.startsWith( "svn://" ) || uri.startsWith( "file:///" ))
-                    {
-                        try
-                        {
-                            return new SvnFileStore( uri, username, password );
-                        }
-                        catch (org.tmatesoft.svn.core.SVNException svnException)
-                        {
-                            System.err.println( "FileStore.build: SVNKit failed to "
-                                    + "connect to '" + uri + "' for salon directory "
-                                    + salonDirectory + ": " + svnException.getMessage()
-                                    + " — falling back to FilesystemFileStore" );
-                        }
-                    }
-                }
-            }
-            */
             catch ( IOException | SVNException ioException )
             {
                 System.err.println( "FileStore.build: failed to read storageUri "
@@ -121,10 +138,10 @@ public abstract class FileStore implements AutoCloseable
         try
         {
             // Default: read directly from the Salon directory on the local filesystem.
-            return new FilesystemFileStore( salonDirectory.resolve( "files" ) );
+            return new FilesystemFileStore( salonDirectory.resolve( "files" ), vcsUsers );
         }
         catch (IOException ignore) {}
-        return new NullFileStore();
+        return new NullFileStore( salonDirectory, vcsUsers );
     }
 
 
@@ -133,7 +150,7 @@ public abstract class FileStore implements AutoCloseable
     // -------------------------------------------------------------------------
 
     /**
-     * Returns (@code FileEntry}s for of all files available in this store,
+     * Returns {@code FileEntry}s for of all files available in this store,
      * excluding hidden directories.
      *
      * @return list of filenames; never null, may be empty
@@ -175,17 +192,6 @@ public abstract class FileStore implements AutoCloseable
     public abstract byte[] readBytes( String path );
 
     /**
-     * Releases any resources held by this FileStore. The default
-     * implementation does nothing; subclasses that hold external
-     * connections (e.g. SVN repository sessions) override this method.
-     */
-    @Override
-    public void close()
-    {
-        // Default: no resources to release.
-    }
-
-    /**
      * Writes the given text content to the file at the specified path,
      * creating parent directories as needed.
      *
@@ -198,7 +204,7 @@ public abstract class FileStore implements AutoCloseable
      * @param path    path to the file, relative to the storage root
      * @param content the UTF-8 text content to write
      */
-    public abstract void write( Path path, String content );
+    public abstract void write( String path, String content );
 
     /**
      * Writes the given raw bytes to the file at the specified path,
@@ -214,4 +220,90 @@ public abstract class FileStore implements AutoCloseable
      * @param path  path to the file, relative to the storage root
      * @param bytes the raw bytes to write
      */
-    public abstract void write( Path path, byte[] bytes );}
+    public abstract void write( String path, byte[] bytes );
+
+    //----------------
+    // concrete methods
+    //--------------------
+    /**
+     * Resolves {@code path} against {@code root} and normalizes it, then
+     * verifies the result is still inside {@code root}.
+     *
+     * <p>Handles both known escape routes with the same check: a relative
+     * path containing {@code ../} segments is caught by normalization no
+     * longer starting with {@code root}; an absolute path is caught the
+     * same way, since {@link Path#resolve} returns an absolute argument
+     * unchanged, ignoring {@code root} — the resulting path then also
+     * fails the {@code startsWith( root )} check.</p>
+     *
+     * @param path the path to resolve, relative or absolute
+     * @return the resolved, normalized path if it is inside {@code root},
+     *         or {@code null} if it is not
+     */
+    Path resolveWithinRoot( Path path )
+    {
+        Path normalizedRoot = root.normalize();
+        Path target = root.resolve( path ).normalize();
+
+        if ( !target.startsWith( normalizedRoot ) )
+        {
+            System.err.println( "FilesystemFileReader: rejected path outside root: " + path );
+            return null;
+        }
+        return target;
+    }
+
+    Path resolveWithinRoot( String path )
+    {
+        try
+        {
+            return resolveWithinRoot( Path.of( path ) );
+        }
+        catch (InvalidPathException e) { return null; }
+    }
+
+    // usually no-op but should be overridden by extenders
+    /**
+     * Releases any resources held by this FileStore. The default
+     * implementation does nothing; subclasses that hold external
+     * connections (e.g. SVN repository sessions) override this method.
+     */
+    @Override
+    public abstract void close();
+
+    public abstract void cleanup();
+
+    /**
+     // ---- support for WebDAV interface
+     / * *
+     * for removeObject
+     * @ param path
+     * /
+    public abstract void delete( String path )
+            throws IOException;
+
+    public abstract boolean createFolder( String path )
+            throws IOException;
+
+    / **
+     *  for getChildrenNames. One level, folders included, hidden names excluded.
+     * /
+    public abstract List<FileEntry> listChildren( String folder )
+            throws IOException;
+
+
+     public abstract FileEntry getFileEntry( String path );
+
+     public void begin()
+    {
+    }
+
+    public void commit()
+    {
+    }
+
+    public void rollback()
+    {
+    }
+     */
+}
