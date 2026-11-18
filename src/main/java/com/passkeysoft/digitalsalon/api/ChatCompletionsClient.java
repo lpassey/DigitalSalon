@@ -985,7 +985,7 @@ public class ChatCompletionsClient extends AIClient
             return List.of( new AIResponsePair( AIResponse.forToolCalls( modelParticipantId, modelId, toolCall.id,
                     toolCall.function.name,
                     toolCall.function.arguments,
-                    responseText, null,
+                    responseText, message.reasoningContent instanceof String text ? text : null,
                     response.id != null ? response.id : responseId(),
                     inputTokens, outputTokens, 0 ),
                     null ));
@@ -1330,6 +1330,7 @@ public class ChatCompletionsClient extends AIClient
                 ChatMessage assistantToolCallMessage = new ChatMessage();
                 assistantToolCallMessage.role       = "assistant";
                 assistantToolCallMessage.content    = null;
+                assistantToolCallMessage.reasoningContent = toolCall.reasoning_content;
                 assistantToolCallMessage.tool_calls = List.of(
                         new ChatToolCall(
                                 toolCall.toolCallId,
