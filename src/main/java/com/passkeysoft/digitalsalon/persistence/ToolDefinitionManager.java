@@ -162,7 +162,7 @@ public class ToolDefinitionManager
         public String  description;
         public String  inputSchema;
         public String  outputSchema;
-        public boolean isEnabled;
+        public int     isEnabled;
         public boolean isJit;
 
         final Path programDataDirectory;
@@ -196,7 +196,7 @@ public class ToolDefinitionManager
                     description   TEXT    NOT NULL,
                     input_schema  TEXT    NOT NULL,
                     output_schema TEXT,
-                    is_enabled    INTEGER NOT NULL DEFAULT 1,
+                    is_enabled    INTEGER NOT NULL DEFAULT 0,
                     is_jit        INTEGER NOT NULL DEFAULT 0,
                     FOREIGN KEY ( class_id ) REFERENCES tool_classes( record_id ),
                     UNIQUE ( class_id, tool_name )
@@ -224,7 +224,7 @@ public class ToolDefinitionManager
             statement.setString( 4, description );
             statement.setString( 5, inputSchema );
             statement.setString( 6, outputSchema );
-            statement.setInt(    7, isEnabled ? 1 : 0 );
+            statement.setInt(    7, isEnabled );
             statement.setInt(    8, isJit ? 1 : 0 );
         }
 
@@ -251,7 +251,7 @@ public class ToolDefinitionManager
             statement.setString( 2, description );
             statement.setString( 3, inputSchema );
             statement.setString( 4, outputSchema );
-            statement.setInt(    5, isEnabled ? 1 : 0 );
+            statement.setInt(    5, isEnabled );
             statement.setInt(    6, isJit ? 1 : 0 );
             statement.setInt(    7, recordId );
         }
@@ -267,7 +267,7 @@ public class ToolDefinitionManager
             record.description  = resultSet.getString( "description" );
             record.inputSchema  = resultSet.getString( "input_schema" );
             record.outputSchema  = resultSet.getString( "output_schema" );
-            record.isEnabled    = resultSet.getInt(    "is_enabled" ) == 1;
+            record.isEnabled    = resultSet.getInt(    "is_enabled" );
             record.isJit        = resultSet.getInt(    "is_jit" ) == 1;
             return record;
         }
@@ -411,7 +411,7 @@ public class ToolDefinitionManager
         record.description  = tool.description;
         record.inputSchema  = tool.inputSchema;
         record.outputSchema = tool.outputSchema;
-        record.isEnabled    = true;
+        record.isEnabled    = tool.selectionState;    // -1 disabled, 0 enabled but not preselected.
         record.isJit        = tool.isJit;
         record.save( connection );
         tool.recordId = record.recordId;
@@ -492,7 +492,7 @@ public class ToolDefinitionManager
         ToolRecord dao = new ToolRecord( programDataDirectory );
         int rowsAffected = dao.executeUpdate(
                 "UPDATE tool_definitions SET is_enabled = ? WHERE tool_name = ?",
-                isEnabled ? 1 : 0, name );
+                isEnabled ? 0 : -1, name );
         return rowsAffected > 0;
     }
 
@@ -568,6 +568,7 @@ public class ToolDefinitionManager
         ToolRecord dao = new ToolRecord( programDataDirectory );
         ToolClassRecord cr = getClassRecord( classId );
         if (null == cr)
+            //noinspection unchecked
             return Collections.EMPTY_LIST;
         List<ToolRecord> toolRows = dao.findWhere(
                 "SELECT * FROM tool_definitions WHERE class_id = ?", classId );
@@ -612,7 +613,7 @@ public class ToolDefinitionManager
     {
         ToolRecord toolDao = new ToolRecord( programDataDirectory );
         List<ToolRecord> toolRows = enabledOnly
-                ? toolDao.findWhere( "SELECT * FROM tool_definitions WHERE is_enabled = 1" )
+                ? toolDao.findWhere( "SELECT * FROM tool_definitions WHERE is_enabled <> -1" )
                 : toolDao.findAll();
 
         List<ToolDefinition> result = new ArrayList<>( toolRows.size() );

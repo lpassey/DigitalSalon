@@ -314,7 +314,8 @@ public class ContributionManager
             String toolCallId,
             String toolParameters,
             String utterance,
-            String responseId )
+            String responseId,
+            String thoughtSignature )
             throws SQLException, IOException
     {
         ContributionRecord record = new ContributionRecord( salonsRootDirectory.resolve( salonId ) );
@@ -325,6 +326,7 @@ public class ContributionManager
         record.setUtterance( utterance );
         record.modelId        = participantId;
         record.responseId     = responseId;
+        record.thoughtSignature = thoughtSignature;
         return record;
     }
 
@@ -1050,7 +1052,7 @@ public class ContributionManager
                     contribution.toolCallId,
                     contribution.toolCallName,
                     contribution.toolParameters,
-                    contribution.getUtterance()) );
+                    contribution.getUtterance(), contribution.thoughtSignature ));
         }
         else if ( contribution.isToolResult() )
         {

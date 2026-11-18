@@ -125,8 +125,8 @@ public class ParticipantManager
      * Associates a participant with a model they are authorized to invoke,
      * and stores the encrypted API key for that association.
      *
-     * <p>The composite primary key is {@code (participant_id, model_id,
-     * api_key)}, permitting a participant to hold multiple API keys for
+     * <p>The composite primary key is {@code (participant_id, nickname)},
+     * permitting a participant to hold multiple API keys for
      * the same model (e.g. a university key and a personal key).</p>
      *
      * <p>Because there is no single-column AUTOINCREMENT primary key,
@@ -174,7 +174,7 @@ public class ParticipantManager
                         nickname       TEXT    NOT NULL DEFAULT '',
                         api_key        TEXT    NOT NULL,
                         is_default     INTEGER NOT NULL DEFAULT 0,
-                        PRIMARY KEY ( participant_id, model_id, nickname )
+                        PRIMARY KEY ( participant_id, nickname )
                     )
                     """;
         }
@@ -255,7 +255,7 @@ public class ParticipantManager
      *
      * <p>A participant may hold multiple API keys for the same model
      * (e.g. a university key and a personal key). The composite primary
-     * key on {@code (participant_id, model_id, api_key)} permits this.</p>
+     * key on {@code (participant_id, nickname)} permits this.</p>
      *
      * <p>If {@code setAsDefault} is {@code true}, any existing default
      * for this participant and model is cleared before the new row is
@@ -286,25 +286,58 @@ public class ParticipantManager
             setParticipantModelDefault( participantId, model.modelId, nickname );
     }
 
-    public boolean renameParticipantModelKey( int participantId, int modelId,
+    /**
+     * Changes the nickname of one of a participant's model keys.
+     *
+     * <p>The row is identified by {@code participantId} and
+     * {@code oldNickname}; nicknames are unique per participant, so at most
+     * one row matches. The model and the API key are not changed.</p>
+     *
+     * <p>No check is made that {@code newNickname} is free. If the
+     * participant already has a row with that nickname, the update violates
+     * the table's primary key, the failure is absorbed by
+     * {@link Record#executeUpdate}, and the method returns {@code false}.</p>
+     *
+     * @param participantId the participant who owns the row
+     * @param oldNickname   the row's current nickname
+     * @param newNickname   the nickname to give the row
+     * @return {@code true} if a row was renamed; {@code false} if no row has
+     *         {@code oldNickname}, or if the rename could not be applied
+     * @throws SQLException if the database cannot be opened
+     */
+public boolean renameParticipantModelKey( int participantId,
             String oldNickname, String newNickname )
             throws SQLException
     {
         ParticipantModelRecord dao = new ParticipantModelRecord( programDataDirectory );
         return dao.executeUpdate(
                 "UPDATE participant_models SET nickname = ?"
-                        + " WHERE participant_id = ? AND model_id = ? AND nickname = ?",
-                newNickname, participantId, modelId, oldNickname ) > 0;
+                        + " WHERE participant_id = ? AND nickname = ?",
+                newNickname, participantId, oldNickname ) > 0;
     }
 
-    public boolean removeParticipantModel( int participantId, int modelId, String nickname )
+    /**
+     * Deletes one of a participant's model keys.
+     *
+     * <p>The row is identified by {@code participantId} and
+     * {@code nickname}; at most one row matches. The model itself remains
+     * in the {@code models} table, and the participant's other keys,
+     * including other keys for the same model, are not affected.</p>
+     *
+     * @param participantId the participant who owns the row
+     * @param nickname      the nickname of the row to delete
+     * @return {@code true} if a row was deleted; {@code false} if no row
+     *         matched, or if the delete could not be applied
+     * @throws SQLException if the database cannot be opened
+     */
+    public boolean removeParticipantModel( int participantId, String nickname )
             throws SQLException
     {
         ParticipantModelRecord dao = new ParticipantModelRecord( programDataDirectory );
         return dao.executeUpdate(
                 "DELETE FROM participant_models"
-                        + " WHERE participant_id = ? AND model_id = ? AND nickname = ?",
-                participantId, modelId, nickname ) > 0;
+                        + " WHERE participant_id = ? AND nickname = ?",
+                participantId, nickname ) > 0;
     }
 
     public boolean setParticipantModelDefault( int participantId, int modelId, String nickname )
@@ -318,19 +351,34 @@ public class ParticipantManager
                 modelId, nickname, participantId ) > 0;
     }
 
-    public boolean updateParticipantModelApiKey( int participantId, int modelId,
-            String nickname, String newApiKey )
+    /**
+     * Replaces the API key stored on one of a participant's model keys.
+     *
+     * <p>The row is identified by {@code participantId} and
+     * {@code nickname}; at most one row matches. The nickname and model are
+     * not changed. The key is stored as given; it is currently held as
+     * plaintext, pending the encryption design described in the class
+     * documentation.</p>
+     *
+     * @param participantId the participant who owns the row
+     * @param nickname      the nickname of the row to update
+     * @param newApiKey     the key to store
+     * @return {@code true} if a row was updated; {@code false} if no row
+     *         matched, or if the update could not be applied
+     * @throws SQLException if the database cannot be opened
+     */
+    public boolean updateParticipantModelApiKey( int participantId, String nickname, String newApiKey )
             throws SQLException
     {
         ParticipantModelRecord dao = new ParticipantModelRecord( programDataDirectory );
         return dao.executeUpdate(
                 "UPDATE participant_models SET api_key = ?"
-                        + " WHERE participant_id = ? AND model_id = ? AND nickname = ?",
-                newApiKey, participantId, modelId, nickname ) > 0;
+                        + " WHERE participant_id = ? AND nickname = ?",
+                newApiKey, participantId, nickname ) > 0;
     }
 
     /**
-     * Returns the list of model IDs available to the given participant,
+     * Returns a list of model names available to the given participant,
      * ordered so the default model appears first.
      * Used to populate the model selector in the contribution dialog.
      *
@@ -353,6 +401,22 @@ public class ParticipantManager
             modelIds.add( mr.findById( row.modelId ).get().modelName );
         }
         return modelIds;
+    }
+
+    public List<String> getModelNicknamesForParticipant( int participantId )
+            throws SQLException
+    {
+        ParticipantModelRecord dao = new ParticipantModelRecord( programDataDirectory );
+        List<ParticipantModelRecord> rows = dao.findWhere(
+                "SELECT * FROM participant_models WHERE participant_id = ?"
+                        + " ORDER BY is_default DESC, nickname COLLATE NOCASE",
+                participantId );
+        List<String> nicknames = new ArrayList<>( rows.size() );
+        for ( ParticipantModelRecord row : rows )
+        {
+            nicknames.add( row.nickname );
+        }
+        return nicknames;
     }
 
     // Inner class for the model key list
@@ -494,9 +558,9 @@ public class ParticipantManager
      * @param modelId             the {@code participant_id} of the model to
      *                            update; must exist in the {@code models} table
      * @param instructionFileName path whose string form is the filename to
-     *                            associate, relative to the program data
-     *                            directory; {@code null} clears any existing
-     *                            association
+     *                            associate, relative to the files subdirectory of
+     *                            the program data directory; {@code null} clears
+     *                            any existing association
      * @return {@code true} if a row was updated; {@code false} if no model
      *         with the given {@code modelId} exists in the registry
      * @throws SQLException if the database operation fails
@@ -525,6 +589,29 @@ public class ParticipantManager
         List<ModelRecord> results = dao.findWhere(
                 "SELECT * FROM models WHERE model_name = ?", modelName );
         return results.isEmpty() ? null : results.getFirst();
+    }
+
+    public ModelRecord findModelByNickname( int participantId, String nickname ) throws SQLException
+    {
+        ModelRecord dao = new ModelRecord( programDataDirectory );
+        List<ModelRecord> results = dao.findWhere(
+                "SELECT models.* FROM models JOIN participant_models"
+                        + " ON models.participant_id = participant_models.model_id"
+                        + " WHERE participant_models.participant_id = ?"
+                        + " AND participant_models.nickname = ?",
+                participantId, nickname );
+        return results.isEmpty() ? null : results.getFirst();
+    }
+
+    public String findNicknameForModel( int participantId, int modelId )
+            throws SQLException
+    {
+        ParticipantModelRecord dao = new ParticipantModelRecord( programDataDirectory );
+        List<ParticipantModelRecord> rows = dao.findWhere(
+                "SELECT * FROM participant_models WHERE participant_id = ? AND model_id = ?"
+                        + " ORDER BY is_default DESC",
+                participantId, modelId );
+        return rows.isEmpty() ? null : rows.getFirst().nickname;
     }
 
     /**
@@ -561,17 +648,14 @@ public class ParticipantManager
      * Returns all model IDs currently in the registry.
      * Intended for administrative display and MCP startup validation.
      *
-     * @return a list of all registered model IDs; never null, may be empty
+     * @return a list of all registered models; never null, may be empty
      * @throws SQLException if the query fails
      */
-    public List<String> listRegisteredModelIds() throws SQLException
+    public List<ModelRecord> listRegisteredModels() throws SQLException
     {
         ModelRecord dao = new ModelRecord( programDataDirectory );
         List<ModelRecord> rows = dao.findAll();
-        List<String> ids = new ArrayList<>( rows.size() );
-        for ( ModelRecord row : rows )
-            ids.add( row.modelName );
-        return ids;
+        return rows;
     }
 
     /**
@@ -1018,25 +1102,29 @@ public class ParticipantManager
      */
     public static class InvocationContext
     {
+        public final ModelRecord modelInfo;
+
         /**
          * The AIClient implementation to use, as a string token matching
          * the value stored in the {@code models} table
          * (e.g. {@code "ClaudeClient"}). String rather than enum so that
          * new providers can be registered without a code change.
          */
-        public final String clientClass;
+//        public final String clientClass;
+
+//        public final String modelName;
 
         /**
          * The provider API endpoint URL. May be the AIClient's hardcoded
          * default, or an override stored in the models table for proxy or
          * routing configurations.
          */
-        public final String endpoint;
+//        public final String endpoint;
 
         /**
          * The provider endpoint for remote file storage systems. May be null.
          */
-        public final String filesEndpoint;
+//        public final String filesEndpoint;
 
         /**
          * The decrypted API key for this participant and model.
@@ -1045,12 +1133,39 @@ public class ParticipantManager
          */
         public final String apiKey;
 
-        InvocationContext( String clientClass, String endpoint, String filesEndpoint, String apiKey )
+        InvocationContext(ModelRecord modelInfo, String apiKey )
         {
-            this.clientClass = clientClass;
-            this.endpoint    = endpoint;
-            this.apiKey      = apiKey;
-            this.filesEndpoint = filesEndpoint;
+//            this.clientClass = clientClass;
+//            this.modelName   = modelName;
+//            this.endpoint    = endpoint;
+//            this.filesEndpoint = filesEndpoint;
+            this.modelInfo = modelInfo;
+            this.apiKey    = apiKey;
+        }
+
+        public String clientClass()
+        {
+            return modelInfo.clientClass;
+        }
+
+        public String endpoint()
+        {
+            return modelInfo.endpoint;
+        }
+
+        public String filesEndpoint()
+        {
+            return modelInfo.filesEndpoint;
+        }
+
+        public int modelParticipantId()
+        {
+            return modelInfo.modelId;
+        }
+
+        public String modelName()
+        {
+            return modelInfo.modelName;
         }
     }
 
@@ -1059,24 +1174,20 @@ public class ParticipantManager
      * given participant and model: the AIClient class token, the endpoint
      * URL, and the decrypted API key.
      *
-     * <p>If the participant has multiple API keys for the given model,
-     * the row marked {@code is_default = 1} is returned. If no row is
-     * marked as default, the first row found is returned.</p>
-     *
      * <p>Returns null if the participant has no association with the
-     * given model, or if the model is not in the registry.</p>
+     * given nickname, or if the model is not in the registry.</p>
      *
      * @param participantId the participant initiating the LLM call
-     * @param modelName       the model to be invoked
+     * @param nickname      nickname for the model to be invoked
      * @return the resolved {@link InvocationContext}, or null if no
      *         matching association exists
      * @throws SQLException if any query fails
      */
     public InvocationContext getInvocationForModel(
-            int participantId, String modelName, String nickname ) throws SQLException
+            int participantId, String nickname ) throws SQLException
     {
         // Look up the model registry entry.
-        ModelRecord modelDao = findModelByName( modelName );
+        ModelRecord modelDao = findModelByNickname( participantId, nickname );
         if ( null == modelDao )
             return null;
 
@@ -1086,16 +1197,17 @@ public class ParticipantManager
                 new ParticipantModelRecord( programDataDirectory );
         List<ParticipantModelRecord> keys = pmDao.findWhere(
                 "SELECT * FROM participant_models"
-                        + " WHERE participant_id = ? AND model_id = ?"
+                        + " WHERE participant_id = ? AND nickname = ?"
                         + " ORDER BY is_default DESC",
-                participantId, modelDao.modelId );
+                participantId, nickname );
 
-        if ( keys.isEmpty() )
-            return null;
+//        if ( keys.isEmpty() )
+//            return null;
 
         // TODO: decrypt keys.get(0).encryptedApiKey before returning.
         // Currently stored as plaintext pending encryption design.
         String apiKey = null;
+        /*
         if (null != nickname && !nickname.isBlank())
         {
             for ( ParticipantModelRecord row : keys )
@@ -1107,9 +1219,10 @@ public class ParticipantManager
                 }
             }
         }
-        if (null == apiKey)
+         */
+        if (null == apiKey && !keys.isEmpty())
             apiKey = keys.getFirst().encryptedApiKey;
-        return new InvocationContext( modelDao.clientClass, modelDao.endpoint, modelDao.filesEndpoint, apiKey );
+        return new InvocationContext( modelDao, apiKey );
     }
 
     /**
