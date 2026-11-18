@@ -1,8 +1,10 @@
 package com.passkeysoft.digitalsalon.core;
 
 import com.passkeysoft.digitalsalon.ui.Tron;
+import com.passkeysoft.digitalsalon.vcs.IFileStore;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
@@ -12,6 +14,7 @@ import java.util.Properties;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
@@ -94,7 +97,18 @@ public class DigitalSalon
             alertThread.setDaemon( true );
             return alertThread;
         } );
-        scheduler.scheduleAtFixedRate( alerter::alert,
+        scheduler.scheduleAtFixedRate( () ->
+                {
+                    try
+                    {
+                        alerter.alert();
+                    }
+                    catch (Throwable unexpected)
+                    {
+                        // Claude thinks humans look at logs...
+                        log.log( Level.SEVERE, "Activity alert run failed", unexpected );
+                    }
+                },
                 Duration.between( now, nextRun ).toMillis(), // initial delay: wait for the next 2 a.m.
                 TimeUnit.DAYS.toMillis( 1 ),        // period: every 24 hours after that
                 TimeUnit.MILLISECONDS );
@@ -130,6 +144,26 @@ public class DigitalSalon
             dir = ".";
         Path programDataDir = Path.of( dir );
 
+        try ( DirectoryStream<Path> salons = Files.newDirectoryStream(programDataDir.resolve( "salons" )))
+        {
+            for (Path child : salons)
+            {
+                try
+                {
+                    if (   Files.isDirectory( child )
+                        && !Files.isHidden( child )
+                        && !child.getFileName().toString().startsWith( "." ))
+                    {
+                        try (IFileStore store = IFileStore.build( child, null ))
+                        { store.cleanup(); }
+                    }
+                }
+                catch (IOException ignore ) {}
+            }
+        }
+        catch (IOException ignore)
+        { }
+
         Tron tron = new Tron(  programDataDir, configPath, smtpConfig );
 
         MasterControlProgram mcp = new MasterControlProgram(
@@ -149,12 +183,12 @@ public class DigitalSalon
         {
             startActivityAlerts( tron, programDataDir, smtpConfig );
         }
-        catch (Exception ignore)
+        catch (Exception ex)
         {
             // Inability to start alerting is a non-fatal error.
             // Log an error to keep Claude happy, even though it will
             // never be looked at.
-            log.warning( "Unable to start scheduler: " + ignore.getMessage() );
+            log.warning( "Unable to start scheduler: " + ex.getMessage() );
         }
         log.info( "Digital Salon is running." );
     }
@@ -185,6 +219,7 @@ public class DigitalSalon
 
         // 2. Classpath (development / test fallback)
         InputStream is = DigitalSalon.class.getClassLoader().getResourceAsStream( filename.toString() );
+        //noinspection RedundantIfStatement
         if (null != is)
             return is;
 
