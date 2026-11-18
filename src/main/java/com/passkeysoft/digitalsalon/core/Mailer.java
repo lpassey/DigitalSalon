@@ -79,7 +79,7 @@ public class Mailer
         mailLog.setUseParentHandlers( false );
         try
         {
-            Path logDirectory = Path.of( System.getProperty( "data-dir", "." ), "logs" );
+            Path logDirectory = Path.of( System.getProperty( "data.dir", "." ), "logs" );
             Files.createDirectories( logDirectory );
             FileHandler handler = new FileHandler(
                     logDirectory.resolve( "mail.%g.log" ).toString(), 1_000_000, 5, true );
