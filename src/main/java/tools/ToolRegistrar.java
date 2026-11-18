@@ -5,15 +5,11 @@ import com.passkeysoft.digitalsalon.persistence.ToolDefinitionManager;
 import com.passkeysoft.digitalsalon.persistence.ToolDefinitionManager.ToolClassRecord;
 
 import com.passkeysoft.digitalsalon.tool.McpToolInstance;
-import java.io.IOException;
-import java.io.InputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
-import java.util.Properties;
-
-import static com.passkeysoft.digitalsalon.core.DigitalSalon.openPropertiesStream;
 
 /**
  * Command-line entry point that registers (or re-registers) one
@@ -21,67 +17,48 @@ import static com.passkeysoft.digitalsalon.core.DigitalSalon.openPropertiesStrea
  *
  * <p>Usage:</p>
  * <pre>
- *     java -cp DigitalSalon.jar com.passkeysoft.digitalsalon.tool.ToolRegistrar \
- *         &lt;fully.qualified.ClassName&gt; [--sandbox=&lt;template&gt;] [--data-path=&lt;dir&gt;]
+ *     java -cp DigitalSalon.jar:. tools.ToolRegistrar \
+ *         &lt;fully.qualified.ClassName&gt; --data-dir=&lt;dir&gt; [--params=&lt;classparams&gt;]
  * </pre>
  *
- * <p>{@code className} is the only required, positional argument — the
+ * <p>{@code className} is a required positional argument: it is the
  * fully qualified name of an {@link McpToolInstance} subclass with a
- * public no-arg constructor. {@code --sandbox} is optional and defaults to
- * {@code null}; most tool classes don't need one, but a class like
- * {@code FileAccessTool} that resolves a sandbox-relative path at execute
- * time does. {@code --data-path} is optional and overrides where
- * {@code tool.db} lives; when omitted, it's resolved the same way
- * {@link com.passkeysoft.digitalsalon.core.DigitalSalon DigitalSalon}
- * resolves {@code data.path} from {@code tron.properties} — the
- * {@code digitalsalon.config} system property, then the working directory,
- * then the classpath — so a registration run with no override writes to
- * the same {@code tool.db} the running server reads from.</p>
+ * public no-arg constructor, typically residing in the {@code tools}
+ * subdirectory. {@code --data-dir} is a required argument and identifies
+ * where {@code tool.db} lives; it will be in same subdirectory identified by
+ * the data-dir system property for the digitalsalon service. {@code --params}
+ * is optional and defaults to {@code null}.</p>
  *
- * <p>The registration logic itself ({@link #register}) mirrors
- * {@code ToolDefinitionManagerTest.register()} — the reflective,
- * upsert-at-both-levels process already exercised by that test class —
- * with one change: the stale-tool sweep uses
- * {@link ToolDefinitionManager#removeToolsForClass(Connection, int)} instead of a
- * per-tool fetch-then-delete loop, since that method exists in production
- * specifically to support this operation.</p>
  */
 public final class ToolRegistrar
 {
-    /**
-     * Primary configuration filename, mirroring DigitalSalon.
-     */
-//    private static final String TRON_PROPERTIES_FILE = "tron.properties";
-
     private ToolRegistrar()
     {
     }
 
     /**
-     * Loads {@code className} via its no-arg constructor and registers its
-     * class metadata and every tool it declares into {@code tdm}.
+     * Loads a class {@code forName(className)} extending {@link McpToolInstance}
+     * via its no-arg constructor and registers its class metadata and every tool it
+     * declares into the tools database.
      *
-     * <p>{@code getTools()} always returns {@link ToolDefinition}s with a
-     * {@code null} classRecord — the class has no way to know its own
-     * database row until after {@code addToolClass()} has written it. This
-     * method persists the class row first, sweeps any tool definitions
-     * already on file for that class (so a tool renamed or dropped from
-     * {@code getTools()} doesn't survive as an orphan), then rebuilds each
-     * currently-declared ToolDefinition with the real classRecord before
-     * persisting it.</p>
+     * <p>This method first adds a row in the {@code tool_classes} table for the
+     * class being registered, replacing any identically named tool, and deleting
+     * any previously registered  {@link ToolDefinition}s</p>
      *
-     * <p>If a tool name collides with one still owned by a <em>different</em>
-     * class after the sweep — the only way {@code addToolDefinition} can
-     * return {@code 0} here — that tool is reassigned to this class via
-     * {@code updateTool()} rather than rejected, consistent with the
-     * overwrite-on-reregistration behavior {@code addToolClass()} already
-     * has at the class level.</p>
+     * <p>{@link McpToolInstance#getTools()} returns a list of {@link ToolDefinition}s
+     * for tools supported by the tool being registered. This method iterated the
+     * list of {@link ToolDefinition}s using the {@link ToolDefinitionManager} to
+     * persist a new row in the {@code tool_definitions} table. The {@code tool_definitions}
+     * table has a unique constraint of the class record ID and the tool name,
+     * meaning two classes can share a common tool name, but a single tool class
+     * cannot have two tool definitions having the same name.</p>
      *
-     * @param tdm       the manager to register into
-     * @param className the fully qualified {@link McpToolInstance} subclass
-     *                  name to register
-     * @param sandbox   the sandbox template to assign to this class; may be
-     *                  {@code null}
+     * @param tdm       the {@link ToolDefinitionManager} used manage the tool definitions database
+     * @param className the fully qualified name of the {@link McpToolInstance} subclass
+     *                  to register
+     * @param params    arbitrary parameters to assign to this class; examples may be
+     *                  an apiKey, or a docker container. May be {@code null}
+     *
      * @return the number of tools registered
      * @throws ReflectiveOperationException if the class cannot be loaded,
      *         has no no-arg constructor, or cannot be instantiated
@@ -89,7 +66,7 @@ public final class ToolRegistrar
      *         {@link McpToolInstance}
      * @throws SQLException if any database operation fails
      */
-    static int register( ToolDefinitionManager tdm, String className, String sandbox )
+    static int register( ToolDefinitionManager tdm, String className, String params )
             throws ReflectiveOperationException, SQLException
     {
         Class<?> clazz = Class.forName( className );
@@ -103,7 +80,7 @@ public final class ToolRegistrar
                     className,
                     toolInstance.getDisplayName(),
                     toolInstance.getDescription(),
-                    sandbox );
+                    params );
 
             tdm.removeToolsForClass( connection, classRecord.getRecordId() );
 
@@ -135,39 +112,6 @@ public final class ToolRegistrar
         }
     }
 
-    /* *
-     * Resolves the program data directory the same way
-     * {@link com.passkeysoft.digitalsalon.core.DigitalSalon DigitalSalon}
-     * resolves {@code data.path}, so an unqualified registration run writes
-     * to the same {@code tool.db} the running server reads from.
-     *
-     * @param override an explicit {@code --data-path} value, or {@code null}
-     * @return the resolved program data directory
-     */
-//    private static Path resolveProgramDataDirectory( String override )
-//    {
-//        if ( null != override && !override.isBlank() )
-//            return Path.of( override );
-//
-//        Properties tronConfig = new Properties();
-//        try ( InputStream stream = openPropertiesStream( Path.of( TRON_PROPERTIES_FILE )))
-//        {
-//            if ( null != stream )
-//            {
-//                tronConfig.load( stream );
-//                String dataPath = tronConfig.getProperty( "data.path", null );
-//                if (null != dataPath) return Path.of( dataPath );
-//            }
-//            else
-//                System.out.println( TRON_PROPERTIES_FILE + " not found; falling back to the default data path. "
-//                        + "Pass --data-path explicitly to target a specific tool.db." );
-//        }
-//        catch ( IOException e )
-//        {
-//            System.out.println( "Could not read " + TRON_PROPERTIES_FILE + ": " + e.getMessage() );
-//        }
-//        return null;
-//    }
 
     private static void fail( String message )
     {
@@ -177,19 +121,23 @@ public final class ToolRegistrar
 
     public static void main( String[] args )
     {
-        String className = "com.passkeysoft.digitalsalon.tool.FileAccessTool";
-        String sandbox = "${data-dir}/salons/${salonId}";
+//        String className = "tools.HitlTool";
+//        String params = "src/main/resources/testdata";
+//        String dataPathOverride = "src/main/resources/testdata";
+
+        String className = null;
+        String params = null;
         String dataPathOverride = null;
 
         for (String arg : args)
         {
-            if (arg.startsWith( "--sandbox=" ))
-                sandbox = arg.substring( "--sandbox=".length() );
-            else if (arg.startsWith( "--data-dir=" ))
+            if (arg.startsWith( "--params=" ))          // optional
+                params = arg.substring( "--params=".length() );
+            else if (arg.startsWith( "--data-dir=" ))   // required
                 dataPathOverride = arg.substring( "--data-dir=".length() );
             else if (arg.startsWith( "--" ))
                 fail( "Unrecognized flag: " + arg );
-            else if (!arg.startsWith( "--" ))
+            else if ( null == className )
                 className = arg;
             else
                 fail( "Unexpected extra positional argument: " + arg );
@@ -198,14 +146,14 @@ public final class ToolRegistrar
         if (   null == className || className.isBlank()
             || null == dataPathOverride || dataPathOverride.isBlank())
         {
-            fail( "Usage: java -cp DigitalSalon.jar " + ToolRegistrar.class.getName()
-                    + " <fully.qualified.ClassName> --data-dir=<dir> [--sandbox=<template>]" );
+            fail( "Usage: java -cp DigitalSalon.jar tools.ToolRegistrar"
+                    + " <fully.qualified.ClassName> --data-dir=<dir> [--params=<optional parameters>]" );
             return; // unreachable — fail() exits the JVM
         }
 
         Path programDataDirectory = Path.of( dataPathOverride );
 
-        if (null == programDataDirectory)
+        if (!Files.exists( programDataDirectory ))
         {
             fail( "Error while registering tools: unable to resolve data directory.");
         }
@@ -213,7 +161,7 @@ public final class ToolRegistrar
         {
             ToolDefinitionManager tdm = new ToolDefinitionManager(
                     programDataDirectory.toAbsolutePath() );
-            int toolCount = register( tdm, className, sandbox );
+            int toolCount = register( tdm, className, params );
             System.out.println( "Registered " + className + " (" + toolCount + " tool"
                     + (1 == toolCount ? "" : "s") + ")" );
         }
