@@ -13,12 +13,11 @@ import com.passkeysoft.digitalsalon.persistence.ParticipantManager;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager.InvocationContext;
 import com.passkeysoft.digitalsalon.persistence.ParticipantRecord;
 import com.passkeysoft.digitalsalon.persistence.ToolDefinitionManager;
-import com.passkeysoft.digitalsalon.svn.FileStore;
-import com.passkeysoft.digitalsalon.svn.SvnAdmin;
+import com.passkeysoft.digitalsalon.vcs.IFileStore;
 import com.passkeysoft.digitalsalon.tool.McpToolInstance;
 
+import com.passkeysoft.digitalsalon.vcs.SvnFileStore;
 import java.io.IOException;
-import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -32,8 +31,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Comparator;
-import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
@@ -42,11 +40,10 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 import org.jetbrains.annotations.NotNull;
-import org.tmatesoft.svn.core.wc.SVNClientManager;
 
 import static com.passkeysoft.digitalsalon.api.AIClient.MAPPER;
+import static com.passkeysoft.digitalsalon.core.Helpers.deleteDirectoryTree;
 
 /**
  * The Master Control Program — the service layer of the Digital Salon.
@@ -98,11 +95,7 @@ public class MasterControlProgram implements Runnable
     private QueueDeQueue queuer;
 
     private final HttpClient httpClient;
-
-    private final Map<String, AIClient> clientCache = new HashMap<>();
-
     private final Path programDataDirectory;
-
     private final String salonDirectory;
     private final String systemUser;
     private final String systemPass;
@@ -112,11 +105,11 @@ public class MasterControlProgram implements Runnable
     // -------------------------------------------------------------------------
 
     /**
-     * Constructs the MCP, initialises the ParticipantManager and
+     * Constructs the MCP, initializes the ParticipantManager and
      * ContributionManager, and stores the Broadcaster for later use.
      *
      * <p>Safe to call once at application startup. Both managers
-     * initialise their databases lazily — no explicit setup calls are
+     * initialize their databases lazily — no explicit setup calls are
      * needed after construction.</p>
      *
      * @param programDataDirectory absolute path to the program data
@@ -124,7 +117,7 @@ public class MasterControlProgram implements Runnable
      *                             located here
      * @param salonDirectory       name of the salon directory as an immediate child
      *                             of the programDataDirectory
-     * @throws SQLException if ParticipantManager table initialisation fails
+     * @throws SQLException if ParticipantManager table initialization fails
      */
     public MasterControlProgram( Path   programDataDirectory,
                                  String salonDirectory,
@@ -250,11 +243,13 @@ public class MasterControlProgram implements Runnable
     public int contribute( Submission submission )
             throws SQLException, IOException
     {
+        // TODO: refactor the forHumanStatement() method to accept a list of
+        //  files rather than just the first.
         Path filePath = (submission.fileNames != null)
                 ? Path.of( submission.fileNames.getFirst() )
                 : null;
 
-        ModelRecord model = participantManager.findModelByName( submission.modelId );
+        ModelRecord model = participantManager.findModelByNickname( submission.participantId, submission.modelId );
         ContributionRecord record = contributionManager.forHumanStatement(
                 submission.salonId,
                 submission.participantId,
@@ -330,38 +325,23 @@ public class MasterControlProgram implements Runnable
         {
             // Copy the parent Salon's directory tree into the branch, hidden files and
             // directories included. contribution.db and its SQLite side files are copied
-            // separately; any Subversion repository is not copied.
+            // separately
             Path finalSalonDir = programDataDirectory.resolve( salonDirectory ).resolve(
                     submission.salonId ).toAbsolutePath().normalize();
-            Path finalBranchDir = branchDir;    // copy of the branchDir just to satisfy the lambda
-            Path excluded = null;
-            if (Files.isRegularFile( finalSalonDir.resolve( "storageUri" ) ))
-            {
-                String storageUri = Files.readString(
-                        finalSalonDir.resolve( "storageUri" ) ).strip();
-                if (storageUri.startsWith( "file:///" ))
-                {
-                    Path repository = Path.of(
-                            URI.create( storageUri ) ).toAbsolutePath().normalize();
-                    if (   repository.startsWith( finalSalonDir )   // stored as absolute path, so we need to be sure it matches CWD
-                        && !repository.equals( finalSalonDir ))     // but it has to be a subdirectory, not the parent
-                    {
-                        excluded = repository;
-                    }
-                }
-            }
-
-            Path finalPath = excluded;
-
+            Path finalBranchDir = branchDir;    // copy of the branchDir just to satisfy the lambda :-(
+            final boolean[] isSvn = {false};
             Files.walkFileTree( finalSalonDir, new SimpleFileVisitor<>()
             {
                 @Override
                 public @NotNull FileVisitResult preVisitDirectory( Path directory, BasicFileAttributes attributes )
                         throws IOException
                 {
-                    if (directory.equals( finalPath ))     // skip repository
+                    if (".svn".equals( directory.getFileName().toString() ))
+                    {
+                        // skip repository
+                        isSvn[0] = true;
                         return FileVisitResult.SKIP_SUBTREE;
-
+                    }
                     Files.createDirectories( finalBranchDir.resolve(
                             finalSalonDir.relativize( directory ) ) );
                     return FileVisitResult.CONTINUE;
@@ -371,49 +351,40 @@ public class MasterControlProgram implements Runnable
                 public @NotNull FileVisitResult visitFile( Path file, BasicFileAttributes attributes )
                         throws IOException
                 {
-                    if (finalSalonDir.equals( file.getParent() )
+                    if (   (    finalSalonDir.equals( file.getParent())
                             && file.getFileName().toString().startsWith( "contribution.db" ))
+                        || file.getFileName().toString().endsWith( ".save" )
+                        || file.getFileName().toString().endsWith( ".new" ))
                         return FileVisitResult.CONTINUE;
-                    Files.copy( file,
-                            finalBranchDir.resolve(
+                    Files.copy( file, finalBranchDir.resolve(
                                     finalSalonDir.relativize( file ) ),
-                            StandardCopyOption.COPY_ATTRIBUTES );
+                                StandardCopyOption.COPY_ATTRIBUTES );
                     return FileVisitResult.CONTINUE;
                 }
             } );
-
             // Add all the current active salon participants to this new branch.
             List<SalonParticipantRecord> participants = participantManager.getActiveSalonParticipants(
                     submission.salonId );
+            List<VcsUser> vcsUsers = new ArrayList<>();
             for (SalonParticipantRecord part : participants)
             {
                 if (submission.participantId == part.participantId)
+                {
                     part.role = SalonParticipantRecord.ROLE_ADMIN;
+                }
+                vcsUsers.add( part.getVcsDetails() );
                 participantManager.addSalonParticipant( branchDir.getFileName().toString(),
                         part.participantId,
                         part.vcsUsername, part.vcsPassword, part.role );
             }
+            if (isSvn[0])
+            {
+                 try (SvnFileStore fs = new SvnFileStore( branchDir, vcsUsers )){}
+            }
+
             contributionManager.copyContributions( submission.salonId,
                     branchDir.getFileName().toString() );
-            if (null != finalPath)
-            {
-                // copy  subversion files if appropriate.
-                // This will become the new repository
-                Path branchRepository = branchDir.resolve( finalSalonDir.relativize( finalPath ) );
-                SVNClientManager svnClientManager = SVNClientManager.newInstance();
-                try
-                {
-                    svnClientManager.getAdminClient().doHotCopy( finalPath.toFile(),
-                            branchRepository.toFile() );
-                }
-                finally
-                {
-                    svnClientManager.dispose();
-                }
-                 Files.writeString( branchDir.resolve( "storageUri" ),
-                        SvnAdmin.createSvnRepository( branchRepository.toFile(),
-                                branchDir.getFileName().toString() ));
-            }
+
             ParticipantRecord participant = participantManager.findParticipant(
                     submission.participantId );
             String branchLink = "[" + branchDir.getFileName().toString()
@@ -443,23 +414,23 @@ public class MasterControlProgram implements Runnable
         {
             if (!success)
             {
-                try (Stream<Path> paths = Files.walk( branchDir ))
-                {
-                    paths.sorted( Comparator.reverseOrder() )
-                            .forEach( path -> path.toFile().delete() );
-                } catch (Exception ignore) {}
-
+                deleteDirectoryTree( branchDir );
                 try
                 {
                     participantManager.deleteSalonParticipants(
                             branchDir.getFileName().toString() );
-                } catch (Exception ignore) {}
+                }
+                catch (Exception ignore)
+                {
+                }
+                salonId = branchDir.getFileName().toString();
+                deleteDirectoryTree( programDataDirectory
+                        .resolve( "svn" )
+                        .resolve( salonId ) );
             }
         }
         if (!success)
         {
-            queuer.sendError( submission.connectionId,
-                    "The branch could not be created. Your contribution was posted here instead." );
             submission.newBranch = null;
             return submission;
         }
@@ -479,37 +450,55 @@ public class MasterControlProgram implements Runnable
     void processSubmission( Submission submission )
             throws SQLException, IOException
     {
-        boolean hasUtterance = (null != submission.utterance && !submission.utterance.isBlank());
-        if (!hasUtterance)
+        if (submission.utterance != null)
         {
-            if (null == submission.modelId || submission.modelId.isBlank())
+            if (submission.utterance.isBlank())
             {
-                // No utterance and no model, we don't care if there are files or not
-                setDone( submission );
-                return;
+                if (null == submission.modelId || submission.modelId.isBlank())
+                {
+                    // No utterance and no model, we don't care if there are files or not
+                    setDone( submission );
+                    return;
+                }
+                else
+                {
+                    // There is a model, so we need a fake utterance
+                    ParticipantRecord requester = participantManager.findParticipant(
+                            submission.participantId );
+                    ModelRecord target = participantManager.findModelByNickname(
+                            submission.participantId, submission.modelId );
+                    submission.utterance = "[" + requester.displayName + " asks " + target.modelName
+                            + " to respond to the conversation so far.]";
+                }
             }
-            // There is a model, so we need a fake utterance
-            ParticipantRecord requester = participantManager.findParticipant( submission.participantId );
-            submission.utterance = "[" + requester.displayName + " asks " + submission.modelId
-                    + " to respond to the conversation so far.]";
         }
         int recordId;
-        try
+        if (null != submission.utterance) try
         {
             // Save the user contribution and broadcast the acknowledgement.
-            if (null != submission.newBranch) try
+            if (null != submission.newBranch && !submission.newBranch.isBlank())
             {
-                submission = branch( submission );
-            }
-            catch (Exception e)
-            {
-                submission.newBranch = null;
+                try
+                {
+                    submission = branch( submission );
+                }
+                catch (Exception e)
+                {
+                    submission.newBranch = null;
+                }
+                if (null == submission.newBranch)
+                {
+                    queuer.sendError( submission.connectionId,
+                            "The branch could not be created. Your contribution was posted here instead." );
+                }
             }
             recordId = contribute( submission );
 
             List<Acknowledgement> acks =
                     contributionManager.acknowledge( submission.salonId, -1, 1 );
             queuer.broadcast( acks );
+            if (null != submission.newBranch && !submission.newBranch.isBlank())
+                setRedirect( submission,  null == submission.modelId ? 0 : recordId  );  // submission will hold the old connectionId;
         }
         catch ( Exception ex )
         {
@@ -517,9 +506,7 @@ public class MasterControlProgram implements Runnable
             setDone( submission );
             return;
         }
-        if (null != submission.newBranch)
-            setRedirect( submission,  null == submission.modelId ? 0 : recordId  );  // submission will hold the old connectionId;
-                                        // the new branch may have been sanitized
+        // the new branch may have been sanitized
         // If the submission also has a modelId send a new context to the selected model.
         if ( null != submission.modelId )
         {
@@ -593,9 +580,9 @@ public class MasterControlProgram implements Runnable
      * <ol>
      *   <li>Per-model file named in {@code models.system_instruction} —
      *       model-specific behavioral overrides.</li>
-     *   <li>Root {@code /{className}.md} — global provider behavior,
+     *   <li>Root/files {@code /{className}.md} — global provider behavior,
      *       system administrator scope.</li>
-     *   <li>Root {@code /default.md} — fallback if no provider-specific
+     *   <li>Root/fines {@code /default.md} — fallback if no provider-specific
      *       file exists at root level.</li>
      * </ol>
      *
@@ -606,10 +593,11 @@ public class MasterControlProgram implements Runnable
      * @param modelParticipantId the model id used to look up the ModelRecord
      * @return the resolved instruction string; never null
      */
-    private String getSystemInstruction( int modelParticipantId, String username, String password )
+    private String getSystemInstruction( int modelParticipantId, SalonParticipantRecord sp )
             throws SQLException
     {
-        try (FileStore fileReader = FileStore.build( programDataDirectory, username, password ))
+        try (IFileStore fileReader = IFileStore.build( programDataDirectory,
+                null == sp ? null : List.of( sp.getVcsDetails() )))
         {
             String content = null;
 
@@ -724,7 +712,7 @@ public class MasterControlProgram implements Runnable
     // prompt() — dispatch LLM call
     // -------------------------------------------------------------------------
 
-    private void jitIt( Submission submission, ContributionRecord toolResult, FileStore fileReader )
+    private void jitIt( Submission submission, ContributionRecord toolResult, IFileStore fileReader )
             throws SQLException, IOException
     {
 
@@ -811,7 +799,7 @@ public class MasterControlProgram implements Runnable
                 Path path = // salonDir.resolve( "files" ).resolve(
                         Path.of( submission.participantId
                                 + "_" + toolResult.timestamp + ".tool.txt" );
-                fileReader.write( path, toolResult.getToolResult() );
+                fileReader.write( path.toString(), toolResult.getToolResult() );
                 jitFile.append( "`" ).append(  path.getFileName() ).append( "`," );
             }
             jit = "[System note: this tool result was redacted after the " +
@@ -860,16 +848,15 @@ public class MasterControlProgram implements Runnable
     private void prompt( Submission submission )
             throws SQLException, IOException, ClientInstantiationException
     {
+        // returns null only when the model record cannot be found. If there is no API Key,
+        // this call will succeed, but the apiKey field will be null
         InvocationContext invocation = participantManager.getInvocationForModel(
-                submission.participantId, submission.modelId, null );
-        int modelParticipantId = (null == participantManager.findModelByName( submission.modelId ))
-                             ? 0
-                             : participantManager.findModelByName( submission.modelId ).modelId;
+                submission.participantId, submission.modelId  );
         if (null == invocation)
         {
-            // record scar
+            // record scar - no model was discovered, so participant ID has to be MCP
             ContributionRecord scar = contributionManager.forScar( submission.salonId,
-                    modelParticipantId, "null invocation",
+                    0, "null invocation",
                     "No invocation record for this participant and model "
                      ); // model participant is
             contributionManager.add( scar );
@@ -878,14 +865,9 @@ public class MasterControlProgram implements Runnable
             queuer.broadcast( acks );
             return;
         }
-        AIClient llm = clientCache.get( submission.modelId );
-        if (null == llm)
-        {
-            llm = AIClient.forModel( submission.modelId,
-                    "com.passkeysoft.digitalsalon.api." + invocation.clientClass,
-                    invocation.endpoint, invocation.filesEndpoint, programDataDirectory, httpClient );
-            clientCache.put( submission.modelId, llm );
-        }
+        AIClient llm  = AIClient.forModel( invocation.modelName(),
+                    "com.passkeysoft.digitalsalon.api." + invocation.clientClass(),
+                    invocation.endpoint(), invocation.filesEndpoint(), programDataDirectory, httpClient );
         AIRequest request = contributionManager.buildRequest(
                 submission.salonId, 0 );
         Exchange removedExchange = null;
@@ -915,31 +897,34 @@ public class MasterControlProgram implements Runnable
 
         Path salonDir = programDataDirectory.resolve( salonDirectory )
                 .resolve( submission.salonId );
-        try ( FileStore fileReader = FileStore.build(
-                salonDir,
-                sp != null ? sp.vcsUsername : null,
-                sp != null ? sp.vcsPassword : null ) )
+        try ( IFileStore fileReader = IFileStore.build(
+                salonDir, null == sp ? null : List.of( sp.getVcsDetails() )))
         {
             // Build GenerationConfig: three instruction layers in order.
             // Builder.instruction() silently skips null and blank values.
             GenerationConfig.Builder builder = GenerationConfig.builder();
 
-            builder.instruction( getSystemInstruction( modelParticipantId, systemUser, systemPass ) );
+            builder.instruction( getSystemInstruction( invocation.modelParticipantId(), sp ) );
             builder.instruction( participantManager.buildRosterInstruction( submission.salonId ) );
             builder.instruction( getSalonInstruction( sp, llm.getClass().getSimpleName() ) );
             builder.instruction( submission.customInstruction );
             for (int toolId : submission.toolIds)
             {
                 if (toolId > 0)
-                    builder.tool( toolDefinitionManager.getToolById( toolId ));
+                {
+                    ToolDefinition requestedTool = toolDefinitionManager.getToolById( toolId );
+                    if (null != requestedTool)
+                    {
+                        builder.tool( requestedTool );
+                    }
+                }
                 else if (toolId == -1)
                     builder.useWebSearch( true );
             }
 //            builder.useWebSearch( submission.useWebSearch );
 //            toolDefinitionManager.getTools( true ).forEach( builder::tool );
 
-            List<AIResponsePair> response;
-            response = llm.send( request, builder.build(), submission.modelId,
+            List<AIResponsePair> response = llm.send( request, builder.build(), invocation.modelName(),
                     invocation.apiKey, fileReader );
          /*
         TODO: if response is null or caught an exception, create a scar.
@@ -959,16 +944,16 @@ public class MasterControlProgram implements Runnable
                             submission.salonId, r.modelParticipantId,
                             r.toolName, r.toolCallId,
                             r.argumentsJson, r.responseText,
-                            r.responseId );
+                            r.responseId, r.thoughtSignature );
                     // Save The tool Call
                     contributionManager.add( aiContribution );
-                    // --- Now build the tool response.
-// 2. Call ToolDefinitionManager to get the ToolDefinition of the requested tool.
+                    // Build the tool response. Start by calling ToolDefinitionManager
+                    // to get the ToolDefinition of the requested tool.
                     ToolDefinition tool = toolDefinitionManager.getToolById( toolId );
 
                     if (null == tool)
                     {
-                        // 0. LLM tried to use a tool that doesn't exist.
+                        //  LLM tried to use a tool that doesn't exist.
                         // 1. Create a tool response that is an error response
                         // 2. return the response to the model
                         // 3. Get the next model response, and replace it with a synthetic
@@ -996,10 +981,10 @@ public class MasterControlProgram implements Runnable
                         Map<String, String> vars = Map.of( "salonId", submission.salonId,
                                 "data_dir",
                                 programDataDirectory.toString() );
-                        String sandbox = resolveVariables( tool.classRecord.sandbox, vars );
+                        String instanceData = resolveVariables( tool.classRecord.sandbox, vars );
                         String result;
                             result = runTool( tool, r.argumentsJson, salonDir,
-                                    sandbox, Duration.ofSeconds( 60, 0 ));
+                                    instanceData, Duration.ofSeconds( 160, 0 ));
 
                         //  On success, runTool()'s return value is the tool result JSON string —
                         ContributionRecord toolResult = contributionManager.forToolResult( submission.salonId,
@@ -1017,7 +1002,7 @@ public class MasterControlProgram implements Runnable
                             jitIt( submission, toolResult,fileReader );
 
                         // Send the tool result to the model, and get a new response.
-                        response = llm.send( request, builder.build(), submission.modelId,
+                        response = llm.send( request, builder.build(), invocation.modelName(),
                                 invocation.apiKey, fileReader );
                         i = -1;     // set the iterator to -1 so that the for loop will start over
                         continue;   // This starts the response loop over
