@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.passkeysoft.digitalsalon.dto.ToolDefinition;
 
 import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.text.ParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -58,14 +59,38 @@ public abstract class McpToolInstance
      *
      * @param toolName  the name of the tool being invoked
      * @param arguments type-safe map of JSON arguments from the LLM
-     * @param sandbox   a path to the sandbox where this tool will execute.
+     * @param instanceData   data required for the execution of this particular tool
      * @return execution result as a string (text or JSON)
     */
-    public abstract String execute( String toolName, String arguments, String sandbox );
+    public abstract String execute( String toolName, String arguments, Path salonPath, String instanceData );
+
+    public static String rootMessage( Throwable error )
+    {
+        Throwable current = error;
+        while (null != current.getCause() && current.getCause() != current)
+            current = current.getCause();
+        return null == current.getMessage() ? current.getClass().getSimpleName() : current.getMessage();
+    }
+
 
     /*========================================================
      *  Static methods to support parsing and creation of JSON strings
      =========================================================*/
+    protected static ToolDefinition newToolDef( String name, String displayName, String description, ObjectNode schema, boolean isJit )
+    {
+        try
+        {
+            // classRecord is assigned by the registration/persistence layer.
+            return new ToolDefinition( null, 0, name, displayName, description,
+                    JSON.writeValueAsString( schema ), null, 0, isJit );
+        }
+        catch (JsonProcessingException ignore)
+        {
+            return new ToolDefinition( null, 0, name, displayName, description,
+                    schema.toString(), null, 0, isJit );
+        }
+    }
+
 
     /**
      * Navigates a chain of object field names and returns the node found
@@ -196,18 +221,13 @@ public abstract class McpToolInstance
     {
         try
         {
-            ArrayNode contentArray = JSON.createArrayNode();
+            ArrayNode blockArray = JSON.createArrayNode();
 
             for (JsonNode block : blocks)
             {
-                contentArray.add( block );
+                blockArray.add( block );
             }
-
-            ObjectNode result = JSON.createObjectNode();
-            result.set( "content", contentArray );
-            result.put( "isError", isError );
-
-            return JSON.writeValueAsString( result );
+            return toJsonResult( JSON.writeValueAsString( blockArray ), isError, null );
         }
         catch (JsonProcessingException ex)
         {
@@ -228,17 +248,31 @@ public abstract class McpToolInstance
      * @return {@code content} serialized as {@code {"content":"..."}}
      * @throws UncheckedIOException if serialization fails
      */
-    protected static String toJsonResult( String text, boolean isError )
+    protected static String toJsonResult( String text, boolean isError, JsonNode meta )
     {
-        ObjectNode block = JSON.createObjectNode();
-        block.put( "type", "text" );
-        block.put( "text", text );
-
-        return toJsonResult( isError, block );
+        try
+        {
+            ObjectNode block = JSON.createObjectNode();
+            block.put( "type", "text" );
+            block.put( "text", text );
+            ArrayNode blockArray = JSON.createArrayNode();
+            blockArray.add( block );    // One value array
+            ObjectNode result = JSON.createObjectNode();
+            result.set( "content", blockArray );
+            result.put( "isError", isError );
+            if (null != meta)
+                result.put( "_meta", meta );
+            return JSON.writeValueAsString( result );
+        }
+        catch (JsonProcessingException ex)
+        {
+            return "{ \"isError\": true, \"content\": [{ \"type\": \"text\","
+                    + "\"text\": \" Failed to serialize tool result\" }]}";
+        }
     }
 
     public static String toErrorResult( String errorMsg )
     {
-        return toJsonResult( errorMsg, true );
+        return toJsonResult( errorMsg, true, null );
     }
 }

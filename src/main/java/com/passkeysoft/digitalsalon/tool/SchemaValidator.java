@@ -52,8 +52,11 @@ public class SchemaValidator
         {
             boolean matched = false;
             for ( JsonNode allowed : enumNode )
-                if ( allowed.equals( instance ) )
+                if (allowed.equals( instance ))
+                {
                     matched = true;
+                    break;
+                }
             if ( !matched )
                 violations.add( path + ": value not in enum " + enumNode );
         }
