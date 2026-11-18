@@ -138,8 +138,10 @@
 <div style="display: flex; justify-content: center; gap: 1rem; margin-top: 1rem;">
     <button onclick="openNewSalonDialog()">Create a new Salon
     </button>
-    <button onclick="document.getElementById('api-key-dialog').showModal(); loadApiKeys();">Edit
-        User Profile
+    <button onclick="document.getElementById('salon-prefs-dialog').showModal();">Salon Preferences
+    </button>
+    <button onclick="document.getElementById('api-key-dialog').showModal();
+     loadApiKeys();">Edit User Profile
     </button>
     <button onclick="window.location.href='/logout'">Logout</button>
 </div>
@@ -170,6 +172,19 @@
             </select -->
         </div>
         <div>
+            <h4 style="margin: 0 0 0.5rem 0;">File Store:</h4>
+            <label class="file-store-choice"><input type="radio" name="file_store_type" value="filesystem" checked> File System</label>
+            <label class="file-store-choice"><input type="radio" name="file_store_type" value="subversion"> Subversion</label>
+        </div>
+        <div id="file-store-password-panel" hidden>
+            <div>
+                <label for="salon-vcs-password">Password <span id="salon-password-optional">(optional)</span></label>
+                <input id="salon-vcs-password" name="vcs_password" >
+            </div>
+            <!-- small>The username and password apply only to svn:// URIs.</small -->
+        </div>
+
+        <!-- div>
             <label for="salon-vcs-uri">VCS URI <span>(optional)</span></label> <input
             id="salon-vcs-uri" name="vcs_uri" type="text"
             placeholder="svn://localhost/repo/salon-name or file:///path/to/repo">
@@ -181,7 +196,8 @@
         <div>
             <label for="salon-vcs-password">VCS password <span>(optional)</span></label> <input
             id="salon-vcs-password" name="vcs_password" type="password">
-        </div>
+        </div -->
+
         <div>
             <button type="submit" id="new-salon-create-btn" disabled>Create</button>
             <button type="button" onclick="document.getElementById('new-salon-dialog').close()">
@@ -196,6 +212,19 @@
     <div id="instructions-picker-list">Loading&hellip;</div>
     <div id="instructions-picker-footer" style="margin-top:1rem;">
         <button type="button" onclick="closeInstructionsPickerDialog()">Close</button>
+    </div>
+</dialog>
+<dialog id="salon-prefs-dialog" style="width: min(80vw, 480px); padding: 1rem;">
+    <h2>Salon Preferences</h2>
+    <p style="margin-top:0;">Choose the Salons you want an email alert for. Alerts are sent
+        at most once a day, and only when a Salon has contributions you have not seen.</p>
+    <p>Salon administrators cannot opt out of email alerts.</p>
+    <div id="salon-prefs-list">
+        %SALON_PREFS%
+    </div>
+    <div style="margin-top:1rem; display:flex; gap:1rem; justify-content:flex-end;">
+        <button id="salon-prefs-save-btn" disabled onclick="savePreferences()">Save</button>
+        <button onclick="document.getElementById('salon-prefs-dialog').close()">Cancel</button>
     </div>
 </dialog>
 %USER_PROFILE%

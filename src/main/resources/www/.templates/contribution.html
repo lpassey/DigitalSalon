@@ -122,9 +122,15 @@
             font-size: 0.8em;
             cursor: pointer;
             color: #0066cc;
-            text-decoration: underline;
             margin-top: 0.2rem;
             display: inline-block;
+        }
+        .retry-link {
+            font-size: 0.75em;
+            cursor: pointer;
+            color: #0066cc;
+            display: block;
+            margin-top: 0.2rem;
         }
 
         /* --- Contribution Dialog --- */
@@ -413,11 +419,16 @@
         </div>
     </form>
     <div id="contrib-titlebar">
-        <span>Contribute</span>
         <div style="display:flex; gap:0.5rem; align-items:center;">
-            <button type="button" onclick="submitContribution()">Submit</button>
-            <button type="button" onclick="pauseContribution()">Pause</button>
-            <button type="button" id="contrib-close" onclick="document.getElementById('contribute-dialog').close()">Cancel</button>
+            <span>Contribute</span>
+            <button type="button" onclick="branchContribution()">Branch</button>
+        </div>
+        <div style="display:flex; gap:0.5rem; align-items:center;">
+            <div style="display:flex; gap:0.5rem; align-items:center;">
+                <button type="button" onclick="submitContribution( null )">Submit</button>
+                <button type="button" onclick="pauseContribution()">Pause</button>
+                <button type="button" id="contrib-close" onclick="document.getElementById('contribute-dialog').close()">Cancel</button>
+            </div>
         </div>
     </div>
 </dialog>
@@ -451,6 +462,19 @@
         <button onclick="openExportDialog()">Export</button>
         <!-- button disabled onclick="document.getElementById('admin-dialog').close()">Save</button -->
         <button onclick="document.getElementById('admin-dialog').close()">Close</button>
+    </div>
+</dialog>
+
+<dialog id="branch-dialog" style="max-width:min(80vw,400px); padding:1.5rem;">
+    <h2 style="margin-top:0;">New Branch Name</h2>
+    <label>
+        <span style="display:flex; align-items:center; gap:0.25rem;">
+            %SALON%-<input type="text" id="branch-name" autocomplete="off" style="flex:1;" />
+        </span>
+    </label>
+    <div style="display:flex; justify-content:center; align-items:center; gap:0.5rem; margin-top:1.5rem;">
+        <button type="button" onclick="confirmBranch()">OK</button>
+        <button type="button" onclick="document.getElementById('branch-dialog').close()">Cancel</button>
     </div>
 </dialog>
 
@@ -511,13 +535,47 @@
     // Default collapse height in pixels (approx 5 lines)
     const COLLAPSE_HEIGHT = 100;
 
+    function branchContribution()
+    {
+        const input = document.getElementById( 'branch-name' );
+        input.value = 'branch';
+        document.getElementById( 'branch-dialog' ).showModal();
+        input.select();
+    }
+
+    function confirmBranch()
+    {
+        const strBranch = document.getElementById( 'branch-name' ).value;
+        document.getElementById( 'branch-dialog' ).close();
+        if ( null != strBranch && '' !== strBranch.trim() )
+            submitContribution( strBranch );
+    }
+
+    document.getElementById( 'branch-name' ).addEventListener( 'keydown', function( e )
+    {
+        if ( 'Enter' === e.key )
+        {
+            e.preventDefault();
+            confirmBranch();
+        }
+    } );
+
+    function retryContribution( recordId )
+    {
+        fetch( '/salon/%SALON_ENC%/contribution/' + recordId + '/retry', { method: 'POST' } )
+            .then( r => r.json() )
+            .then( result => console.log( 'retry result:', result ) )
+            .catch( err => console.warn( 'retry failed:', err ) );
+    }
+
     function renderContribution( ack, expand )
     {
-        if ( rendered.has( ack.contribution_record_id )) return;
+        if ( rendered.has( ack.contribution_record_id )) return; // already rendered
 
         const row = document.createElement( 'div' );
         row.className = 'contribution';
         row.dataset.recordId = ack.contribution_record_id;
+        row.dataset.timestamp = ack.timestamp;
 
         // ---- Left column: attribution ----
         const attr = document.createElement( 'div' );
@@ -536,18 +594,18 @@
             attr.appendChild( modelSpan );
         }
 
-// Mobile fallback: inline attribution (hidden on desktop, shown on tiny screens)
-const mobileHeader = document.createElement( 'div' );
-mobileHeader.className = 'contrib-mobile-header';
-const mobileWho = document.createElement( 'span' );
-mobileWho.className = 'contrib-who-mobile';
-mobileWho.textContent = '[' + ack.contribution_record_id + '] ' + ack.display_name;
-mobileHeader.appendChild( mobileWho );
+        // Mobile fallback: inline attribution (hidden on desktop, shown on tiny screens)
+        const mobileHeader = document.createElement( 'div' );
+        mobileHeader.className = 'contrib-mobile-header';
+        const mobileWho = document.createElement( 'span' );
+        mobileWho.className = 'contrib-who-mobile';
+        mobileWho.textContent = '[' + ack.contribution_record_id + '] ' + ack.display_name;
+        mobileHeader.appendChild( mobileWho );
 
-const mobileTime = document.createElement( 'span' );
-mobileTime.className = 'contrib-time-mobile';
-mobileTime.textContent = new Date( ack.timestamp ).toLocaleTimeString();
-mobileHeader.appendChild( mobileTime );
+        const mobileTime = document.createElement( 'span' );
+        mobileTime.className = 'contrib-time-mobile';
+        mobileTime.textContent = new Date( ack.timestamp ).toLocaleTimeString();
+        mobileHeader.appendChild( mobileTime );
 
         if ( ack.fileNames )
         {
@@ -593,6 +651,21 @@ mobileHeader.appendChild( mobileTime );
 
         // Insert the row
         insertInOrder( row, ack.contribution_record_id );
+        if (row === conversation.lastElementChild)
+        {
+            document.querySelectorAll( '.retry-link' ).forEach( link => link.remove() );
+
+            if ( 'RATE_LIMITED' === ack.failure_reason )
+            {
+                const retry = document.createElement( 'a' );
+                retry.className = 'retry-link';
+                retry.href = 'javascript:void(0)';
+                retry.textContent = 'retry';
+                retry.onclick = function() { retryContribution( ack.contribution_record_id ); };
+                attr.appendChild( retry );
+            }
+        }
+
         rendered.set( ack.contribution_record_id, row );
 
         // Check if content needs a toggle
@@ -667,7 +740,7 @@ mobileHeader.appendChild( mobileTime );
         const rows = conversation.children;
         for ( let i = 0; i < rows.length; i++ )
         {
-            if ( Number( rows[i].dataset.recordId ) > recordId )
+            if ( Number( rows[i].dataset.recordId ) > Number( recordId ))
             {
                 conversation.insertBefore( row, rows[i] );
                 return;
@@ -683,6 +756,37 @@ mobileHeader.appendChild( mobileTime );
     let initialMaxId = null;
     let waitingForModel = false;
     let preserveFormOnClose = false;
+
+    // Ticks every preselected tool that is enabled (a model is chosen) and that the
+    // user has not unticked since the dialog was last opened fresh.
+    function applyPreselection()
+    {
+        document.querySelectorAll( '#tool-list input[data-preselected="true"]' ).forEach( function( cb )
+        {
+            if ('true' !== cb.dataset.declined )
+                cb.checked = true;
+        } );
+    }
+
+    const waitAfterId = Number( new URLSearchParams( window.location.search ).get( 'waitAfter' ) ) || 0;
+    if ( waitAfterId > 0 )
+    {
+        waitingForModel = true;
+        history.replaceState( null, '', window.location.pathname );
+        document.addEventListener( 'DOMContentLoaded', () =>
+        {
+            if ( waitingForModel )
+                document.getElementById( 'wait-overlay' ).style.display = 'block';
+        } );
+        setTimeout( () =>
+        {
+            if ( waitingForModel )
+            {
+                waitingForModel = false;
+                document.getElementById( 'wait-overlay' ).style.display = 'none';
+            }
+        }, 120000 );
+    }
 
     // Identifies this specific SSE connection (this browser tab), minted
     // server-side and sent as the first event on connect. Held only in
@@ -737,6 +841,16 @@ mobileHeader.appendChild( mobileTime );
         document.getElementById( 'contrib-utterance' ).value = '';
     });
 
+    source.addEventListener( 'redirect', function( e )
+    {
+        const data = JSON.parse( e.data );
+        let url = '../' + encodeURIComponent( data.salonId ) + '/conversations';
+        if ( data.waitAfter > 0 )
+            url += '?waitAfter=' + data.waitAfter;
+        document.querySelectorAll( 'dialog[open]' ).forEach( d => d.close() );
+        window.location.href = new URL( url, window.location.href );
+    } );
+
     source.addEventListener( 'contribution', function( e )
     {
         const acks = JSON.parse( e.data );
@@ -750,7 +864,11 @@ mobileHeader.appendChild( mobileTime );
 
         // Fix 3: clear wait cursor only when a model response arrives, not on the
         // user's own human contribution which arrives almost immediately after submit.
-        if ( waitingForModel && acks.some( ack => ack.model_id && ack.display_name === ack.model_id ) )
+        if ( waitingForModel
+            && acks.some( ack => ack.model_id
+            && ack.display_name === ack.model_id
+            && ack.contribution_record_id > waitAfterId
+             ))
         {
             document.getElementById( 'wait-overlay' ).style.display = 'none';
             waitingForModel = false;
@@ -1255,6 +1373,12 @@ function removeParticipant( participantId )
     // ---- Contribute dialog ----
     function openContributeDialog( modal )
     {
+        // A fresh open forgets earlier refusals; a reopen after Pause or an error keeps them.
+        if ( !preserveFormOnClose )
+            document.querySelectorAll( '#tool-list input[data-preselected="true"]' )
+                    .forEach( cb => delete cb.dataset.declined );
+
+        applyPreselection();
         /* Snapshot form state before rebuilding, so it can be restored after an error. */
         const savedModelId = preserveFormOnClose
                 ? document.getElementById( 'model-select' ).value
@@ -1294,10 +1418,12 @@ function removeParticipant( participantId )
                     const input = document.createElement( 'input' );
                     input.type = 'checkbox';
                     input.name = 'file_names';
-                    input.value = fileName;
+                    input.value = fileName.name;
                     input.addEventListener( 'change', updateFileSelectionLabel );
                     label.appendChild( input );
-                    label.appendChild( document.createTextNode( ' ' + fileName ) );
+                    label.appendChild( document.createTextNode( ' ' + fileName.name ) );
+                    label.title = fileName.lastModified + ', ' + fileName.sizeBytes + ' bytes';
+
                     container.appendChild( label );
                 } );
                 if ( savedFileNames.length > 0 )
@@ -1321,22 +1447,34 @@ function removeParticipant( participantId )
         else
             dlg.show();
     }
-        document.getElementById( 'model-select' ).addEventListener( 'change', function() {
-            const enabled = !!this.value;
-            document.querySelectorAll( '#tool-list input[type="checkbox"]' ).forEach( function( cb )
+
+    document.getElementById( 'model-select' )
+            .addEventListener( 'change', function()
             {
-                cb.disabled = !enabled;
-                if ( !enabled ) cb.checked = false;
+                const enabled = !!this.value;
+                document.querySelectorAll( '#tool-list input[type="checkbox"]' )
+                        .forEach( function( cb )
+                        {
+                            cb.disabled = !enabled;
+                            if ( !enabled ) cb.checked = false;
+                        } );
+               applyPreselection();
             } );
-        } );
 
+    // Record an explicit untick so that a later model change does not re-tick the box.
+    document.querySelectorAll( '#tool-list input[data-preselected="true"]' ).forEach( function( cb )
+    {
+        cb.addEventListener( 'change', function() { this.dataset.declined = this.checked ? 'false' : 'true'; } );
+    } );
 
-    function submitContribution()
+    function submitContribution( strBranch )
     {
         submissionErrored = false;
         const form = document.getElementById( 'contribute-form' );
         const modelId = document.getElementById( 'model-select' ).value;
         const data = new FormData( form );
+        if (strBranch != null && '' !== strBranch.trim())
+            data.append( 'branch', strBranch.trim() )
 
         // If a model response is expected, set wait cursor before closing the
         // dialog so the class survives the modal backdrop repaint.

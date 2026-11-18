@@ -70,11 +70,39 @@ function loadApiKeys(targetParticipantId, salonId)
     });
 }
 
+function renderAvailableModels()
+{
+  const nicknames = Array.from(document.querySelectorAll('#api-key-list input[id^="nick_"]'))
+      .map(input => input.value.trim());
+  let availHtml = '<h3>Add a Model Key</h3>';
+  const filteredAvailable = editProfileState.currentAvailableModels.filter(m =>
+    !nicknames.includes(m.modelName)
+  );
+
+  // Render available
+  if (filteredAvailable.length > 0)
+  {
+    availHtml += '<ul style="list-style:none; padding:0; margin:0;">';
+    filteredAvailable.forEach(function (model)
+    {
+      availHtml += '<li style="display:flex; gap:0.5rem; align-items:center; padding:0.25rem 0; justify-content:flex-start;">'
+        + '<button onclick="addModelKey(\'' + model.modelName + '\')">+</button>'
+        + '<span style="min-width:150px;">' + model.modelName + '</span>'
+        + '</li>';
+    });
+    availHtml += '</ul>';
+  }
+  else
+  {
+    availHtml += '<p>All available models are already linked to your account.</p>';
+  }
+  document.getElementById('available-models').innerHTML = availHtml;
+}
+
 function renderApiKeys()
 {
   // Build the existing list: start with currentExistingKeys, apply pending changes
   let existing = [];
-  let available = [...editProfileState.currentAvailableModels];
 
   // Apply pending removals: skip indices in pendingRemovals
   editProfileState.currentExistingKeys.forEach(function (item, index)
@@ -92,9 +120,10 @@ function renderApiKeys()
       modelId: add.modelId,
       apiKey: add.apiKey || '',
       isNew: true,
+      editedApiKey: add.editedApiKey,
+      editedNickname: add.editedNickname,
       default: false
     });
-    available = available.filter(m => m.modelName !== add.modelId);
   });
 
   // Determine default index
@@ -116,18 +145,20 @@ function renderApiKeys()
     html += '<ul style="list-style:none; padding:0; margin:0;">';
     existing.forEach(function (row, index)
     {
-      const isDefault = (index === defaultIdx);
-      const fieldId = 'key_' + index;
-      html += '<li style="display:flex; gap:0.15rem; align-items:center; padding:0.15rem 0 ">'
-        + '<button onclick="removeModelKey(' + index + ')">−</button>'
-        + '<input style="width:1.2rem; flex-shrink:0; flex-grow: 0" type="radio" name="default_key" value="' + index
-        + '" ' + (isDefault ? 'checked' : '') + ' onchange="setDefault(' + index + ')">'
-        + '<span style="min-width:15ch; font-weight:bold;">' + row.modelId + '</span>'
-        + '<span><input type="text" id="' + fieldId + '" data-original="' + (row.apiKey || '')
-        + '" value="' + (row.apiKey || '') + '" style="width:50ch;"></span>'
-
-        + (row.isNew ? ' <span style="color:#888; font-size:0.85em;">(new)</span>' : '')
-        + '</li>';
+        const nickname = row.isNew ? row.modelId : row.nickname;
+        const isDefault = (index === defaultIdx);
+        const fieldId = 'key_' + index;
+        html += '<li style="display:flex; gap:0.15rem; align-items:center; padding:0.15rem 0 ">'
+            + '<button onclick="removeModelKey(' + index + ')">−</button>&nbsp;'
+//            + '<input style="width:1.2rem; flex-shrink:0; flex-grow: 0" type="radio" name="default_key" value="' + index
+//            + '" ' + (isDefault ? 'checked' : '') + ' onchange="setDefault(' + index + ')">'
+            + ' <input type="text" id="nick_' + index + '" style="width:18ch; flex-shrink:0; margin:0;"'
+            + ' data-original="' + nickname + '" value="' + (row.editedNickname ?? nickname) + '">&nbsp;'
+            + '<span style="min-width:15ch; font-size:0.80em; ">(' + row.modelId + ')</span>'
+            + '<span style="margin-left:auto;"><input type="text" id="' + fieldId + '" data-original="' + (row.apiKey || '')
+            + '" value="' + (row.editedApiKey ?? (row.apiKey || '')) + '" style="min-width:30ch;"></span>'
+            + (row.isNew ? ' <span style="color:#888; font-size:0.85em;">(new)</span>' : '')
+            + '</li>';
     });
     html += '</ul>';
   }
@@ -137,7 +168,7 @@ function renderApiKeys()
   }
   document.getElementById('api-key-list').innerHTML = html;
 
-const keyInputs = document.querySelectorAll('#api-key-list input[data-original]');
+  const keyInputs = document.querySelectorAll('#api-key-list input[data-original]');
   keyInputs.forEach(function (input)
   {
     input.addEventListener('blur', function ()
@@ -148,6 +179,7 @@ const keyInputs = document.querySelectorAll('#api-key-list input[data-original]'
         editProfileState.hasKeyModifications = keyFieldsAreDirty();
         updateSaveButton();
       }
+      renderAvailableModels();
     });
     input.addEventListener('input', function ()
     {
@@ -172,36 +204,19 @@ const keyInputs = document.querySelectorAll('#api-key-list input[data-original]'
     }
   }
 
-  // Render available
-  let availHtml = '<h3>Add a Model</h3>';
-  const filteredAvailable = available.filter(m =>
-    !existing.some(e => e.modelId === m.modelName)
-  );
-  if (filteredAvailable.length > 0)
-  {
-    availHtml += '<ul style="list-style:none; padding:0; margin:0;">';
-    filteredAvailable.forEach(function (model)
-    {
-      availHtml += '<li style="display:flex; gap:0.5rem; align-items:center; padding:0.25rem 0; justify-content:flex-start;">'
-        + '<button onclick="addModelKey(\'' + model.modelName + '\')">+</button>'
-        + '<span style="min-width:150px;">' + model.modelName + '</span>'
-        + '</li>';
-    });
-    availHtml += '</ul>';
-  }
-  else
-  {
-    availHtml += '<p>All available models are already linked to your account.</p>';
-  }
-  document.getElementById('available-models').innerHTML = availHtml;
+  // document.getElementById('available-models').innerHTML = availHtml;
+  renderAvailableModels();
+  editProfileState.hasKeyModifications = keyFieldsAreDirty();
   updateSaveButton();
 }
 
 function removeModelKey(index)
 {
+  captureTypedValues();
   // Build the current list (excluding pending removals)
   let existing = [];
   let originalIndices = [];
+
   editProfileState.currentExistingKeys.forEach(function (item, idx)
   {
     if (!editProfileState.pendingRemovals.includes(idx))
@@ -223,13 +238,21 @@ function removeModelKey(index)
     if (item.isNew)
     {
       // It's a pending addition — remove from pendingAdditions
-      editProfileState.pendingAdditions = editProfileState.pendingAdditions.filter(a => a.modelId !== item.modelId);
+      // Remove this one row by position
+      const additionIndex = index - (existing.length - editProfileState.pendingAdditions.length);
+      const discarded = editProfileState.pendingAdditions.splice(additionIndex, 1)[0];
 
       // Return it to available models
       const model = editProfileState.currentAvailableModels.find(m => m.modelName === item.modelId);
       if (!model)
       {
         editProfileState.currentAvailableModels.push({ modelName: item.modelId });
+      }
+      else
+      {
+        // Keep what was typed, so adding this model again restores it
+        model.editedApiKey   = discarded.editedApiKey;
+        model.editedNickname = discarded.editedNickname;
       }
     }
     else
@@ -264,13 +287,45 @@ function addModelKey(modelName)
   const model = editProfileState.currentAvailableModels.find(m => m.modelName === modelName);
   if (model)
   {
-    // Remove from available
-    editProfileState.currentAvailableModels = editProfileState.currentAvailableModels.filter(m => m.modelName !== modelName);
+    captureTypedValues();
     // Add to pending additions
-    editProfileState.pendingAdditions.push({ modelId: modelName, apiKey: '' });
-    editProfileState.justAdded = true;
+    // A saved row pending removal is restored rather than added again
+    const removedIndex = editProfileState.pendingRemovals.findIndex(
+        idx => editProfileState.currentExistingKeys[idx].modelId === modelName );
+    if (-1 !== removedIndex)
+      editProfileState.pendingRemovals.splice( removedIndex, 1 );
+    else
+    {
+       editProfileState.pendingAdditions.push({ modelId: modelName, apiKey: '',
+           editedApiKey: model.editedApiKey, editedNickname: model.editedNickname });
+       delete model.editedApiKey;
+       delete model.editedNickname;
+       editProfileState.justAdded = true;
+    }
     renderApiKeys();
   }
+}
+
+// Copies what is on screen into the state, so a re-render keeps it.
+// The saved apiKey/nickname are left alone: they are data-original.
+function captureTypedValues()
+{
+  let rowIndex = 0;
+  editProfileState.currentExistingKeys.forEach(function (item, index)
+  {
+    if (!editProfileState.pendingRemovals.includes(index))
+    {
+      item.editedApiKey   = document.getElementById('key_' + rowIndex).value;
+      item.editedNickname = document.getElementById('nick_' + rowIndex).value;
+      rowIndex++;
+    }
+  });
+  editProfileState.pendingAdditions.forEach(function (add)
+  {
+    add.editedApiKey   = document.getElementById('key_' + rowIndex).value;
+    add.editedNickname = document.getElementById('nick_' + rowIndex).value;
+    rowIndex++;
+  });
 }
 
 function addModelToAvailable()
@@ -302,7 +357,8 @@ function addModelToAvailable()
   editProfileState.currentAvailableModels.push({ modelName: modelId });
 
   form.reset();
-  renderApiKeys();
+  form.closest('details').open = false;
+  renderAvailableModels();
   return false;
 }
 
@@ -326,11 +382,19 @@ function updateSaveButton()
 {
   const hasChanges = editProfileState.pendingAdditions.length > 0
     || editProfileState.pendingRemovals.length > 0
-    || editProfileState.pendingNewModels.length > 0
-    || editProfileState.pendingDefaultIndex !== -1
+//    || editProfileState.pendingNewModels.length > 0
+//    || editProfileState.pendingDefaultIndex !== -1
     || editProfileState.hasKeyModifications;
-  document.getElementById('save-btn').disabled = !hasChanges || anyKeyFieldBlank();
+  document.getElementById('save-btn').disabled = !hasChanges || anyKeyFieldBlank() || nicknamesCollide();
 }
+
+function nicknamesCollide()
+{
+  const nicknames = Array.from(document.querySelectorAll('#api-key-list input[id^="nick_"]'))
+      .map(input => input.value.trim());
+  return new Set(nicknames).size !== nicknames.length;
+}
+
 
 function keyFieldsAreDirty()
 {
@@ -355,8 +419,8 @@ function updateAddModelButton()
 
 function saveApiKeys()
 {
-  const defaultRadio = document.querySelector('input[name="default_key"]:checked');
-  const defaultIndex = defaultRadio ? parseInt(defaultRadio.value) : -1;
+//  const defaultRadio = document.querySelector('input[name="default_key"]:checked');
+//  const defaultIndex = defaultRadio ? parseInt(defaultRadio.value) : -1;
 
   // Warn if the "Add new model" form has unsaved data
   const addForm = document.getElementById('add-model-form');
@@ -391,25 +455,29 @@ function saveApiKeys()
   });
   existing.forEach(function (item, index)
   {
-    const field = document.getElementById('key_' + index);
-    if (field)
-      item.apiKey = field.value;
+    const keyField = document.getElementById('key_' + index);
+    const nickField = document.getElementById('nick_' + index);
+
+     item.apiKey      = keyField.value === keyField.dataset.original ? null : keyField.value;
+     item.newNickname = nickField.value.trim();
   });
 
-  const defaultItem = existing[defaultIndex];
+//  const defaultItem = existing[defaultIndex];
   const payload =
   {
     participantId: editProfileState.participantId,
     salonId: editProfileState.salonId,
-    defaultModelId: defaultItem ? defaultItem.modelId : null,
-    newModels: editProfileState.pendingNewModels,
+//    defaultNickname: defaultItem ? defaultItem.newNickname : null,
+//    newModels: editProfileState.pendingNewModels,
+    newModels: editProfileState.pendingNewModels
+      .filter(m => existing.some(item => item.isNew && item.modelId === m.modelId)),
     additions: existing
       .filter(item => item.isNew)
-      .map(item => ({ modelId: item.modelId, apiKey: item.apiKey })),
+      .map(item => ({ modelName: item.modelId, nickname:item.newNickname, apiKey: item.apiKey })),
     modifications: existing
-      .filter(item => !item.isNew && item.apiKey !== (editProfileState.currentExistingKeys[item.originalIndex]?.apiKey || ''))
-      .map(item => ({ modelId: item.modelId, apiKey: item.apiKey })),
-    removals: editProfileState.pendingRemovals.map(idx => editProfileState.currentExistingKeys[idx].modelId),
+      .filter(item => !item.isNew && (null !== item.apiKey || item.newNickname !== item.nickname))
+      .map(item => ({ nickname: item.nickname, newNickname: item.newNickname, apiKey: item.apiKey })),
+    removals: editProfileState.pendingRemovals.map(idx => editProfileState.currentExistingKeys[idx].nickname),
   };
   fetch('/participant/model/add',
     {
@@ -427,11 +495,15 @@ function saveApiKeys()
         editProfileState.pendingNewModels = [];
         editProfileState.pendingDefaultIndex = -1;
         editProfileState.hasKeyModifications = false;
-        document.getElementById('api-key-dialog').close();
+        loadApiKeys(editProfileState.participantId, editProfileState.salonId);
+  //      document.getElementById('api-key-dialog').close();
       }
       else
       {
-        alert('Failed to save: ' + (result.message || 'unknown error'));
+        alert('Errors: ' + (result.message || 'unknown error'));
+        if (result.refresh)
+          loadApiKeys(editProfileState.participantId, editProfileState.salonId);
+
       }
     })
     .catch(function (err)
@@ -473,17 +545,49 @@ function openNewSalonDialog()
   const dlg = document.getElementById('new-salon-dialog');
   dlg.style.left = dlg.style.top = dlg.style.margin = '';
   document.getElementById('new-salon-form').reset();
+  updateFileStoreFields();
 
     salonInstructionsChosen = false;
     document.getElementById('salon-instructions-value').value = '';
     document.getElementById('salon-instructions-btn-label').textContent = '(None selected)';
 
-// loadSalonInstructionOptions();
-
   updateCreateButtonState();
   dlg.showModal();
 }
 
+/**
+ * @returns {string} the value of the checked File Store radio button:
+ *   'filesystem', 'subversion'
+ */
+function selectedFileStoreType()
+{
+  const checked = document.querySelector('input[name="file_store_type"]:checked');
+  return checked ? checked.value : 'filesystem';
+}
+
+/**
+ * Shows the panel for the chosen file store type, and enables exactly the
+ * inputs that apply to it. Call after any change of radio button or URI,
+ * and after the form is reset.
+ */
+function updateFileStoreFields()
+{
+  const fileStoreType = selectedFileStoreType();
+  const subversionSelected = 'subversion' === fileStoreType;
+
+  const passwordApplies = subversionSelected; // just noise?
+
+  document.getElementById('file-store-password-panel').hidden = !passwordApplies;
+
+  const passwordInput = document.getElementById('salon-vcs-password');
+
+  // Disabled text left in place looks as if it still applies, so clear it.
+  {
+    passwordInput.value = '';
+    passwordInput.disabled = !passwordApplies
+  }
+  updateCreateButtonState();
+}
 
 function openInstructionsPickerDialog()
 {
@@ -536,6 +640,20 @@ function closeInstructionsPickerDialog()
   updateCreateButtonState();
 }
 
+// loadSalonInstructionOptions();
+// ---- New Salon dialog: File Store section ----
+//
+// Exactly one file store type is chosen by the radio buttons, and each
+// choice shows only its own inputs. Every input that does not apply is
+// *disabled*, not merely hidden: submitForm() posts a FormData built from
+// the form, and a disabled input is left out of it, so text typed under an
+// earlier choice never reaches the server.
+//
+//   File System: no inputs.
+//   Subversion: password .
+
+
+
 /**
  * Populates the Salon Instructions <select> from /instructions (global —
  * no salonId query param, since a new Salon has no instructions/ folder
@@ -580,7 +698,7 @@ function updateCreateButtonState()
 {
   const name = document.getElementById('salon-name').value.trim();
   const desc = document.getElementById('salon-short-desc').value.trim();
-  // const select = document.getElementById('salon-instructions-select');
+
   document.getElementById('new-salon-create-btn').disabled =
       !name || !desc || !salonInstructionsChosen;
 }
@@ -589,13 +707,88 @@ if ( document.getElementById( 'new-salon-dialog' ) )
 {
     document.getElementById( 'salon-name' ).addEventListener( 'input', updateCreateButtonState );
     document.getElementById( 'salon-short-desc' ).addEventListener( 'input', updateCreateButtonState );
+    document.getElementById( 'salon-vcs-password' ).addEventListener( 'input', updateCreateButtonState );
 //    document.getElementById( 'salon-instructions-select' ).addEventListener( 'change', updateCreateButtonState );
     wireDialogDragAndResize( 'new-salon-dialog', 'new-salon-titlebar' );
+
+    document.querySelectorAll( 'input[name="file_store_type"]' ).forEach( function( radio )
+    {
+        radio.addEventListener( 'change', updateFileStoreFields );
+    } );
+
+    updateFileStoreFields();
 }
 
 if ( document.getElementById( 'instructions-picker-dialog' ) )
 {
     wireDialogDragAndResize( 'instructions-picker-dialog', 'instructions-picker-titlebar' );
+}
+
+// ---- Salon Preferences dialog ----
+//
+// The rows are rendered by the server (handleGetSalons), one checkbox per
+// Salon membership. data-original holds the saved state as "true"/"false";
+// the dialog is dirty when any checkbox differs from it. Every way of
+// closing the dialog (Cancel, Escape, or a successful save) fires the
+// dialog's close event, which resets unsaved changes, so a successful save
+// must update data-original *before* closing.
+
+function changedPreferenceBoxes()
+{
+  return Array.from( document.querySelectorAll( '#salon-prefs-list input[data-salon-id]' ) )
+      .filter( box => String( box.checked ) !== box.dataset.original );
+}
+
+function updatePreferencesSaveButton()
+{
+  document.getElementById( 'salon-prefs-save-btn' ).disabled = 0 === changedPreferenceBoxes().length;
+}
+
+function resetSalonPreferences()
+{
+  document.querySelectorAll( '#salon-prefs-list input[data-salon-id]' ).forEach( function( box )
+  {
+    box.checked = 'true' === box.dataset.original;
+  } );
+  updatePreferencesSaveButton();
+}
+
+function savePreferences()
+{
+  const changed = changedPreferenceBoxes();
+  const payload =
+  {
+    alerts: changed.map( box => ( { salonId: box.dataset.salonId, enabled: box.checked } ) )
+  };
+  fetch( '/salons/preferences',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify( payload )
+    } )
+    .then( r => r.json() )
+    .then( function( result )
+    {
+      if ( result.success )
+      {
+        changed.forEach( box => { box.dataset.original = String( box.checked ); } );
+        document.getElementById( 'salon-prefs-dialog' ).close();
+      }
+      else
+      {
+        alert( 'Errors: ' + ( result.message || 'unknown error' ) );
+      }
+    } )
+    .catch( function( err )
+    {
+      alert( 'Unexpected error during save: ' + err );
+    } );
+}
+
+if ( document.getElementById( 'salon-prefs-dialog' ) )
+{
+    document.getElementById( 'salon-prefs-list' ).addEventListener( 'change', updatePreferencesSaveButton );
+    document.getElementById( 'salon-prefs-dialog' ).addEventListener( 'close', resetSalonPreferences );
 }
 
 // Wires one dialog's titlebar for drag (mouse, and single-finger touch)
