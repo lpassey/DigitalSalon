@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" xmlns="http://www.w3.org/1999/html">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -71,6 +71,7 @@
     <li><a href="#profile">Setting Up Your Profile: Linking AI Models</a></li>
     <li><a href="#contribute-dialog">The Contribute Dialog</a></li>
     <li><a href="#new">Creating a new Salon</a></li>
+    <li><a href="#branch">Branching a Salon</a></li>
     <li><a href="#logging-out">Logging Out</a></li>
   </ol>
 </nav>
@@ -121,7 +122,8 @@ takes you straight to the page you were trying to reach.</p>
 
 <h2 id="salon-list">2. Finding, Viewing and Joining Salons</h2>
 <p>Click <code class="ui">Show Salons</code> (or go to <code class="ui">/salons</code>)
-to see the list of Salons. Salons you already belong to are listed first. Each entry
+to see the list of Salons. Salons are public by default, and every registered participant
+can see the conversations in all Salons. Salons you belong to are listed first. Each entry
 shows a short description; click the short description to expand the entry and see
 a longer description and click the salon name to open the conversation.</p>
 
@@ -364,7 +366,39 @@ as well — use it to continue the conversation with the same model already sele
   <p>For information about these responsibilities, see the <a
   href="admin.html">Salon Administrator's Guide</a>.</p>
 
-<h2 id="logging-out">6. Logging Out</h2>
+<h2 id="branch">6. Branching a Salon</h2>
+<p>Often a participant will want to take a discussion in a new direction. This is
+accomplished by using the <span class="ui">Branch</span> button in the <span
+  class="ui">Contribute</span> dialog. Any participant may branch a Salon, and
+that participant will become an administrator of the new branch.</p>
+<div class="step">
+<p>To branch a Salon, select <span class="ui">+ Contribute</span> from the Salon
+header. Fill in the text indicating that a new branch is starting, and include
+any prompt that you want a model to respond to in the new branch. Select the model,
+tools, and files you want to include, just as though you were making a new
+  contribution.</p>
+<p>Once the contribution details are specified do not select the <span
+    class="ui">Submit</span> button; instead select the <span class="ui">Branch</span>
+  button located at the bottom left of the contribution dialog, next to the
+  "Contribute" label. You will be
+presented with an input dialog to name the new salon. The new name will be the name of
+  the original Salon with your selected suffix appended. The Salon name may not
+be exactly the name you entered, in case there are unacceptable characters, or a
+duplicate Salon already exists.</p>
+  <p>Selecting <span
+    class="ui">OK</span> will cause the new Salon to be created, with a copy of
+all the contributions which have occurred up until that point. A message will be
+added to the old Salon indicating that the Salon has been branched at this point,
+with a link to the new branch. You will be redirected to the new branch to
+continue your discussion there. The new branch will also contain your contribution
+    as well as any response from the selected model. </p>
+</div>
+<p>Contributions in the new branch may be renumbered, so a reference such as [12]
+  in copied text may point to a different contribution in the branch. If the text
+  area is empty the model will be asked to comment on the entire branch.
+  If no model is selected, no branch will be created.</p>
+
+<h2 id="logging-out">7. Logging Out</h2>
 
 <p>Click <span class="ui">Logout</span> on the home page to end your session. You'll
 need to log in again to rejoin a Salon or post a contribution.</p>
