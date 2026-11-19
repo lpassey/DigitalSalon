@@ -1,0 +1,1601 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Digital Salon &mdash; %SALON%</title>
+    <style>
+        /* --- Reset / Base --- */
+        body {
+            font-family: Georgia, serif;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            background: #fafafa;
+        }
+
+        /* --- Header --- */
+        header {
+            display: flex;
+            align-items: baseline;
+            gap: 1rem;
+            padding: 0.4rem 1rem;
+            border-bottom: 2px solid #333;
+            flex-shrink: 0;
+            flex-wrap: wrap;
+            background: #fff;
+        }
+        .salon-name { font-weight: bold; font-size: 1.1em; }
+        .salon-desc { color: #666; font-style: italic; font-size: 0.9em; }
+        .salon-owner { color: #888; font-size: 0.85em; }
+        .header-buttons { margin-left: auto; display: flex; gap: 0.5rem; flex-wrap: wrap; }
+
+        /* --- Conversation container --- */
+        #conversation {
+            flex: 1;
+            overflow-y: auto;
+            padding: 0.5rem 1rem 1rem 1rem;
+
+/*            max-width: 900px;     */
+            margin: 0 auto;
+            width: 100%;
+            box-sizing: border-box;
+        }
+
+        /* --- Load More bar --- */
+        #load-more-bar { text-align: center; padding: 0.2rem; }
+        #load-more-btn { font-size: .85rem; }
+
+        /* --- Contribution row: two-column layout --- */
+        .contribution {
+            display: flex;
+            border-top: 1px solid #ddd;
+            padding: 0.3rem 0;
+            gap: 0.75rem;
+        }
+        /* First contribution has no top border (header provides separation) */
+        .contribution:first-child {
+            border-top: none;
+        }
+
+        /* --- Left column: attribution --- */
+        .contrib-attribution {
+            flex: 0 0 140px;
+            min-width: 120px;
+            font-size: 0.8em;
+            color: #555;
+            padding-top: 0.1rem;
+            line-height: 1.3;
+            overflow-wrap: break-word;
+        }
+        .contrib-who {
+            font-weight: bold;
+            color: #111;
+            display: block;
+        }
+        .contrib-model {
+            font-style: italic;
+            color: #888;
+            display: block;
+            font-size: 0.85em;
+        }
+        .contrib-file {
+            color: #666;
+            display: block;
+            font-size: 0.85em;
+            font-style: italic;
+        }
+        .contrib-time {
+            color: #aaa;
+            display: block;
+            font-size: 0.75em;
+            margin-top: 0.1rem;
+        }
+
+        /* --- Right column: content --- */
+        .contrib-content {
+            flex: 1;
+            min-width: 0; /* prevents overflow */
+            padding-top: 0.1rem;
+        }
+        .contrib-body {
+            line-height: 1.4;
+            overflow: hidden;
+            transition: max-height 0.25s ease-out;
+        }
+        .contrib-body.expanded {
+            max-height: none !important;
+            overflow: visible;
+        }
+        .contrib-body p {
+            margin: 0.5rem 0;
+            text-indent: 1rem;
+        }
+        .contrib-body h1, .contrib-body h2, .contrib-body h3,
+        .contrib-body h4, .contrib-body h5, .contrib-body h6 {
+            font-size: 1.05em;
+            font-weight: bold;
+            margin: 0.2rem 0;
+        }
+        .expand-toggle {
+            font-size: 0.8em;
+            cursor: pointer;
+            color: #0066cc;
+            margin-top: 0.2rem;
+            display: inline-block;
+        }
+        .retry-link {
+            font-size: 0.75em;
+            cursor: pointer;
+            color: #0066cc;
+            display: block;
+            margin-top: 0.2rem;
+        }
+
+        /* --- Contribution Dialog --- */
+        #contribute-dialog {
+            width: 75vw;
+            height: 50vh;
+            padding: 0;
+            resize: both;
+            overflow: hidden;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            /* Cedes touch gestures over this element to our own JS instead
+               of the browser's native page pan/zoom, so a two-finger pinch
+               here resizes the dialog rather than zooming the page. */
+            touch-action: none;
+        }
+        #contribute-dialog[open] {
+            display: flex;
+            flex-direction: column;
+        }
+        #contrib-titlebar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: #eee;
+            padding: 0.3rem 0.75rem;
+            cursor: move;
+            user-select: none;
+            flex-shrink: 0;
+        }
+        #contrib-titlebar span { font-weight: bold; }
+        #contrib-titlebar button {
+            background: none;
+            border: 1px solid #999;
+            color: #333;
+            cursor: pointer;
+            padding: 0.1rem 0.5rem;
+            border-radius: 2px;
+        }
+        #contrib-titlebar button:hover { background: #ddd; }
+        #contrib-close:hover { background: #c00 !important; color: white !important; }
+
+        #contribute-dialog form {
+            display: flex;
+            flex-direction: column;
+            height: calc(100% - 2.2rem);
+        }
+        #contrib-utterance {
+            flex: 1;
+            width: 100%;
+            box-sizing: border-box;
+            resize: none;
+            padding: 0.5rem 1rem 0 1rem;
+            overflow-y: auto;
+            border: none;
+            outline: none;
+            font-family: inherit;
+            font-size: inherit;
+        }
+        .selector-panel {
+            display: flex;
+            gap: 1rem;
+            padding: 0.5rem 1rem;
+            border-top: 1px solid #ccc;
+            flex-shrink: 0;
+            flex-wrap: wrap;
+            background: #f9f9f9;
+        }
+        .selector-panel > div {
+            flex: 1;
+            min-width: 120px;
+        }
+        .web-search-panel {
+            flex: 0 0 auto;
+            white-space: nowrap;
+        }
+        #model-list label, #file-list label {
+            display: block;
+            font-weight: normal;
+            margin-top: 0.2rem;
+        }
+        #tool-list label:has(input:disabled)
+        {
+            color: #999;
+        }
+        .selector-panel > div:has( #model-select )
+        {
+            flex-grow: 0.2;
+        }
+        .selector-panel > div:has( #tool-details )
+        {
+            flex-grow: 0.35;
+        }
+        .selector-panel > div:has( #file-details )
+        {
+            flex-grow: 0.45;
+        }
+        /* --- Edit Instruction Dialog ---
+           Same drag/resize treatment as #contribute-dialog above: fixed
+           starting size, native resize handle in the corner. Instruction
+           file contents vary wildly in length, so a fixed default height
+           would be wrong for most files either way — resize is how the
+           user corrects it, not a better guessed default. */
+        #edit-instruction-dialog {
+            width: 60vw;
+            height: 60vh;
+            padding: 0;
+            resize: both;
+            overflow: hidden;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            touch-action: none;
+        }
+        #edit-instruction-dialog[open] {
+            display: flex;
+            flex-direction: column;
+        }
+        #instruction-titlebar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: #eee;
+            padding: 0.3rem 0.75rem;
+            cursor: move;
+            user-select: none;
+            flex-shrink: 0;
+        }
+        #instruction-titlebar span { font-weight: bold; }
+        #instruction-titlebar button {
+            background: none;
+            border: 1px solid #999;
+            color: #333;
+            cursor: pointer;
+            padding: 0.1rem 0.5rem;
+            border-radius: 2px;
+        }
+        #instruction-titlebar button:hover { background: #ddd; }
+        #instruction-name-select {
+            margin: 1rem;
+        }
+        #instruction-content {
+            flex: 1;
+            width: 100%;
+            box-sizing: border-box;
+            resize: none;
+            padding: 0.5rem 1rem;
+            overflow-y: auto;
+            border: none;
+            outline: none;
+            font-family: monospace;
+            font-size: inherit;
+        }
+
+        /* --- Responsive --- */
+        @media (max-width: 640px) {
+            .contrib-attribution {
+                flex-basis: 80px;
+                min-width: 60px;
+                font-size: 0.7em;
+            }
+            #conversation {
+                padding: 0.25rem 0.5rem;
+            }
+            .contribution {
+                gap: 0.4rem;
+            }
+        }
+        /* Drag/resize is a desktop windowing metaphor with no touch
+           equivalent (no mousedown/mousemove/mouseup, no resize-handle
+           affordance). Keyed off pointer type, not viewport width — a
+           tablet's screen is wider than the phone breakpoint above, and
+           a browser's "request desktop site" toggle changes the layout
+           the page renders, not what input hardware is actually attached.
+           pointer:coarse matches touch-primary input regardless of either. */
+        @media (pointer: coarse) {
+            #contribute-dialog, #edit-instruction-dialog {
+                width: 100vw;
+                height: 100vh;
+                max-width: none;
+                resize: none;
+            }
+        }
+
+        /* Mobile attribution shown inline (hidden by default) */
+        .contrib-mobile-header {
+            display: none;
+        }
+        .contrib-who-mobile, .contrib-time-mobile {
+            display: none;
+        }
+
+
+        @media (max-width: 480px) {
+            .contribution {
+                flex-wrap: wrap;
+            }
+
+            .contrib-attribution {
+                display: none; /* too cramped; attribution moves to title line */
+            }
+            .contrib-mobile-header {
+                display: block;
+                width: 100%;      /* forces this flex item onto its own line within .contribution's row */
+            }
+            .contrib-who-mobile {
+                display: inline !important;
+                font-weight: bold;
+            }
+            .contrib-time-mobile {
+                display: inline !important;
+                color: #aaa;
+                font-size: 0.75em;
+                margin-left: 0.3rem;
+            }
+        }
+
+        /* Applied while waiting for a model response.
+           A fixed overlay is used because Firefox does not inherit cursor
+           from body/html onto child elements with their own UA cursor styles. */
+        #wait-overlay {
+            display: none;
+            position: fixed;
+            inset: 0;
+            z-index: 99999;
+            cursor: wait;
+        }
+
+        /* --- Edit User Profile dialog ---
+           Same rules salons.html applies to this dialog, scoped by id so
+           they don't affect contribute-dialog, admin-dialog, or
+           error-dialog on this page. */
+        dialog#api-key-dialog div { margin-bottom: 0.75rem; }
+        dialog#api-key-dialog input, dialog#api-key-dialog textarea {
+            width: 100%;
+            box-sizing: border-box;
+            margin-top: 0.25rem;
+        }
+        dialog#api-key-dialog label { font-weight: bold; }
+    </style>
+</head>
+<body>
+<header>
+    <span class="salon-name">%SALON%</span>
+    <!-- span class="salon-desc">%DESC%</span -->
+    <span class="salon-owner">%OWNER%</span><br/>
+    <span style="flex:1; text-align:center;">
+        <button id="load-more-btn" onclick="loadMore()">↑ Earlier</button>
+    </span>
+    <div class="header-buttons">
+        %ADMIN_BTN% %CONTRIBUTE_BTN% %MEMBER_BTN%
+    </div>
+</header>
+
+<div id="conversation"></div>
+<footer style="text-align:center; font-size:0.8em; color:#999; padding:0.25rem; flex-shrink:0;">
+    AI responses can be unexpected or incorrect. If something seems off, challenge it.
+</footer>
+<!-- Contribution dialog -->
+<dialog id="contribute-dialog">
+    <form id="contribute-form">
+        <textarea id="contrib-utterance" name="utterance" autocomplete="off"></textarea>
+        <div class="selector-panel">
+            <div>
+                <label for="model-select">Ask a model</label>
+                <select id="model-select" name="model_id" style="width:100%; margin-top:0.25rem;">
+                    <option value="">None</option>
+                </select>
+            </div>
+            <div>
+                <details id="tool-details">
+                    <summary style="cursor:pointer; font-weight:bold;">Available Tools<span id="selected-tools"
+                        style="font-weight:normal; font-size: 80%"></span></summary>
+                    <div id="tool-list" style="margin-top:0.5rem;">
+                    %TOOL_LIST%
+                     </div>
+                </details>
+            </div>
+            <div>
+                <details id="file-details">
+                    <summary style="cursor:pointer; font-weight:bold;">
+                        Files <span id="file-selection-label" style="font-weight:normal">(optional)</span>
+                    </summary>
+                    <div id="file-list" style="margin-top:0.5rem;"><em>Loading...</em></div>
+                </details>
+            </div>
+        </div>
+    </form>
+    <div id="contrib-titlebar">
+        <div style="display:flex; gap:0.5rem; align-items:center;">
+            <span>Contribute</span>
+            <button type="button" onclick="branchContribution()">Branch</button>
+        </div>
+        <div style="display:flex; gap:0.5rem; align-items:center;">
+            <div style="display:flex; gap:0.5rem; align-items:center;">
+                <button type="button" onclick="submitContribution( null )">Submit</button>
+                <button type="button" onclick="pauseContribution()">Pause</button>
+                <button type="button" id="contrib-close" onclick="document.getElementById('contribute-dialog').close()">Cancel</button>
+            </div>
+        </div>
+    </div>
+</dialog>
+
+<dialog id="error-dialog" style="max-width:min(80vw,400px); padding:1.5rem;">
+    <p id="error-message" style="margin-top:0;"></p>
+    <div style="text-align:right;">
+        <button onclick="document.getElementById('error-dialog').close()">OK</button>
+    </div>
+</dialog>
+
+<!-- Admin dialog: shows the Salon's membership roster on open, split into
+     Requests (pending, "+" approves) and Participants ("−" removes).
+     Admins are not shown in either list. Each name is a link that opens
+     the Edit User Profile dialog below, targeted at that participant.
+     Save and Cancel on this outer dialog still just close it — there is
+     no separate "save" step for roster changes; approve/remove act
+     immediately. -->
+<dialog id="admin-dialog" style="width:min(50vw,640px); padding:2rem;">
+    <h3>Salon Instructions</h3>
+    <div id="salon-instructions" style="margin-top:1rem;">
+        <div id="instructions-list"><em>Loading...</em></div>
+        <a href = 'javascript:void(0)' onclick= createNewInstruction(); >New Instructions</a>
+    </div>
+    <h3>Participants</h3>
+    <div id="admin-roster">
+        <p><em>Loading...</em></p>
+    </div>
+    <p style="font-size:0.8em; color:#666; margin-top:0.5rem;">Select a user to edit profile.</p>
+    <div style="display:flex; justify-content:center; align-items:center; gap:0.5rem; margin-top:1.5rem;">
+        <button onclick="openExportDialog()">Export</button>
+        <!-- button disabled onclick="document.getElementById('admin-dialog').close()">Save</button -->
+        <button onclick="document.getElementById('admin-dialog').close()">Close</button>
+    </div>
+</dialog>
+
+<dialog id="branch-dialog" style="max-width:min(80vw,400px); padding:1.5rem;">
+    <h2 style="margin-top:0;">New Branch Name</h2>
+    <label>
+        <span style="display:flex; align-items:center; gap:0.25rem;">
+            %SALON%-<input type="text" id="branch-name" autocomplete="off" style="flex:1;" />
+        </span>
+    </label>
+    <div style="display:flex; justify-content:center; align-items:center; gap:0.5rem; margin-top:1.5rem;">
+        <button type="button" onclick="confirmBranch()">OK</button>
+        <button type="button" onclick="document.getElementById('branch-dialog').close()">Cancel</button>
+    </div>
+</dialog>
+
+<dialog id="export-dialog" style="max-width:min(80vw,400px); padding:1.5rem;">
+    <h2 style="margin-top:0;">Export Transcript</h2>
+
+    <div style="margin-bottom:1rem;">
+        <label>Destination<br/>
+            <select id="export-destination-select" style="width:100%;"></select>
+            <input type="text" id="export-destination-text" style="width:100%; display:none;" />
+        </label>
+    </div>
+    <div style="margin-bottom:1rem; display:flex; gap:1rem;">
+        <label><input type="radio" name="export-destination-type" value="email" checked
+                      onchange="updateExportDestinationField()" /> Email</label>
+        <label><input type="radio" name="export-destination-type" value="file"
+                      onchange="updateExportDestinationField()" /> File</label>
+    </div>
+
+    <div style="display:flex; justify-content:center; align-items:center; gap:0.5rem; margin-top:1.5rem;">
+        <button type="button" onclick="generateTranscript()">OK</button>
+        <button type="button" onclick="document.getElementById('export-dialog').close()">Cancel</button>
+    </div>
+</dialog>
+
+<!-- Edit Instruction dialog: two modes sharing one dialog.
+     "New" mode shows the name <select> (populated from Tron's list of
+     acceptable names) and hides the textarea until a name is chosen.
+     "Edit" mode (triggered from an existing name in the Instructions list)
+     skips the select and loads that file's content straight into the
+     textarea. Save/Cancel live in the titlebar, matching contribute-dialog,
+     and are present regardless of which mode is showing — Cancel works
+     during name selection too. -->
+<dialog id="edit-instruction-dialog">
+    <div id="instruction-titlebar">
+        <span id="instruction-dialog-title">Instruction</span>
+        <div style="display:flex; gap:0.5rem; align-items:center;">
+            <button type="button" onclick="saveInstructionEdit()">Save</button>
+            <button type="button" onclick="document.getElementById('edit-instruction-dialog').close()">Cancel</button>
+        </div>
+    </div>
+    <select id="instruction-name-select" style="display:none;"></select>
+    <textarea id="instruction-content" style="display:none;"></textarea>
+</dialog>
+
+%USER_PROFILE%
+
+<!-- script src="/dialog-drag-resize.js"></script -->
+
+<script type="text/javascript">
+%SALON_SCRIPTS%
+</script>
+
+<script type="text/javascript">
+    const conversation = document.getElementById( 'conversation' );
+    const rendered = new Map();
+
+    // Default collapse height in pixels (approx 5 lines)
+    const COLLAPSE_HEIGHT = 100;
+
+    function branchContribution()
+    {
+        const input = document.getElementById( 'branch-name' );
+        input.value = 'branch';
+        document.getElementById( 'branch-dialog' ).showModal();
+        input.select();
+    }
+
+    function confirmBranch()
+    {
+        const strBranch = document.getElementById( 'branch-name' ).value;
+        document.getElementById( 'branch-dialog' ).close();
+        if ( null != strBranch && '' !== strBranch.trim() )
+            submitContribution( strBranch );
+    }
+
+    document.getElementById( 'branch-name' ).addEventListener( 'keydown', function( e )
+    {
+        if ( 'Enter' === e.key )
+        {
+            e.preventDefault();
+            confirmBranch();
+        }
+    } );
+
+    function retryContribution( recordId )
+    {
+        fetch( '/salon/%SALON_ENC%/contribution/' + recordId + '/retry', { method: 'POST' } )
+            .then( r => r.json() )
+            .then( result => console.log( 'retry result:', result ) )
+            .catch( err => console.warn( 'retry failed:', err ) );
+    }
+
+    function renderContribution( ack, expand )
+    {
+        if ( rendered.has( ack.contribution_record_id )) return; // already rendered
+
+        const row = document.createElement( 'div' );
+        row.className = 'contribution';
+        row.dataset.recordId = ack.contribution_record_id;
+        row.dataset.timestamp = ack.timestamp;
+
+        // ---- Left column: attribution ----
+        const attr = document.createElement( 'div' );
+        attr.className = 'contrib-attribution';
+
+        const who = document.createElement( 'span' );
+        who.className = 'contrib-who';
+        who.textContent = '[' + ack.contribution_record_id + '] ' + ack.display_name;
+        attr.appendChild( who );
+
+        if ( ack.model_id && ack.display_name !== ack.model_id )
+        {
+            const modelSpan = document.createElement( 'span' );
+            modelSpan.className = 'contrib-model';
+            modelSpan.textContent = 'w/ ' + ack.model_id;
+            attr.appendChild( modelSpan );
+        }
+
+        // Mobile fallback: inline attribution (hidden on desktop, shown on tiny screens)
+        const mobileHeader = document.createElement( 'div' );
+        mobileHeader.className = 'contrib-mobile-header';
+        const mobileWho = document.createElement( 'span' );
+        mobileWho.className = 'contrib-who-mobile';
+        mobileWho.textContent = '[' + ack.contribution_record_id + '] ' + ack.display_name;
+        mobileHeader.appendChild( mobileWho );
+
+        const mobileTime = document.createElement( 'span' );
+        mobileTime.className = 'contrib-time-mobile';
+        mobileTime.textContent = new Date( ack.timestamp ).toLocaleTimeString();
+        mobileHeader.appendChild( mobileTime );
+
+        if ( ack.fileNames )
+        {
+            const fileLink = document.createElement( 'a' );
+            const mobileLink = document.createElement( 'a' );
+            fileLink.className = 'contrib-file';
+            fileLink.href = '/salon/%SALON_ENC%/file?path='
+                    + encodeURIComponent( ack.fileNames );
+            fileLink.target = '_blank';
+            fileLink.textContent = '📎 ' + ack.fileNames;
+
+            mobileLink.href = '/salon/%SALON_ENC%/file?path='
+                    + encodeURIComponent( ack.fileNames );
+            mobileLink.target = '_blank';
+            mobileLink.textContent = '📎 ' + ack.fileNames;
+
+            attr.appendChild( fileLink );
+            mobileHeader.appendChild( mobileLink );
+        }
+
+        const time = document.createElement( 'span' );
+        time.className = 'contrib-time';
+        date = new Date( ack.timestamp );
+        time.textContent = date.toLocaleDateString();
+        time.appendChild( document.createElement( 'br' ) );
+        time.appendChild(  document.createTextNode( date.toLocaleTimeString() ) );
+        attr.appendChild( time );
+
+        row.appendChild( mobileHeader );
+
+        row.appendChild( attr );
+
+        // ---- Right column: content ----
+        const content = document.createElement( 'div' );
+        content.className = 'contrib-content';
+
+        const body = document.createElement( 'div' );
+        body.className = 'contrib-body';
+        body.innerHTML = ack.full_content;
+        content.appendChild( body );
+
+        row.appendChild( content );
+
+        // Insert the row
+        insertInOrder( row, ack.contribution_record_id );
+        if (row === conversation.lastElementChild)
+        {
+            document.querySelectorAll( '.retry-link' ).forEach( link => link.remove() );
+
+            if ( 'RATE_LIMITED' === ack.failure_reason )
+            {
+                const retry = document.createElement( 'a' );
+                retry.className = 'retry-link';
+                retry.href = 'javascript:void(0)';
+                retry.textContent = 'retry';
+                retry.onclick = function() { retryContribution( ack.contribution_record_id ); };
+                attr.appendChild( retry );
+            }
+        }
+
+        rendered.set( ack.contribution_record_id, row );
+
+        // Check if content needs a toggle
+        requestAnimationFrame( () =>
+        {
+            if ( body.scrollHeight > COLLAPSE_HEIGHT )
+            {
+                const toggle = document.createElement( 'a' );
+                toggle.className = 'expand-toggle';
+                toggle.addEventListener( 'click', function( e ) {
+                    e.preventDefault();
+                    toggleExpansion( body, toggle );
+                } );
+                content.appendChild( toggle );
+
+                if ( expand )
+                {
+                    // Fix 1: live contributions start expanded with "Show less"
+                    body.classList.add( 'expanded' );
+                    body.style.maxHeight = 'none';
+                    toggle.textContent = 'Show less';
+                }
+                else
+                {
+                    // Historical contributions start collapsed with "Show more"
+                    body.style.maxHeight = COLLAPSE_HEIGHT + 'px';
+                    toggle.textContent = 'Show more';
+                }
+            }
+            else
+            {
+                body.style.maxHeight = 'none';
+            }
+            // Fix 2: scroll only live contributions into view
+            if ( expand )
+                row.scrollIntoView( { behavior: 'smooth', block: 'nearest' } );
+        } );
+    }
+
+    function pauseContribution()
+    {
+        preserveFormOnClose = true;
+        document.getElementById( 'contribute-dialog' ).close();
+    }
+
+    function toggleExpansion( body, toggle )
+    {
+        if ( body.classList.contains( 'expanded' ) )
+        {
+            body.classList.remove( 'expanded' );
+            body.style.maxHeight = COLLAPSE_HEIGHT + 'px';
+            toggle.textContent = 'Show more';
+        }
+        else
+        {
+            body.classList.add( 'expanded' );
+            const fullHeight = body.scrollHeight;
+            body.style.maxHeight = fullHeight + 'px';
+            const onTransitionEnd = () => {
+                body.removeEventListener( 'transitionend', onTransitionEnd );
+                if ( body.classList.contains( 'expanded' ) ) {
+                    body.style.maxHeight = 'none';
+                }
+            };
+            body.addEventListener( 'transitionend', onTransitionEnd );
+            toggle.textContent = 'Show less';
+        }
+    }
+
+    function insertInOrder( row, recordId )
+    {
+        const rows = conversation.children;
+        for ( let i = 0; i < rows.length; i++ )
+        {
+            if ( Number( rows[i].dataset.recordId ) > Number( recordId ))
+            {
+                conversation.insertBefore( row, rows[i] );
+                return;
+            }
+        }
+        conversation.appendChild( row );
+    }
+
+    // ---- SSE ----
+    // initialMaxId: the highest contribution_record_id seen in the initial SSE batch.
+    // Any contribution with a higher ID arrived after page load and is treated as live.
+    // Stays null until the first contribution event (or the fallback timeout) fires.
+    let initialMaxId = null;
+    let waitingForModel = false;
+    let preserveFormOnClose = false;
+
+    // Ticks every preselected tool that is enabled (a model is chosen) and that the
+    // user has not unticked since the dialog was last opened fresh.
+    function applyPreselection()
+    {
+        document.querySelectorAll( '#tool-list input[data-preselected="true"]' ).forEach( function( cb )
+        {
+            if ('true' !== cb.dataset.declined )
+                cb.checked = true;
+        } );
+    }
+
+    const waitAfterId = Number( new URLSearchParams( window.location.search ).get( 'waitAfter' ) ) || 0;
+    if ( waitAfterId > 0 )
+    {
+        waitingForModel = true;
+        history.replaceState( null, '', window.location.pathname );
+        document.addEventListener( 'DOMContentLoaded', () =>
+        {
+            if ( waitingForModel )
+                document.getElementById( 'wait-overlay' ).style.display = 'block';
+        } );
+        setTimeout( () =>
+        {
+            if ( waitingForModel )
+            {
+                waitingForModel = false;
+                document.getElementById( 'wait-overlay' ).style.display = 'none';
+            }
+        }, 120000 );
+    }
+
+    // Identifies this specific SSE connection (this browser tab), minted
+    // server-side and sent as the first event on connect. Held only in
+    // memory for the lifetime of this page — never written to a cookie or
+    // any storage, since it must NOT be shared across this participant's
+    // other tabs/devices. Used to target both "Load earlier" results and
+    // submission-failure errors at this tab alone; see handleGetHistory's
+    // and sendError's Javadoc in Tron.java for why that matters.
+    let connectionId = null;
+
+    // Fallback for empty salons: handleSseConnect sends nothing if there are no contributions.
+    // After 1 second with no contribution event, treat the salon as empty and all
+    // subsequent contributions as live.
+    const initTimeout = setTimeout(
+    () =>
+    {
+        if ( initialMaxId === null )
+            initialMaxId = 0;
+    },
+    1000 );
+
+    const source = new EventSource( '/salon/%SALON_ENC%/events' );
+
+    let initialHistoryLoaded = false;
+    source.addEventListener( 'connected', function( e )
+    {
+        connectionId = JSON.parse( e.data ).connectionId;
+        if ( !initialHistoryLoaded )
+        {
+            initialHistoryLoaded = true;
+            fetch( '/salon/%SALON_ENC%/history?connectionId=' + encodeURIComponent( connectionId ) )
+                .then( r => {
+                    if ( !r.ok )
+                       throw new Error( 'Failed to load initial history' ); } )
+                .catch( err => console.warn( 'Initial history load error:', err ) );
+        }
+    } );
+
+    source.addEventListener( 'done', function( e )
+    {
+        waitingForModel = false;
+        document.getElementById( 'wait-overlay' ).style.display = 'none';
+        preserveFormOnClose = false;
+        document.getElementById( 'tool-details' ).open = false;
+        document.querySelectorAll( '#tool-list input[type="checkbox"]' ).forEach( function( cb )
+        {
+            cb.disabled = true;
+            cb.checked = false;
+        } );
+        document.getElementById( 'selected-tools' ).innerHTML = '';
+        clearFiles();
+        document.getElementById( 'contrib-utterance' ).value = '';
+    });
+
+    source.addEventListener( 'redirect', function( e )
+    {
+        const data = JSON.parse( e.data );
+        let url = '../' + encodeURIComponent( data.salonId ) + '/conversations';
+        if ( data.waitAfter > 0 )
+            url += '?waitAfter=' + data.waitAfter;
+        document.querySelectorAll( 'dialog[open]' ).forEach( d => d.close() );
+        window.location.href = new URL( url, window.location.href );
+    } );
+
+    source.addEventListener( 'contribution', function( e )
+    {
+        const acks = JSON.parse( e.data );
+
+        if ( initialMaxId === null )
+        {
+            // First SSE batch: lock in the watermark and cancel the fallback timer.
+            clearTimeout( initTimeout );
+            initialMaxId = Math.max( ...acks.map( a => a.contribution_record_id ) );
+        }
+
+        // Fix 3: clear wait cursor only when a model response arrives, not on the
+        // user's own human contribution which arrives almost immediately after submit.
+        if ( waitingForModel
+            && acks.some( ack => ack.model_id
+            && ack.display_name === ack.model_id
+            && ack.contribution_record_id > waitAfterId
+             ))
+        {
+            document.getElementById( 'wait-overlay' ).style.display = 'none';
+            waitingForModel = false;
+            preserveFormOnClose = false;
+            document.querySelectorAll( '#tool-list input[type="checkbox"]' ).forEach( function( cb )
+            {
+                cb.disabled = true;
+                cb.checked = false;
+            } );
+            document.getElementById( 'selected-tools' ).innerHTML = '';
+            clearFiles();
+            document.getElementById( 'contrib-utterance' ).value = '';
+        }
+
+        acks.forEach( ack => {
+            const isLive = ack.contribution_record_id > initialMaxId;
+            renderContribution( ack, isLive );
+        } );
+    } );
+
+    source.addEventListener( 'load-state', function( e )
+    {
+        const state = JSON.parse( e.data );
+        document.getElementById( 'load-more-btn' ).disabled = !state.has_more;
+    } );
+
+    let submissionErrored = false;
+    source.addEventListener( 'processing-error', function( e )
+    {
+        submissionErrored = true;
+        document.getElementById( 'wait-overlay' ).style.display = 'none';
+        waitingForModel = false;
+        preserveFormOnClose = true;  // form preserved for retry
+        document.getElementById( 'error-message' ).textContent = e.data;
+        document.getElementById( 'error-dialog' ).showModal();
+    } );
+
+    function loadMore()
+    {
+        const rows = conversation.children;
+        if ( rows.length === 0 ) return;
+        if ( connectionId === null ) return;   // connection ID hasn't arrived yet
+        const oldestId = rows[0].dataset.recordId;
+        fetch( '/salon/%SALON_ENC%/history?before=' + oldestId
+                + '&connectionId=' + encodeURIComponent( connectionId ) )
+            .then( r => {
+                if ( !r.ok ) throw new Error( 'Failed to load history' );
+            } )
+            .catch( err =>
+            {
+                console.warn( 'loadMore error:', err );
+            } );    // end fetch()
+    }
+
+    // ---- Join ----
+    function requestJoin()
+    {
+        fetch( '/salon/%SALON_ENC%/join', { method: 'POST' } )
+            .then( r => {
+                if ( !r.ok ) throw new Error( 'Join request failed' );
+                return r.text();
+                })
+            .then( message => {
+                document.getElementById( 'error-message' ).textContent = message;
+                document.getElementById( 'error-dialog' ).showModal();
+            } )
+            .catch( err => {
+                console.warn( 'Join request error:', err );
+                document.getElementById( 'error-message' ).textContent = 'Failed to send join request.';
+                document.getElementById( 'error-dialog' ).showModal();
+            } );
+    }
+
+    // ---- Admin dialog ----
+    // The Admin button's markup (and its onclick="window.location.href=...")
+    // is built server-side in Tron.java, pointed at a route that was never
+    // registered. Rather than changing that string (which would require
+    // recompiling and restarting the server), this overrides the button's
+    // onclick from here once the page has loaded, so iterating on the admin
+    // flow only ever touches this file.
+    // Splits the roster into Requests (pending, "+" approves) and
+    // Participants ("−" removes) — admins are excluded from both, since
+    // this dialog has no action to offer for them yet.
+    let currentRoster = [];
+    let editingInstructionName = null;
+
+    function renderAdminRoster( roster )
+    {
+        const container = document.getElementById( 'admin-roster' );
+        container.textContent = '';
+
+        const requests = roster.filter( entry => entry.role === 'pending' );
+        const participants = roster.filter( entry => entry.role === 'participant' );
+
+        container.appendChild(
+                buildRosterSection( 'Requests', requests, '+', approveParticipant ) );
+        container.appendChild(
+                buildRosterSection( 'Participants', participants, '−', removeParticipant ) );
+    }
+
+    // Builds one labeled section of the roster split — a heading, then
+    // either "None" or a list of rows, each prefixed with a button (styled
+    // like the Edit User Profile dialog's "−" button) that performs the
+    // section's action on that entry.
+    function buildRosterSection( heading, entries, buttonLabel, buttonHandler )
+    {
+        const section = document.createElement( 'div' );
+        const h3 = document.createElement( 'h4' );
+        h3.style.margin = '0.5rem 0 0.25rem 0';
+        h3.textContent = heading;
+        section.appendChild( h3 );
+
+        if ( 0 === entries.length )
+        {
+            const empty = document.createElement( 'p' );
+            empty.style.color = '#888';
+            empty.style.fontStyle = 'italic';
+            empty.style.margin = '0';
+            empty.textContent = 'None';
+            section.appendChild( empty );
+            return section;
+        }
+
+        const list = document.createElement( 'ul' );
+        list.style.listStyle = 'none';
+        list.style.padding = '0';
+        entries.forEach( entry => {
+            const row = document.createElement( 'li' );
+            row.style.display = 'flex';
+            row.style.gap = '0.35rem';
+            row.style.alignItems = 'center';
+            row.style.padding = '0.1rem 0';
+
+            const button = document.createElement( 'button' );
+            button.textContent = buttonLabel;
+            button.onclick = function() { buttonHandler( entry.participantId ); };
+            row.appendChild( button );
+
+            const name = document.createElement( 'a' );
+            name.href = 'javascript:void(0)';
+            name.textContent = entry.displayName;
+            name.onclick = function() { openEditUserProfileDialog( entry.participantId, entry.displayName ); };
+            row.appendChild( name );
+
+            list.appendChild( row );
+        } );
+        section.appendChild( list );
+        return section;
+    }
+
+    // Opens the Edit User Profile dialog (markup above, behavior in
+    // salons.js via %PROFILE_SCRIPTS%) targeted at the clicked roster
+    // entry. loadApiKeys() fetches that participant's models under the
+    // caller's admin authority for this Salon — see
+    // SalonController#handleGetParticipantModels.
+    function openEditUserProfileDialog( participantId, displayName )
+    {
+        document.getElementById( 'api-key-dialog' ).showModal();
+        // Raw %SALON%, not %SALON_ENC% — loadApiKeys() hands this to
+        // URLSearchParams, which encodes it itself; passing the
+        // already-percent-encoded form would double-encode it.
+        loadApiKeys( participantId, '%SALON%' );
+    }
+
+    function openAdminDialog()
+    {
+        document.getElementById( 'admin-dialog' ).showModal();
+        loadSalonInstructions();
+        refreshAdminRoster();
+    }
+
+    // Re-fetches and re-renders the roster without re-opening the dialog —
+    // used both by openAdminDialog() and after approve/remove, since
+    // calling showModal() on an already-open dialog throws.
+    function refreshAdminRoster()
+    {
+        fetch( '/salon/%SALON_ENC%/participants' )
+            .then( r => {
+                if ( !r.ok )
+                    throw new Error( 'status ' + r.status );
+                return r.json();
+            } )
+            .then( roster => {
+                currentRoster = roster;
+                renderAdminRoster( roster ); })
+            .catch( () => {
+                const container = document.getElementById( 'admin-roster' );
+                container.innerHTML = '<p><em>Could not load participants.</em></p>';
+            } );
+    }
+
+    function loadSalonInstructions()
+    {
+        fetch( '/salon/instructions?salonId=%SALON_ENC%' )
+            .then( r => r.json() )
+            .then( fileNames => {
+                const container = document.getElementById( 'instructions-list' );
+                container.innerHTML = '';
+                fileNames.forEach( fileName => {
+                    const link = document.createElement( 'a' );
+                    link.href = 'javascript:void(0)';
+                    link.textContent = fileName;
+                    link.style.display = 'block';
+                    link.onclick = function() { openEditInstructionDialog( fileName ); };
+                    container.appendChild( link );
+                } );
+            } )
+            .catch( err => console.warn( 'Failed to load salon instructions:', err ) );
+    }
+
+    function openEditInstructionDialog( fileName )
+    {
+        editingInstructionName = fileName;
+        document.getElementById( 'instruction-dialog-title' ).textContent = fileName;
+        document.getElementById( 'instruction-name-select' ).style.display = 'none';
+        const textarea = document.getElementById( 'instruction-content' );
+        textarea.value = '';
+        textarea.style.display = '';
+
+        fetch( '/salon/instructions/' + encodeURIComponent( fileName ) + '?salonId=%SALON_ENC%' )
+                .then( r =>
+                {
+                    if ( !r.ok ) throw new Error( 'status ' + r.status );
+                    return r.text();
+                } )
+
+            .then( text => { textarea.value = text; } )
+            .catch( err =>
+            {
+                console.warn( 'Failed to load instruction file:', err );
+                document.getElementById( 'edit-instruction-dialog' ).close();
+                document.getElementById( 'error-message' ).textContent = 'Failed to load instruction file.';
+                document.getElementById( 'error-dialog' ).showModal();
+            } );
+        const dlg = document.getElementById( 'edit-instruction-dialog' );
+        dlg.style.left = dlg.style.top = dlg.style.margin = '';
+        dlg.showModal();
+    }
+
+    // New-file case: ask Tron for the acceptable names, show the select,
+    // and hide the textarea until one is chosen. Content starts empty —
+    // there's nothing to load for a file that doesn't exist yet.
+    function createNewInstruction()
+    {
+        editingInstructionName = null;
+        document.getElementById( 'instruction-dialog-title' ).textContent = 'New Instruction';
+        const select = document.getElementById( 'instruction-name-select' );
+        const textarea = document.getElementById( 'instruction-content' );
+        textarea.value = '';
+        textarea.style.display = 'none';
+
+        fetch( '/salon/%SALON_ENC%/instructions/names' )
+            .then( r =>
+            {
+                if ( !r.ok ) throw new Error( 'status ' + r.status );
+                return r.json();
+            } )
+            .then( names => {
+                select.innerHTML = '<option value="">Choose a name…</option>';
+                names.forEach( name => {
+                    const option = document.createElement( 'option' );
+                    option.value = name;
+                    option.textContent = name;
+                    select.appendChild( option );
+                } );
+                select.style.display = '';
+            } )
+//            .catch( err => console.warn( 'Failed to load available instruction names:', err ) );
+            .catch( err =>
+            {
+ //               console.warn( 'Failed to load available provider names:', err );
+                document.getElementById( 'edit-instruction-dialog' ).close();
+                document.getElementById( 'error-message' ).textContent = 'Failed to load available provider names.';
+                document.getElementById( 'error-dialog' ).showModal();
+            } );
+        const dlg = document.getElementById( 'edit-instruction-dialog' );
+        dlg.style.left = dlg.style.top = dlg.style.margin = '';
+        dlg.showModal();
+    }
+
+    // Picking a name is what advances past the "select one before
+    // continuing" step — the select disappears and the (empty) textarea
+    // for the new file takes its place.
+    document.getElementById( 'instruction-name-select' ).addEventListener( 'change', function()
+    {
+        if ( this.value )
+        {
+            editingInstructionName = this.value;
+            document.getElementById( 'instruction-dialog-title' ).textContent = this.value;
+            this.style.display = 'none';
+        const textarea = document.getElementById( 'instruction-content' );
+        textarea.style.display = '';
+        textarea.value = '';
+
+        fetch( '/salon/instructions/default.md?salonId=%SALON_ENC%' )
+            .then( r => r.ok ? r.text() : '' )
+            .then( text => { textarea.value = text; } )
+            .catch( () => {} );
+        }
+    } );
+
+ function saveInstructionEdit()
+{
+    const content = document.getElementById( 'instruction-content' ).value;
+    fetch( '/salon/%SALON_ENC%/instructions/' + encodeURIComponent( editingInstructionName ), {
+        method: 'POST',
+        body: content
+    } )
+        .then( r =>
+        {
+            if ( !r.ok ) throw new Error( 'status ' + r.status );
+            document.getElementById( 'edit-instruction-dialog' ).close();
+            loadSalonInstructions();
+        } )
+        .catch( err =>
+        {
+            console.warn( 'Failed to save instruction file:', err );
+            document.getElementById( 'error-message' ).textContent = 'Failed to save instruction file.';
+            document.getElementById( 'error-dialog' ).showModal();
+        } );
+}
+
+
+// this is Claude's old code
+//    function approveParticipant( participantId )
+//    {
+//        fetch( '/salon/%SALON_ENC%/approve', {
+//            method: 'POST',
+//            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+//            body: 'participantId=' + encodeURIComponent( participantId )
+//        } )
+//            .then( r => { if ( !r.ok ) throw new Error( 'status ' + r.status ); } )
+//            .then( refreshAdminRoster )
+//            .catch( err => console.warn( 'Approve failed:', err ) );
+//    }
+
+// This is the alleged improvement.
+function approveParticipant( participantId )
+{
+    fetch( '/salon/%SALON_ENC%/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'participantId=' + encodeURIComponent( participantId )
+    } )
+        .then( r => r.json() )
+        .then( result => {
+            if ( result.success )
+                refreshAdminRoster();
+            else
+            {
+                document.getElementById( 'error-message' ).textContent =
+                        result.message || 'Failed to approve participant.';
+                document.getElementById( 'error-dialog' ).showModal();
+            }
+        } )
+        .catch( err => {
+            console.warn( 'Approve failed:', err );
+            document.getElementById( 'error-message' ).textContent = 'Failed to approve participant.';
+            document.getElementById( 'error-dialog' ).showModal();
+        } );
+}
+
+//    function removeParticipant( participantId )
+//    {
+//        fetch( '/salon/%SALON_ENC%/remove', {
+//            method: 'POST',
+//            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+//            body: 'participantId=' + encodeURIComponent( participantId )
+//        } )
+//            .then( r => { if ( !r.ok ) throw new Error( 'status ' + r.status ); } )
+//            .then( refreshAdminRoster )
+//            .catch( err => console.warn( 'Remove failed:', err ) );
+//    }
+
+function removeParticipant( participantId )
+{
+    fetch( '/salon/%SALON_ENC%/remove', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'participantId=' + encodeURIComponent( participantId )
+    } )
+        .then( r => r.json() )
+        .then( result => {
+            if ( result.success )
+                refreshAdminRoster();
+            else
+            {
+                document.getElementById( 'error-message' ).textContent =
+                        result.message || 'Failed to remove participant.';
+                document.getElementById( 'error-dialog' ).showModal();
+            }
+        } )
+        .catch( err => {
+            console.warn( 'Remove failed:', err );
+            document.getElementById( 'error-message' ).textContent = 'Failed to remove participant.';
+            document.getElementById( 'error-dialog' ).showModal();
+        } );
+    }
+
+    // Requests the transcript as a POST (per the endpoint's semantics —
+    // it's an action, not an idempotent fetch) and saves the response
+    // blob as a file, reading the suggested filename from the server's
+    // Content-Disposition header when present.
+
+    function populateExportDestinationSelect()
+    {
+        const select = document.getElementById( 'export-destination-select' );
+        select.innerHTML = '';
+        currentRoster
+                .filter( entry => entry.role !== 'pending' )
+                .forEach( entry => {
+                    const option = document.createElement( 'option' );
+                    option.value = entry.participantId;
+                    option.textContent = entry.displayName;
+                    select.appendChild( option );
+                } );
+    }
+
+    function updateExportDestinationField()
+    {
+        const destinationType = document.querySelector( 'input[name="export-destination-type"]:checked' ).value;
+        const select = document.getElementById( 'export-destination-select' );
+        const text = document.getElementById( 'export-destination-text' );
+        if ( 'email' === destinationType )
+        {
+            populateExportDestinationSelect();
+            select.style.display = '';
+            text.style.display = 'none';
+        }
+        else
+        {
+            select.style.display = 'none';
+            text.style.display = '';
+        }
+    }
+
+    function openExportDialog()
+    {
+        updateExportDestinationField();
+        document.getElementById( 'export-dialog' ).showModal();
+    }
+
+    function generateTranscript()
+    {
+        const destinationType = document.querySelector( 'input[name="export-destination-type"]:checked' ).value;
+        const destination = ( 'email' === destinationType )
+                ? document.getElementById( 'export-destination-select' ).value
+                : document.getElementById( 'export-destination-text' ).value;
+
+        fetch( '/salon/%SALON_ENC%/export', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: 'salon_name=' + encodeURIComponent( '%SALON%' )
+                    + '&destination=' + encodeURIComponent( destination )
+                    + '&destination_type=' + encodeURIComponent( destinationType )
+        } )
+            .then( r => r.json() )
+            .then( result => {
+                if ( result.success )
+                    document.getElementById( 'export-dialog' ).close();
+                else
+                {
+                    document.getElementById( 'error-message' ).textContent =
+                            result.message || 'Failed to export transcript.';
+                    document.getElementById( 'error-dialog' ).showModal();
+                }
+            } )
+            .catch( err => {
+                console.warn( 'Export failed:', err );
+                document.getElementById( 'error-message' ).textContent = 'Failed to export transcript.';
+                document.getElementById( 'error-dialog' ).showModal();
+            } );
+    }
+
+    function requestTranscript()
+    {
+        fetch( '/salon/%SALON_ENC%/transcript', { method: 'POST' } )
+            .then( r => r.json() )
+            .then( result =>
+            {
+                document.getElementById( 'error-message' ).textContent =
+                        result.message || 'Failed to send transcript request.';
+                document.getElementById( 'error-dialog' ).showModal();
+                if ( result.success )
+                    document.getElementById( 'transcript-btn' ).disabled = true;
+            } )
+            .catch( err => {
+                console.warn( 'Transcript request error:', err );
+                document.getElementById( 'error-message' ).textContent = 'Failed to request transcript.';
+                document.getElementById( 'error-dialog' ).showModal();
+            } );
+    }
+
+    (function()
+    {
+        const adminButton = Array.from( document.querySelectorAll( '.header-buttons button' ) )
+                .find( button => button.textContent.trim() === 'Admin' );
+        if ( adminButton )
+            adminButton.onclick = openAdminDialog;
+    }());
+
+    // ---- Contribute dialog ----
+    function openContributeDialog( modal )
+    {
+        // A fresh open forgets earlier refusals; a reopen after Pause or an error keeps them.
+        if ( !preserveFormOnClose )
+            document.querySelectorAll( '#tool-list input[data-preselected="true"]' )
+                    .forEach( cb => delete cb.dataset.declined );
+
+        applyPreselection();
+        /* Snapshot form state before rebuilding, so it can be restored after an error. */
+        const savedModelId = preserveFormOnClose
+                ? document.getElementById( 'model-select' ).value
+                : null;
+        const savedFileNames = preserveFormOnClose
+                ? Array.from( document.querySelectorAll( 'input[name="file_names"]:checked' ) )
+                        .map( cb => cb.value )
+                : [];
+
+        fetch( '/salon/%SALON_ENC%/models' )
+            .then( r => r.json() )
+            .then( models => {
+                const select = document.getElementById( 'model-select' );
+                select.innerHTML = '<option value="">None</option>';
+                models.forEach( modelId => {
+                    const option = document.createElement( 'option' );
+                    option.value = modelId;
+                    option.textContent = modelId;
+                    select.appendChild( option );
+                } );
+                if ( null !== savedModelId )
+                    select.value = savedModelId;
+            } )
+            .catch( err => console.warn( 'Failed to load models:', err ) );
+
+        fetch( '/salon/%SALON_ENC%/files' )
+            .then( r => r.json() )
+            .then( files => {
+                const container = document.getElementById( 'file-list' );
+                container.innerHTML = '';
+                if ( files.length === 0 ) {
+                    container.innerHTML = '<em>No files</em>';
+                    return;
+                }
+                files.forEach( fileName => {
+                    const label = document.createElement( 'label' );
+                    const input = document.createElement( 'input' );
+                    input.type = 'checkbox';
+                    input.name = 'file_names';
+                    input.value = fileName.name;
+                    input.addEventListener( 'change', updateFileSelectionLabel );
+                    label.appendChild( input );
+                    label.appendChild( document.createTextNode( ' ' + fileName.name ) );
+                    label.title = fileName.lastModified + ', ' + fileName.sizeBytes + ' bytes';
+
+                    container.appendChild( label );
+                } );
+                if ( savedFileNames.length > 0 )
+                {
+                    document.querySelectorAll( 'input[name="file_names"]' ).forEach( cb => {
+                        if ( savedFileNames.includes( cb.value ) )
+                            cb.checked = true;
+                    } );
+                    updateFileSelectionLabel();
+                }
+            } )
+            .catch( err => console.warn( 'Failed to load files:', err ) );
+
+        const dlg = document.getElementById( 'contribute-dialog' );
+        // A prior drag leaves left/top/margin set on the element itself,
+        // which would otherwise carry over and could open partly off-screen.
+        // Clearing them restores the UA's native centering each time.
+        dlg.style.left = dlg.style.top = dlg.style.margin = '';
+        if ( modal )
+            dlg.showModal();
+        else
+            dlg.show();
+    }
+
+    document.getElementById( 'model-select' )
+            .addEventListener( 'change', function()
+            {
+                const enabled = !!this.value;
+                document.querySelectorAll( '#tool-list input[type="checkbox"]' )
+                        .forEach( function( cb )
+                        {
+                            cb.disabled = !enabled;
+                            if ( !enabled ) cb.checked = false;
+                        } );
+               applyPreselection();
+            } );
+
+    // Record an explicit untick so that a later model change does not re-tick the box.
+    document.querySelectorAll( '#tool-list input[data-preselected="true"]' ).forEach( function( cb )
+    {
+        cb.addEventListener( 'change', function() { this.dataset.declined = this.checked ? 'false' : 'true'; } );
+    } );
+
+    function submitContribution( strBranch )
+    {
+        submissionErrored = false;
+        const form = document.getElementById( 'contribute-form' );
+        const modelId = document.getElementById( 'model-select' ).value;
+        const data = new FormData( form );
+        if (strBranch != null && '' !== strBranch.trim())
+            data.append( 'branch', strBranch.trim() )
+
+        // If a model response is expected, set wait cursor before closing the
+        // dialog so the class survives the modal backdrop repaint.
+        if ( modelId )
+        {
+            waitingForModel = true;
+        }
+        preserveFormOnClose = true;
+        document.getElementById( 'wait-overlay' ).style.display = 'block';
+        document.getElementById( 'contribute-dialog' ).close();
+
+        fetch( '/salon/%SALON_ENC%/contribute'
+                + ( connectionId ? '?connectionId=' + encodeURIComponent( connectionId ) : '' ), {
+            method: 'POST',
+            body: new URLSearchParams( data )
+        } )
+        .then( r => r.json() )
+        .then( json => {
+            if (!submissionErrored)
+                preserveFormOnClose = false;
+            if ( json.redirect )
+            {
+                document.querySelectorAll( 'dialog[open]' ).forEach( d => d.close() );
+                window.location.href = json.redirect;
+            }
+        } )
+        .catch( err => {
+            document.getElementById( 'wait-overlay' ).style.display = 'none';
+            waitingForModel = false;
+            console.warn( 'Submit error:', err );
+        } );
+    }
+
+    // Clear contribution text whenever the dialog is closed
+    document.getElementById( 'contribute-dialog' ).addEventListener( 'close', function()
+    {
+        if ( !preserveFormOnClose )
+        {
+            clearFiles();
+            document.getElementById( 'contrib-utterance' ).value = '';
+            document.querySelectorAll( '#tool-list input[type="checkbox"]' ).forEach( function( cb )
+            {
+                cb.disabled = true;
+                cb.checked = false;
+            } );
+            document.getElementById( 'selected-tools' ).innerHTML = '';
+            document.getElementById( 'tool-details' ).open = false;
+            updateFileSelectionLabel();
+        }
+    } );
+
+    // wireDialogDragAndResize is defined in the shared /dialog-drag-resize.js
+    // (loaded above), not here — contribute-dialog and edit-instruction-dialog
+    // shared one copy of this function inline; new-salon-dialog in salons.html
+    // needed it too, so it now lives in one file both templates load.
+
+    // ---- Dialog drag ----
+    wireDialogDragAndResize( 'contribute-dialog', 'contrib-titlebar' );
+
+    // ---- Edit Instruction dialog drag ----
+    wireDialogDragAndResize( 'edit-instruction-dialog', 'instruction-titlebar' );
+
+    function clearFiles()
+    {
+        document.querySelectorAll( 'input[name="file_names"]:checked' ).forEach( cb => cb.checked = false );
+        updateFileSelectionLabel();
+    }
+
+    document.getElementById( 'tool-details' ).addEventListener( 'toggle', function()
+    {
+        const span = document.getElementById( 'selected-tools' );
+        if ( this.open )
+        {
+            span.innerHTML = '';
+        }
+        else
+        {
+            const checked = Array.from( document.querySelectorAll( '#tool-list input[type="checkbox"]:checked' ) )
+                    .map( cb => cb.dataset.displayName );
+            span.innerHTML = checked.map( name => '<br>&nbsp;-&nbsp;' + name ).join( '' );
+        }
+    } );
+
+    // Ctrl+Enter (Cmd+Enter on Mac) submits the Contribute dialog; Escape
+    // cancels it. Attached to the dialog itself so the shortcut fires
+    // regardless of which control inside it currently has focus. Escape is
+    // handled explicitly rather than relied on natively because the dialog
+    // can be shown non-modally (dlg.show(), see openContributeDialog()),
+    // and native Escape-closes-dialog behavior only applies to the modal
+    // case (dlg.showModal()) -- this listener supplies it for both, and
+    // preventDefault() on the Escape branch stops the browser's own
+    // close-via-'cancel'-event from also firing, avoiding a double close.
+    document.getElementById( 'contribute-dialog' ).addEventListener( 'keydown', function( e )
+    {
+        if ( 'Enter' === e.key && (e.ctrlKey || e.metaKey) )
+        {
+            e.preventDefault();
+            submitContribution();
+        }
+        else if ( 'Escape' === e.key )
+        {
+            e.preventDefault();
+            document.getElementById( 'contribute-dialog' ).close();
+        }
+    } );
+
+    function updateFileSelectionLabel()
+    {
+        const checked = Array.from(
+            document.querySelectorAll( '#file-list input[type=checkbox]:checked' )
+        ).map( cb => cb.value );
+        const label = document.getElementById( 'file-selection-label' );
+        label.textContent = checked.length > 0 ? '(' + checked.join( ', ' ) + ')' : '(optional)';
+
+
+        if ( checked.length === 0 )
+            document.getElementById( 'file-details' ).open = false;
+    }
+
+</script>
+<!-- Cursor overlay: shown while waiting for a model response (see submitContribution) -->
+<div id="wait-overlay"></div>
+</body>
+</html>
