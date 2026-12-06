@@ -62,19 +62,61 @@
 
 <h1>The Digital Salon — Salon Administration Guide</h1>
 
-<h2>Accessing Salon Administration</h2>
-
 <p>Creating a Salon makes you its administrator, and the administrator
 is responsible for managing the Salon after it is created. This includes
 deciding who may participate, making AI models available to participants,
 maintaining Salon Instructions, and performing other administrative tasks.</p>
 
-<p>This guide describes the administrative functions available in the Digital
-Salon. If you have created a Salon, or have been granted administrator rights,
+<h2 id="supersede">Superseding contributions</h2>
+
+<p>A conversation sometimes wanders into a tangent that is no longer relevant or
+    is a distraction. A Salon adminitrator may replace one or more contributions
+    with a short note, such as <i>"An irrelevant tangent was removed."</i> From
+    then on the note is shown in place of the superseded contributions, and all
+    participants see the note instead. Nothing is
+    deleted: the superseded contributions remain in the Salon's record.</p>
+
+<p><strong>To supersede a range of contributions:</strong></p>
+<div class="step">
+    <p><b>Select.</b> Click a contribution's number, for example
+        <span class="ui">[12]</span>, to select it; the contribution is
+        highlighted. Click the number of the contribution just above or just below
+        the selection to extend it. Clicking a contribution further away starts a
+        new selection, and clicking one already selected has no effect.</p>
+</div>
+
+<div class="step">
+    <p><b>Supersede.</b> Right-click anywhere in the selection and choose
+        <span class="ui">Supersede</span>. A dialog opens whose title lists the
+        contributions being superseded, for example
+        <span class="ui">Supersede [12] [13] [14]</span>. Type your note and
+        select <span class="ui">Submit</span>. The note can only be text: models,
+        tools, files and branching are not available here.</p>
+</div>
+
+<div class="step">
+    <p><b>Result.</b> The note takes the place of the first superseded
+        contribution, and none of the other superseded contributions are
+        displayed. The note ends with a line listing everything it replaced,
+        for example <i>Contribution replaces [12], [13], [14]</i>, so later references to those
+        numbers can still be followed. Every participant's page refreshes to show
+        the change.</p>
+</div>
+
+<p><span class="ui">Cancel</span>, or submitting an empty note, supersedes nothing
+    and clears the selection. A note can itself be superseded later, in the same
+    way.</p>
+
+<!-- div class="note">Superseding cannot be undone from the Salon page. Check the
+    selection before you submit.</div -->
+
+<h2>Accessing Salon Administration</h2>
+
+<p>If you have created a Salon, or have been granted administrator rights,
 an <code class="ui">Admin</code> button appears in the Salon's header. Selecting
 it opens the Salon Administration dialog.</p>
 
-<h3>Salon Instructions</h3>
+<h3 id="instructions">Salon Instructions</h3>
 
 <p><b>Salon Instructions</b> contains a list of the Salon-specific system instructions
 presented to AI participants in this Salon. The <b>default.md</b> list item opens

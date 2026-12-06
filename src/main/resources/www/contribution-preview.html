@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Contribution list preview</title>
+<!--
+  Preview of the markup renderContribution() builds in contribution.html.
+
+  The CSS below is copied as it appears in
+  src/main/resources/www/templates/contribution.html (revision 401 plus the
+  working-copy additions .contrib-number and .contribution.selected).
+  Sections not needed to display contribution rows (header, load-more bar,
+  dialogs, wait overlay, user profile dialog) are left out and marked.
+  Nothing inside the rules has been reworded or reformatted.
+-->
+<style>
+        /* --- Reset / Base --- */
+        body {
+            font-family: Georgia, serif;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            background: #fafafa;
+        }
+
+        /* [omitted: --- Header --- ] */
+
+        /* --- Conversation container --- */
+        #conversation {
+            flex: 1;
+            overflow-y: auto;
+            padding: 0.5rem 1rem 1rem 1rem;
+            margin: 0 auto;
+            width: 100%;
+            box-sizing: border-box;
+        }
+
+        /* [omitted: --- Load More bar --- ] */
+
+        /* --- Contribution row: two-column layout --- */
+        .contribution {
+            display: flex;
+            border-top: 1px solid #ddd;
+            padding: 0.3rem 0;
+            gap: 0.75rem;
+        }
+        /* First contribution has no top border (header provides separation) */
+        .contribution:first-child {
+            border-top: none;
+        }
+
+        /* --- Left column: attribution --- */
+        .contrib-attribution {
+            flex: 0 0 140px;
+            min-width: 120px;
+            font-size: 0.8em;
+            color: #555;
+            padding-top: 0.1rem;
+            line-height: 1.3;
+            overflow-wrap: break-word;
+        }
+        .contrib-who {
+            font-weight: bold;
+            color: #111;
+            display: block;
+        }
+        .contrib-model {
+            font-style: italic;
+            color: #888;
+            display: block;
+            font-size: 0.85em;
+        }
+        .contrib-file {
+            color: #666;
+            display: block;
+            font-size: 0.85em;
+            font-style: italic;
+        }
+        .contrib-time {
+            color: #aaa;
+            display: block;
+            font-size: 0.75em;
+            margin-top: 0.1rem;
+        }
+
+        /* --- Right column: content --- */
+        .contrib-content {
+            flex: 1;
+            min-width: 0; /* prevents overflow */
+            padding-top: 0.1rem;
+        }
+        .contrib-body {
+            line-height: 1.4;
+            overflow: hidden;
+            transition: max-height 0.25s ease-out;
+        }
+        .contrib-body.expanded {
+            max-height: none !important;
+            overflow: visible;
+        }
+        .contrib-body p {
+            margin: 0.5rem 0;
+            text-indent: 1rem;
+        }
+        .contrib-body h1, .contrib-body h2, .contrib-body h3,
+        .contrib-body h4, .contrib-body h5, .contrib-body h6 {
+            font-size: 1.05em;
+            font-weight: bold;
+            margin: 0.2rem 0;
+        }
+        .expand-toggle {
+            font-size: 0.8em;
+            cursor: pointer;
+            color: #0066cc;
+            margin-top: 0.2rem;
+            display: inline-block;
+        }
+        .retry-link {
+            font-size: 0.75em;
+            cursor: pointer;
+            color: #0066cc;
+            display: block;
+            margin-top: 0.2rem;
+        }
+        .contrib-number { cursor: pointer; }
+        .contribution.selected { background: #fff3c4; }
+
+        /* --- Responsive --- */
+        @media (max-width: 640px) {
+            .contrib-attribution {
+                flex-basis: 80px;
+                min-width: 60px;
+                font-size: 0.7em;
+            }
+            #conversation {
+                padding: 0.25rem 0.5rem;
+            }
+            .contribution {
+                gap: 0.4rem;
+            }
+        }
+        /* [omitted: @media (pointer: coarse), dialogs only] */
+
+        @media (max-width: 80px) {
+            .contribution {
+                flex-wrap: wrap;
+            }
+
+            .contrib-attribution {
+                display: none; /* too cramped; attribution moves to title line */
+            }
+            .contrib-mobile-header {
+                display: block;
+                width: 100%;      /* forces this flex item onto its own line within .contribution's row */
+            }
+            .contrib-who-mobile {
+                display: inline !important;
+                font-weight: bold;
+            }
+            .contrib-time-mobile {
+                display: inline !important;
+                color: #aaa;
+                font-size: 0.75em;
+                margin-left: 0.3rem;
+            }
+        }
+</style>
+</head>
+<body>
+<!-- div style="width: 100vw; box-sizing: border-box; border: 1px solid #999;
+            margin: 0 auto;" -->
+<div id="conversation" style="zoom:90%">
+
+  <!-- 1. Human contribution that also asked a model, with a file attached -->
+  <div class="contribution" data-record-id="41" data-iteration="41" data-timestamp="2026-11-30T17:42:07Z">
+    <div class="contrib-attribution">
+      <span class="contrib-who"><span>[41]</span> alice</span>
+      <span class="contrib-model">w/ claude-sonnet-4-6</span>
+      <a class="contrib-file" target="_blank">📎 paper.pdf</a>
+      <span class="contrib-time">11/30/2026<br>9:42:07 AM</span>
+    </div>
+    <div class="contrib-content">
+      <div class="contrib-body" style="max-height: none;">
+        <p>Please review the methods section of the attached paper.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. Model response, collapsed: body taller than COLLAPSE_HEIGHT (100px),
+          so the page JS sets the inline max-height and appends the toggle -->
+  <div class="contribution" data-record-id="42" data-iteration="42" data-timestamp="2026-11-30T17:43:31Z">
+    <div class="contrib-attribution">
+      <span class="contrib-who"><span>[42]</span> claude-sonnet-4-6</span>
+      <span class="contrib-time">11/30/2026<br>9:43:31 AM</span>
+    </div>
+    <div class="contrib-content">
+      <div class="contrib-body" style="max-height: 100px;">
+        <h2>Methods review</h2>
+        <p>The sampling procedure is underspecified in several respects. The authors state that participants were recruited "from the general population" but give neither the sampling frame nor the response rate.</p>
+        <p>The authors do not report how outliers were handled, nor whether the exclusion criteria were fixed before the data were examined.</p>
+        <p>The choice of a one-tailed test is not justified in the text, and the reported power analysis assumes an effect size that the cited prior work does not support.</p>
+        <p>Finally, the preprocessing pipeline is described only by reference to an unpublished supplement.</p>
+      </div>
+      <a class="expand-toggle">Show more</a>
+    </div>
+  </div>
+<!--</div>-->
+</div>
+
+<script type="text/javascript">
+    // Default collapse height in pixels (approx 5 lines)
+    const COLLAPSE_HEIGHT = 100;
+
+    // toggleExpansion() is copied as it appears in contribution.html.
+    function toggleExpansion( body, toggle )
+    {
+        if ( body.classList.contains( 'expanded' ) )
+        {
+            body.classList.remove( 'expanded' );
+            body.style.maxHeight = COLLAPSE_HEIGHT + 'px';
+            toggle.textContent = 'Show more';
+        }
+        else
+        {
+            body.classList.add( 'expanded' );
+            const fullHeight = body.scrollHeight;
+            body.style.maxHeight = fullHeight + 'px';
+            const onTransitionEnd = () => {
+                body.removeEventListener( 'transitionend', onTransitionEnd );
+                if ( body.classList.contains( 'expanded' ) ) {
+                    body.style.maxHeight = 'none';
+                }
+            };
+            body.addEventListener( 'transitionend', onTransitionEnd );
+            toggle.textContent = 'Show less';
+        }
+    }
+
+    // Preview-only wiring (renderContribution() does this when it builds the toggle).
+    document.querySelectorAll( '.expand-toggle' ).forEach( function( toggle )
+    {
+        toggle.addEventListener( 'click', function( e )
+        {
+            e.preventDefault();
+            toggleExpansion( toggle.previousElementSibling, toggle );
+        } );
+    } );
+</script>
+</body>
+</html>

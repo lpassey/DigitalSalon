@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Registering a Tool Class</title>
+  <style>
+    body {
+      font-family: Georgia, serif;
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 1.5rem 1.5rem 4rem 1.5rem;
+      color: #222;
+    }
+    p.subtitle {
+      font-style: italic;
+      color: #555;
+      margin-top: 0;
+      margin-bottom: 1.5rem;
+    }
+    h2 {
+      border-bottom: 2px solid #333;
+      padding-bottom: 0.25rem;
+      margin-top: 2.5rem;
+    }
+    p { line-height: 1.5; }
+    code {
+      font-family: "Courier New", monospace;
+      background: #eee;
+      padding: 0.05rem 0.35rem;
+      border-radius: 3px;
+      font-size: 0.95em;
+    }
+    pre {
+      font-family: "Courier New", monospace;
+      background: #eee;
+      padding: 0.75rem 1rem;
+      border-radius: 4px;
+      overflow-x: auto;
+      font-size: 0.9em;
+      line-height: 1.4;
+    }
+    .note {
+      background: #fff8e1;
+      border-left: 3px solid #e6b800;
+      padding: 0.6rem 1rem;
+      margin: 1rem 0;
+      font-size: 0.95em;
+    }
+  </style>
+</head>
+<body>
+
+<h1>Registering a Tool Class</h1>
+<p class="subtitle">How to make a <code>McpToolInstance</code> subclass available to the Master Control Program.</p>
+
+<h2 id="running">Running the registrar</h2>
+
+<p>To make a <code>McpToolInstance</code> subclass available to the Master Control
+Program, run <code>ToolRegistrar</code> against it from the command line, in the
+  same directory that contains DigitalSalon.jar and the <code>tools</code>
+  subdirectory:</p>
+
+<pre>java -cp DigitalSalon.jar:. tools.ToolRegistrar \
+  &lt;fully.qualified.ClassName&gt; --data-dir=&lt;data directory&gt; [--params=&lt;classparams&gt;]</pre>
+
+  or on Windows:
+
+<pre>java -cp DigitalSalon.jar;. tools.ToolRegistrar \
+  &lt;fully.qualified.ClassName&gt; --data-dir=&lt;data directory&gt; [--params=&lt;classparams&gt;]</pre>
+
+<p><code>&lt;fully.qualified.ClassName&gt;</code> is a required argument —
+the specified class must extend <code>McpToolInstance</code> and have a public
+  no-arg constructor.</p>
+
+<p><code>--data-dir=&lt;dir&gt;</code> is required and identifies where
+  <code>tool.db</code> exists. It is the same directory as contains the
+participant.db file, and must be the same as that specified by the
+  <code>-Ddata-dir</code> system property used to launch the digitalsalon
+service.</p>
+
+<p><code>--params=&lt;classparams&gt;</code> is optional and defaults to none.
+  It is used for instance parameters unique to this tool instance, such as
+  an apiKey or Docker container. Most tool classes don't need this argument.</p>
+
+<h2 id="reregistering">Re-registering after a change</h2>
+
+<p>Re-running registration for a class you've already registered is safe and
+expected — do it after any change to that class's <code>getTools()</code>,
+<code>getDisplayName()</code>, or <code>getDescription()</code>. It's a full
+replacement of that class's tool set: the definitions associated with the
+replaced class are removed, and the replacement tool definitions are added.</p>
+
+<p>Each tool name is appended with its record ID when presented to a model,
+which means that multiple tool classes may possess the same named tool.</p>
+
+<p>Re-registered tools may still have classes loaded by the Java Virtual
+Machine. Restarting the digitalsalon service is recommended whenever a tool
+is registered.</p>
+
+<h2 id="results">Success and failure</h2>
+
+<p>On success, ToolRegistrar prints <code>Registered &lt;className&gt; (&lt;n&gt; tools)</code>.
+On failure — the class can't be found or instantiated, doesn't extend
+<code>McpToolInstance</code>, or a database error occurs — it prints
+<code>FATAL: &lt;message&gt;</code> and exits nonzero; no partial registration is
+left in an ambiguous state you need to clean up by hand.</p>
+
+</body>
+</html>

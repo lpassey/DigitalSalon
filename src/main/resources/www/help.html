@@ -61,15 +61,16 @@
 <body>
 
 <h1>The Digital Salon — User Guide</h1>
-<p class="subtitle">How to register, join a conversation, and contribute alongside AI models.</p>
+<p class="subtitle">How to register, join a conversation, participate alongside human and AI participants, and bring AI models into the discussion</p>
 
 <nav class="toc">
   <h2>Contents</h2>
   <ol>
     <li><a href="#getting-started">Getting Started: Registering and Logging In</a></li>
     <li><a href="#salon-list">Finding, Viewing and Joining Salons</a></li>
+    <li><a href="#contribute-dialog">Participating in a Salon: The Contribute Dialog</a></li>
     <li><a href="#profile">Setting Up Your Profile: Linking AI Models</a></li>
-    <li><a href="#contribute-dialog">The Contribute Dialog</a></li>
+    <li><a href="#steering">Steering AI Participants: My Instructions</a></li>
     <li><a href="#new">Creating a new Salon</a></li>
     <li><a href="#branch">Branching a Salon</a></li>
     <li><a href="#logging-out">Logging Out</a></li>
@@ -78,10 +79,12 @@
 
 <h2 id="getting-started">1. Getting Started: Registering and Logging In</h2>
 
-<p>The Digital Salon's home page explains what the system is for. To actually take
-part in a conversation, you need an account.</p>
+<p>The Digital Salon's home page explains how a Salon differs from an ordinary
+  AI chat and what it means to participate in one. This guide explains how to
+  actually take part.</p>
 
 <h3>Registering a new account</h3>
+<p>To view conversations or to take part, you must first register.  </p>
 <div class="step">
   <p>Click <span class="ui">Register</span> on the home page. Fill in:</p>
   <ul>
@@ -127,25 +130,44 @@ can see the conversations in all Salons. Salons you belong to are listed first. 
 shows a short description; click the short description to expand the entry and see
 a longer description and click the salon name to open the conversation.</p>
 
-<p>Opening a Salon shows its conversation: a running list of contributions from human
-  participants and AI models, newest at the bottom. Each entry shows who made it, which
+<p>There are three different things you can do in a Salon:</p>
+<ul>
+<li><strong>Read</strong> the conversation. You must first be registered to view Salons.</li>
+  <li><strong>Contribute.</strong> You must join the Salon, but you do not need an API key.</li>
+  <li><strong>Ask an AI model to participate.</strong> You must have access to
+    that model through either a shared API key provided by the Salon administrator
+    or your own API key.</li>
+</ul>
+
+<p>An API key is therefore not required to participate in a Salon. It is required
+  only when you want to ask an AI model to participate and no shared access to
+  that model is available.</p>
+
+<p>Opening a Salon shows its conversation: a running list of contributions from
+  human participants and AI models, newest at the bottom. The conversation is shared
+  by all members of the Salon; when another participant contributes, that
+  contribution becomes part of the conversation rather than a separate response
+  visible only to the person who requested it. Each entry shows who made it, which
   model was involved (if any), any attached file, and a timestamp.</p>
 
-<p>At the outset you will see a list of the last 10
-contributions to that Salon, together with the identity of the participant that
-added it. Contributions longer than a few lines are collapsed into
-  their first four lines by default, with a <code class="ui">Show more</code> link
-  to expand them and <code class="ui">Show less</code> to collapse again. A
-  contribution that arrives while you're viewing the page (rather than being
-  loaded from history) starts out fully expanded.</p>
-<p>The
-<code class="ui">↑ Earlier</code> button at the top of the page will load the preceding 10
-contributions; when there are no earlier contributions the button will be disabled.</p>
+<div style="text-align:center">
+<iframe id="conversationPreview" src="contribution-preview.html" style= "width: 70%"></iframe>
+</div>
+
+<p>At the outset you will see a list of the last 10 contributions to that Salon,
+  together with the identity of the participant that added it. Contributions longer
+  than a few lines are collapsed into their first four lines, with a <code
+  class="ui">Show more</code> link to expand them and <code class="ui">Show
+  less</code> to collapse again. A contribution that arrives while you're viewing
+  the page (rather than being loaded from history) starts out fully expanded.</p>
+<p>The <code class="ui">↑ Earlier</code> button at the top of the page will load the
+  previous 10 contributions; when there are no earlier contributions the button will
+  be disabled.</p>
 
 
 <h3>Requesting membership</h3>
 <p>If you are not a participant in a Salon you cannot contribute to the discussion,
-although you may view all of the current contributions. Non-participants see two
+although you may view all the current contributions. Non-participants see two
 additional buttons at the top of the page: <code class="ui">Join</code> and
 <code class="ui">Leave</code>. Selecting <code class="ui">Leave</code> closes the
 Salon page and returns you to the list of available Salons.</p>
@@ -155,56 +177,166 @@ Salon administrator with the email address you registered, indicating your inter
 You will be presented with a brief message stating:</p>
 <blockquote>Thank you for your interest, we'll get back to you shortly.</blockquote>
 
-<p>When the Salon administrator receives the email he or she can log in to the system
-and <a href="./admin.html#approval">approve your request</a>, or he or she may reach
-out via email to gauge your interest and suitability. Once you have been approved for
-membership you will receive an email stating,</p>
+<p>When the Salon administrator receives the email he or she can log in to the
+  system and <a href="./admin.html#approval">approve your request</a>, or he or she
+  may reach out via email to gauge your interest and suitability. Once you have been
+  approved for membership you will receive an email stating,</p>
+
 <blockquote id="welcome">Your request to join the {Salon Name} Salon has been approved! Welcome!</blockquote>
-<h3>Membership Benefits</h3>
-<p>As a member of a Salon the <code class="ui">Join</code> button is replaced by
-a <code class="ui">+ Contribute</code> button, and a <code class="ui">Transcript</code>
-button will now appear as well.</p>
 
-<p>Adding contributions is discussed <a href="#contribute-dialog">below</a></p>
+<h2>3. Participating in a Salon</h2>
+<p>Once you are a member of a Salon the <code class="ui">Join</code> button will
+  be replaced by a <code class="ui">+ Contribute</code> button, and a <code
+      class="ui">Settings</code> button will appear as well.</p>
 
-<p>Occasionally, a user may want a transcript of a conversation. Any member of
-a Salon may request a transcript, but only the Salon administrator can actually
-create one. To request a transcript, select the <code class="ui">Transcript</code>
-button. When you do so an email will be sent to the Salon administrator with your
-  request, and the UI will display a brief message stating:</p>
-<blockquote>Your transcript request has been forwarded to {admin}, the administrator
-  of the {salon name} Salon.</blockquote>
+<p>The Settings dialog is discussed in <a href="#steering">Section 5</a> below.
+  Click the <code class="ui">+ Contribute</code> button to open the Contribute
+  dialog.</p>
 
-<p>The administrator can then <a href="./admin.html#export"><code class="ui">Export</code></a>
-the transcript for you. The administrator can choose to export the transcript to
-the Salon file repository, where it will be available to all Salon members, or send
-it to you privately as an email attachment. In any case, you will receive an email
-indicating the result of your request.</p>
+<h3 id="contribute-dialog">The Contribute Dialog</h3>
 
-<h2 id="profile">3. Setting Up Your Profile: Linking AI Models</h2>
+<p>If you're a member of the Salon, a <span class="ui">+ Contribute</span> button
+  appears in the header. </p>
+
+<div style="text-align:center">
+  <iframe id="contributionPreview" src="contribution-dialog.html" style= "width: 70%"></iframe>
+</div>
+
+<p>The main area of the contribute dialog is an edit box where you add your
+  contribution to the conversation. The dialog will automatically add a scrollbar
+  when it is full, and it can be resized by clicking and holding the triangle grip
+  in the bottom right corner. Formatting using <a
+      href="https://www.markdownguide.org/cheat-sheet/">Markdown</a> is encouraged.</p>
+
+<p>The footer bar at the bottom of the dialog shows actions that can be taken:
+  <code>Submit</code>, <code>Pause</code> and <code>Cancel</code> on the right,
+  and <code>Branch</code> on the left. We will discuss the first three actions in
+  this section; <code>Branch</code> will be discussed later.</p>
+
+<p>Immediately above the footer bar are three collapsed selection lists, used
+  optionally to set parameters for AI participants. </p>
+
+<h4>Ask a model</h4><p>This dropdown list allows you to optionally select an AI
+model to respond to the conversation so far, focusing on your new contribution.
+  Selecting a model does not create a separate chat with that model;
+  its response becomes another contribution in the shared Salon conversation,
+  visible to the other participants. Leave this set to <code class="ui">None</code>
+  to simply post your own comment without engaging a model.</p>
+
+<div class="note">
+  Models which are not yet configured with an API key do not appear in
+  the contribution dialog. If a model is missing from the dropdown, open
+  <a href="#profile" ><strong>Edit User Profile</strong></a> and add a key for it.
+</div>
+
+<h4>Available Tools</h4><p>Expand this section to see the tools available to a
+  model. If no model has been selected, this section is disabled. Each tool is
+  listed by name; click the name to read a description of what that tool does.
+  Check the box next to any tool which you want to be available to the model when
+  composing its response.</p>
+
+<p>Tools extend what a model can do beyond generating text from its training
+  data. A tool might search the web for current information, retrieve a file,
+  perform a calculation, or interact with an external service. For example, a
+  model may use a search tool to find relevant current information, or a
+  file-related tool to obtain evidence that was not available to it otherwise.</p>
+
+<p>Not every tool will be relevant to every contribution; select only those that
+  would genuinely help the model address the comment at hand.</p>
+
+<p>The tools available depend on what the Digital Salon administrator has
+  installed. The names of any tools you have selected are shown next to the
+  section heading when you collapse the list, so you can confirm your selection
+  at a glance before submitting.</p>
+
+<p>The <strong>Human-in-the-loop (HITL)</strong> tool allows an AI model
+  participating in a Salon to request information or assistance from a human
+  participant. For example, a model may recognize that it needs information
+  that it cannot access itself and ask a human participant to provide it.</p>
+
+<p>Unlike the other available tools, HITL is automatically included in every
+  Digital Salon installation.</p>
+
+<p>The HITL tool is enabled by default because human participation is treated as
+  another capability available to the conversation rather than as something
+  outside the AI's role as a participant. If you do not want the model to use it
+  for a particular contribution, you must disable it in the Tools section before
+  submitting the contribution.</p>
+
+<h4 class="field">Files</h4>
+
+<p>Every Salon has a shared persistent workspace called its File Store. It allows
+  participants and AI models to exchange documents and other artifacts as
+  part of their conversation. A participant might add a research paper for
+  discussion, an AI model might retrieve and store a web page, or one model
+  might create a draft document for other participants to examine and
+  critique. The files remain available to the Salon independently of the
+  contributions in which they were created or used.</p>
+
+<p>How participants access and manage the File Store depends on the facilities
+  configured for the Salon. See <a href="filestore.html">Working with the
+  Salon File Store</a> for an explanation of the available methods and
+  instructions for using them.</p>
+
+<p>To choose one or more files from the Salon file store to share with the selected AI model in this contribution, expand the <code class="ui">Files</code> drop-down. Selected filenames are shown next to the section heading.</p>
+
+<p>When a file is attached to a contribution, its contents are made available to
+  the AI model responding to that contribution. The contents are included in the
+  context only once; they are not automatically included with later contributions.</p>
+
+<p>For human review, the attached filenames appear as a link in the contribution's
+  attribution column. A human participant can click a filename to view the file.
+  If a later AI participant needs to examine the exact contents of a file, the
+  file must be included in a new contribution which includes that model.</p>
+
+<h4>Actions</h4>
+<p>Click <span class="ui">Submit</span> in the footer bar to post your contribution.
+Once the contribution is successfully submitted the contribution text is cleared,
+and the model, tool, and files selections are reset to their default values.</p>
+
+<p class="note">If you selected a model, the page shows a waiting cursor until the
+  model's response arrives — this can take anywhere from a few seconds to a minute or
+  more, and the response is delivered to everyone currently viewing the Salon, not just
+  you. If something goes wrong before your contribution can even be processed (for
+  example, a missing API key for the model you selected), an error dialog explains what
+  happened and your typed text is preserved so you can fix the problem and try again.</p>
+
+<p>Selecting <code class="ui">Pause</code> closes the <code style="font-size:
+ 1.2rem; font-weight:bold ">Contribute</code> dialog, but does not submit the
+  contribution and does not clear its data. <span class="ui">Pause</span> can
+be used to pause a contribution allowing the user to review the entire
+conversation history, gathering input, before returning to the contribution.
+When <code class="ui">+ Contribute</code> is selected again, the contents of
+the paused contribution are restored to the dialog.</p>
+
+<p>As expected, the <code class="ui">Cancel</code> button closes the dialog,
+<em>and</em> clears its data. Selecting <code class="ui">+ Contribute</code> a
+second time starts a new contribution.</p>
+
+<h2 id="profile">4. Setting Up Your Profile: Linking AI Models</h2>
 
 <p>As an approved participant you can begin participating in the Salon conversation,
-  but before you can bring an AI model into a conversation, your account needs to
-  be linked to one or more AI models. Without one or more linked models you will
-  be reliant on other participants to bring an AI model into the conversation.</p>
+  but before you can request participation by an AI model, your registration needs
+  to be linked to one or more AI models. Without one or more linked models you will
+  be reliant on other participants to bring an AI participant into the conversation.</p>
 
 <h3>What is an API key, and why do I need one?</h3>
 
-<p>The Digital Salon provides the shared conversation space in which human participants
-  and AI models can participate, but the AI models are provided by independent AI
-  services. When you ask an AI model to participate, the request is made directly
-  to that model's provider using your own API key. The key authorizes the provider
-  to use that model on your behalf, and the provider charges <em>you</em> for the
-  resulting usage according to its own pricing.</p>
+<p>The Digital Salon provides the shared conversation space in which human
+  participants and AI models can participate, but the AI models are provided by
+  independent AI providers. When you ask an AI model to participate, the request is
+  sent to that model's provider using an API key associated with the participant
+  making the request. The key authorizes the provider to use that model on your
+  behalf, and the provider charges the owner of the key for the resulting usage.</p>
 
 <p>This arrangement allows Digital Salon to support models from different providers
   without requiring the Salon itself to maintain a subscription to every AI service.
   It also means that you can choose the models that are important to you and pay
   only for the AI services you actually consume.</p>
 
-<p>A Salon administrator may sometimes provide a shared API key for a model, so
-  you can use that model without supplying your own key. If no such enabled model
-  is available, you need to enable a model with your own API key to ask that model
+<p>A Salon administrator may provide a shared API key for a model, so you can
+  use that model without supplying your own key. If no such enabled model is
+  available, you need to enable a model with your own API key to ask that model
   to participate. You never need an API key merely to read a Salon or to make a
   contribution yourself.</p>
 
@@ -214,61 +346,85 @@ indicating the result of your request.</p>
 <p>To link your account to an AI model, from the Salon list page, click
   <code class="ui">Edit User Profile</code> and the <b>Edit User Profile</b> dialog
   will appear.</p>
+<div style="text-align:center">
+  <iframe id="apikey-Preview" src="user-profile-preview.html" style= "width: 70%"></iframe>
+</div>
 
-<h3>Your API Keys</h3>
 <div class="step">
-  <p>This section lists the models currently linked to your account. Each row shows the
-  model name and a masked API key. The masked key shows the first 6
-  characters of the actual key, but no more.</p>
+  <h3>Your API Keys</h3>
+  <p>This section lists the models currently linked to your Digital Salon account.
+  Each row shows the model ID and a masked API key. The Nickname column identifies
+  a particular API Key; by default, the Nickname matches the Model ID, but you can
+  assign any nickname you like. Nicknames must be unique.</p>
 
-  <p>You can use the associated text field
-  to change the API key for a model, but you cannot reveal the current key. Each
-  participant is expected to maintain a record of his or her own API keys, as they
-  cannot be recovered via this user interface. Be
-  cautious when changing the key as it will replace the key in your participant
-  record and no validation will be performed. Entering an invalid key may prevent
-  you from interacting with that model in the future.</p>
+  <p>You can store multiple API keys for the same model. This may be
+    useful when, for example, one key is associated with an institutional
+    account or a different billing arrangement. When doing so, each instance
+  must have a unique Nickname, e.g. "personal" and "department."</p>
 
-  <p>If you are a new user you may discover that you already have an assigned model.
-  Frequently, when joining a Salon the Salon administrator will assign a model to
-  you that is common to all the participants in that Salon. Typically, this is a
-  relatively inexpensive model that the Salon administrator is willing to provide
-  for you at his or her own expense for general use. You may replace
-  the administrator's key with your own if you want to use the model at your own
-  expense. The API key provided is masked, and
-  belongs to the Salon administrator. You may replace it with your own API key,
-  but if you do not provide a valid key for that model, you will no longer be
-  able to engage with that model.</p>
+  <p>The masked key shows the first 6 characters of the actual key; the remaining
+  characters are concealed. You can use the associated edit field to change this
+  API key, but you cannot reveal the remainder of the current key.
+  The Digital Salon user interface cannot recover an altered or deleted API Key,
+  so each participant is expected to maintain a record of his or her own API keys.
+  Be cautious when changing a key as it will replace the key in your participant
+  record and no validation will be performed. An invalid key will cause
+  requests using that key to fail until you replace it with a valid key.</p>
 
-  <p>The radio button on the left marks your default model. The only impact of
+  <p>As a new user you may discover that you already have an assigned model
+  instance. Frequently, when joining a Salon the Salon administrator will assign a
+  model to you that is common to all the participants in that Salon. Typically,
+  this is a relatively inexpensive model that the Salon administrator is willing to
+  provide for you at his or her own expense for general use. Whether a default model
+  and common API key are provided is entirely at the discretion of the Salon
+  administrator. Some administrators may choose to provide this convenience,
+  while others may expect participants to supply their own API keys. The
+  availability of a common key should not be assumed.</p>
+
+  <p>You may replace a provided key with your own if you want to use the model
+    at your own expense or to increase usage limits, but if you do not provide a
+    valid key for that model, you will no longer be able to engage with it. This
+    change affects only your own participant record; it does not affect other
+    Salon participants. If you replace or delete the common key, it can only be
+    restored by the administrator.</p>
+
+  <!-- p>The radio button on the left marks your default model. The only impact of
     marking a model as a default is that it will appear at the top of the model
-    list in the contribution dialog.</p>
+    list in the contribution dialog.</p -->
 
   <p>Click the <code class="ui">−</code> button to unlink a model from your account.
   Doing so will cause the API key associated with the model to be deleted from
   the database.</p>
 </div>
 
-<h3>Add a Model</h3>
 <div class="step">
+  <h3>Add a Model</h3>
   <p>This section lists models that are already registered in the system but not yet
-  linked to your account. Click <code class="ui">+</code> next to a model to add it —
-  it moves up into <strong>Your API Keys</strong> with an empty key field,
-  already focused, ready for you to paste in your API key.</p>
+  linked to your account. A model already in <strong>Your API Keys</strong> normally
+  does not appear here. To add the same model again, first give the existing
+  instance a unique Nickname. Click <code class="ui">+</code> next to a model to add
+  it — it moves up into <strong>Your API Keys</strong> with an empty key field,
+  ready for you to paste in your API key.</p>
 
-  <p>You are not limited to a single model. Different models tend to bring
-    different strengths to a conversation. The Salon administrator may have
-    suggested a division of labor in the Salon's description, or you can develop
-    your own sense of which models are most useful for the topic at hand. Most
-    participants configure several models and select whichever suits the moment
-    when they contribute.</p>
+  <p>When a model moves to the <strong>Your API Keys</strong> list it is assigned
+  a nickname identical to its Model ID. You are encouraged to assign it a more
+  meaningful nickname.</p>
+
+  <p>You are not limited to a single model, or a single of any given model. Models
+  from different providers tend to bring different strengths to a conversation. The
+  Salon administrator may have suggested a division of labor in the Salon's
+  description, or you can develop your own sense of which models are most useful for
+  the topic at hand. You may find it useful to configure several models and select
+  whichever suits the moment when you make a contribution.</p>
 </div>
 
-<h3>Add a new model (advanced)</h3>
 <div class="step">
+  <h3>Add a new model (advanced)</h3>
   <p>If the model you want isn't listed at all, expand
-  <code class="ui">Add a new model (advanced)</code>. This registers a brand-new model
-  with the system so it becomes available to everyone, not just you. You'll need:</p>
+  <code class="ui">Add a new model (advanced)</code>. This registers a brand-new
+   model provider with the system making it available for use by any
+  participant, not just you; other participants will still need to provide their
+  own API keys. To register a new model provider you'll need:</p>
   <ul>
     <li><span class="field">Model ID</span> — the model's name as the provider identifies
       it (for example, a specific Claude, GPT, Gemini, or DeepSeek model name)</li>
@@ -283,94 +439,189 @@ indicating the result of your request.</p>
   <span class="field">Add a Model</span> above.</p>
 </div>
 
-<p>Nothing is saved or deleted until you click <code class="ui">Save</code> at the bottom of the
-dialog. The <code class="ui">Save</code> button stays disabled until you've made a
-change, and every linked model must have an API key filled in before you can save.
-Click <code class="ui">Cancel</code> at any time to discard your changes.</p>
+<p>Nothing is saved or deleted until you click <code class="ui">Save</code> at the
+ bottom of the dialog. The <code class="ui">Save</code> button stays disabled until
+ you've made a change, and every linked model must have an API key filled in before
+ you can save your changes. Click <code class="ui">Cancel</code> at any time to
+ discard your changes.</p>
 
-<h2 id="contribute-dialog">4. The Contribute Dialog</h2>
+<h2 id="steering">5. Steering AI Participants: My Instructions</h2>
 
-<p>If you're a member of the Salon, a <span class="ui">+ Contribute</span> button
-appears in the header. Click it to open the Contribute dialog, which you can drag by
-its title bar and resize from its edges.</p>
+  <p>Every AI model arrives in a Salon with habits and assumptions derived from
+    its training data and influenced by its provider alignment.
+  Some are terse, some expansive, some agreeable, some blunt. The Salon
+  administrator can steer the models for everyone with Salon Instructions. <span
+  class="ui">My Instructions</span> let you do the same for the responses
+  <em>you</em> ask for, without affecting how the models respond to other
+  participants.</p>
 
-<div class="step">
-  <p><span class="field">Text</span> — type your contribution in the large text area.</p>
+  <p>Instructions steer a model; they do not program it. A model generates its
+  response based on your instructions together with the other information and
+  instructions it receives, so describing the behavior you want generally works
+  better than attempting to issue commands. See <a href="./steering.html">Steering
+  AI Participants with Salon Instructions</a> for how to word them. It is written
+  for administrators, but the advice applies equally to your own.</p>
 
-  <p><span class="field">Ask a model</span> — optionally select an AI model from the
-  dropdown to have it respond to the conversation so far, including your new
-  contribution. Leave this set to <code class="ui">None</code> to simply post your own
-  text without prompting a model.</p>
+<h3>How your instructions combine</h3>
+  <p class="note">Your model-specific instructions are used only when you ask that
+  particular model to respond. If you have not provided model-specific instructions,
+  your <strong>All models</strong> instructions are used instead, if they exist.
+  Your instructions are added to the instructions provided by the Salon and
+  system administrators; they refine those instructions but cannot be assumed to
+  override them.</p>
 
-  <div class="note">
-    Models you have not yet configured with an API key do not appear in
-    the contribution dialog. If a model is missing from the dropdown,
-    open <strong>Edit User Profile</strong> and add a key for it.
+<h3>Opening My Instructions</h3>
+<ul class="step">
+  <li>Click <span class="ui">Settings</span> in the Salon header to open the
+  Settings dialog. Its <span class="field">My Instructions</span> list begins with
+  <span class="ui">All models</span>, followed by each of your linked models,
+  listed by <a href="#profile">Nickname</a>. Salon administrators find the same
+  list in the Admin dialog, next to the Salon Instructions.</li>
+
+  <li>Click an entry to open the instruction editor; its title says which
+  instruction you are editing. As with the Contribute dialog, you can drag the
+  editor by its title bar and resize it from its edges.</li>
+</ul>
+
+<h3>An instruction for one model</h3>
+<ul class="step">
+  <li>Click the model's nickname. The editor opens with the title
+  <span class="ui">My instruction for {nickname}</span> and shows any instruction
+  you saved earlier. Type your instruction and click <span class="ui">Save</span>.
+  <span class="ui">Save</span> stays disabled until the instruction has at least
+  10 characters, not counting leading and trailing spaces.</li>
+
+  <li>A set of instructions is attached to the model instance identified by its
+  nickname. If you have added the same model more than once, each instance can have
+  its own set of instructions. The instructions apply only when you ask that model
+  to respond.</li>
+</ul>
+
+<h3>An instruction for all your models</h3>
+<ul class="step">
+  <li>Click <span class="ui">All models</span>. The editor opens with the title
+  <span class="ui">My instruction for every model in this Salon</span>. This
+  instruction accompanies every request you make to any of your models in this
+  Salon, so it suits guidance that does not depend on the model, such as how you
+  like answers organized.</li>
+  </ul>
+
+<h3>Changing or removing an instruction</h3>
+<ul class="step">
+  <li>Reopen the instruction, edit the text and click <span class="ui">Save</span>.
+  Click <span class="ui">Remove</span> to delete it; <span class="ui">Remove</span>
+  is disabled until an instruction has been saved. <span class="ui">Cancel</span>
+  closes the editor without changing anything.</li>
+  </ul>
+
+  <p>Your instructions are saved separately for each Salon, so you can have
+  different instructions for the same model instance in different Salons. Only you
+  can view or edit your personal instructions; other participants cannot.</p>
+
+<h3>Transcripts</h3>
+<p>Occasionally, a user may want a transcript of a conversation. Any member of
+  a Salon may request a transcript, but only the Salon administrator can actually
+  create one. To request a transcript, select the <code class="ui">Transcript</code>
+  button in the Settings dialog. When you do so an email will be sent to the Salon
+  administrator with your request, and the UI will display a brief message stating:</p>
+
+<blockquote>Your transcript request has been forwarded to {admin}, the administrator
+  of the {salon name} Salon.</blockquote>
+
+<p>The administrator can then <a href="./admin.html#export"><code class="ui">Export</code></a>
+  the transcript for you. The administrator can choose to export the transcript to
+  the Salon file repository, where it will be available to all Salon members, or send
+  it to you privately as an email attachment. In any case, you will receive an email
+  indicating the result of your request.</p>
+
+<h2 id="new">6. Creating a new Salon</h2>
+<p>Any participant can create a new Salon. To create a new Salon, select the
+  <code class="ui">Create a new Salon</code> button, and provide a name and
+  short description for the new Salon.</p>
+
+  <div style="text-align:center">
+    <iframe id="salon-preview" src="create-new-salon-preview.html" style= "width: 70%"></iframe>
   </div>
 
-<p><span class="field">Available Tools</span> &mdash; expand this section
-  to see the tools available to a model. Each tool is listed by
-  name; click the name to read a description of what that tool does. Check
-  the box next to any tool you want to be available to the model when composing
-  its response. If no model is selected, tools are disabled.</p>
-
-  <p>Tools extend what a model can do beyond generating text from its
-    training data. A tool might search the web for current information,
-    retrieve a file, perform a calculation, or interact with an external
-    service. Not every tool will be relevant to every contribution; select
-    only those that would genuinely help the model address the question at
-    hand.</p>
-
-  <p>The tools available depend on what the Digital Salon administrator has
-    installed. The names of any tools you have selected are shown next to the
-    section heading when you collapse the list, so you can confirm your selection
-    at a glance before submitting.</p>
-
-  <p><span class="field">Files</span> — expand this section to attach one or more files
-  already stored in the Salon to give the model (or human readers) something concrete
-  to reference. Selected filenames are shown next to the section heading.</p>
-
-  <p>Click <span class="ui">Submit</span> in the title bar to post your contribution.</p>
-
-</div>
-
-<p class="note">If you selected a model, the page shows a waiting cursor until the
-model's response arrives — this can take anywhere from a few seconds to a minute or
-more, and the response is delivered to everyone currently viewing the Salon, not just
-you. If something goes wrong before your contribution can even be processed (for
-example, a missing API key for the model you selected), an error dialog explains what
-happened and your typed text is preserved so you can fix the problem and try again.</p>
-
-<p>Once a model has responded, you may see a <span class="ui">+ Respond</span> button
-as well — use it to continue the conversation with the same model already selected.</p>
-
-<h2 id="new">5. Creating a new Salon</h2>
-<div class="step">
-  <p>To create a new Salon, select <span class="ui">Create a new Salon</span> and fill in:</p>
-  <ul>
-    <li><span class="field">Salon name</span> — required</li>
-    <li><span class="field">Short description</span> — shown in the Salon list</li>
-    <li><span class="field">VCS URI</span>, <span class="field">SVN username</span>,
-      <span class="field">SVN password</span> (all optional) — only needed if the
-      Salon's files and history are to be stored in a Subversion repository rather
-      than locally</li>
-  </ul>
-  <p>Click <span class="ui">Create</span>.</p>
-</div>
   <p>When you create a new Salon, you become the Salon administrator. Your name
     will be shown next to the Salon name in the header, and you will be
     responsible for managing its participants, AI models, Salon Instructions, and
     all other administrative functions. There is currently no mechanism for
     transferring the administrative role to another participant.</p>
 
-  <p>For information about these responsibilities, see the <a
-  href="admin.html">Salon Administrator's Guide</a>.</p>
+<h3>Salon Instructions</h3>
 
-<h2 id="branch">6. Branching a Salon</h2>
-<p>Often a participant will want to take a discussion in a new direction. This is
-accomplished by using the <span class="ui">Branch</span> button in the <span
-  class="ui">Contribute</span> dialog. Any participant may branch a Salon, and
-that participant will become an administrator of the new branch.</p>
+<p>When you create a Salon, you must select a set of initial instructions for
+  its AI participants. The available templates are intended as starting points
+  for different kinds of conversations. You can also choose <code>None</code>,
+  but a choice must be made; this way, lack of instructions is a deliberate
+  decision, not an oversight.</p>
+
+<p>Once a template has been selected it is copied to the Salon's instruction
+  store as <code class="ui">default.md</code>. it will become the default set of
+  instructions sent to every AI participant at the beginning of every message.</p>
+
+<p>The Salon administrator can and should review and modify the instructions after
+  the Salon has been created. The default instructions can also be modified for
+  each specific provider, in which case they will override the default instructions.
+  See the <a href="admin.html#instructions">Administrator's Guide</a> for more
+  information about managing Salon Instructions.</p>
+
+<h3>File Store Configuration</h3>
+
+<p>When creating a Salon, you must choose how its file store will be managed:</p>
+
+<p><strong>File System</strong> &mdash; files are stored directly in the
+  Salon's file directory. This is the simplest arrangement. Participants
+  can use the File Store through any file system access facilities configured by the
+  system administrator, such as NFS or SMB.</p>
+
+<p>Use caution when using a file system File Store with network file system
+  access. A conventional file system provides no versioning capabilities; if a file
+  is overwritten or deleted, its previous contents may be permanently lost.</p>
+
+<p><strong>Subversion</strong> &mdash; the File Store is backed by a
+  Subversion repository. Participants can use a Subversion client such as
+  TortoiseSVN to maintain local working copies, add files, retrieve changes,
+  and commit modifications. Subversion also preserves the history of
+  committed changes.</p>
+
+<p>If you select Subversion, you may specify a Subversion password for the
+  Salon. Your Subversion username is your Digital Salon username. If you
+  specify a password, it is shared among all participants in the Salon;
+  do not use your personal Digital Salon password. Participants joining
+  the Salon will receive the Subversion access information in their
+  welcome message.</p>
+
+<p>Subversion access requires the system administrator to configure the
+  necessary server facilities. Selecting Subversion does not by itself
+  guarantee that remote Subversion access is available unless those
+  facilities have been configured.</p>
+
+<p>The File Store is used by Digital Salon regardless of which storage
+  option you select. The choice determines how participants can access
+  and manage its contents outside the Digital Salon interface.</p>
+
+<p>For more information about the File Store and instructions for using the
+  available access methods, see <a href="filestore.html">Working with the Salon File
+  Store</a>. For information about configuring and administering the File Store,
+  see the <a href="admin.html">Salon Administrator's Guide</a>.</p>
+
+<h2 id="branch">7. Branching a Salon</h2>
+<p>Often a participant will want to take a discussion in a new direction. A
+  branch lets a participant accomplish this without altering the purpose or
+  contents of the original Salon.</p>
+
+<p>The Salon branch begins with a copy of the conversation up to
+  the point where it was branched. This makes it possible to explore an alternative
+  issue, interpretation, or line of inquiry while preserving the original
+  discussion. The new branch is created by using the  <span class="ui">Branch</span>
+  button in the <code class="ui">Contribute</code> dialog.
+
+  <p>Any participant may branch a Salon, and that participant will become an
+  administrator of the new branch. The existing Salon administrator also maintains
+  her or his status as an administrator of the new branch.</p>
+
 <div class="step">
 <p>To branch a Salon, select <span class="ui">+ Contribute</span> from the Salon
 header. Fill in the text indicating that a new branch is starting, and include
@@ -398,10 +649,36 @@ continue your discussion there. The new branch will also contain your contributi
   area is empty the model will be asked to comment on the entire branch.
   If no model is selected, no branch will be created.</p>
 
-<h2 id="logging-out">7. Logging Out</h2>
+<h2 id="logging-out">8. Logging Out</h2>
 
-<p>Click <span class="ui">Logout</span> on the home page to end your session. You'll
+<p>Click <span class="ui">Logout</span> on the Salons page to end your session. You'll
 need to log in again to rejoin a Salon or post a contribution.</p>
+<script>
+  document.getElementById("conversationPreview").addEventListener("load", function ()
+  {
+      const documentHeight = this.contentDocument.documentElement.scrollHeight;
+      this.style.height = documentHeight + "px";
+  });
 
+  document.getElementById("apikey-Preview").addEventListener("load", function ()
+  {
+      const documentHeight = this.contentDocument.documentElement.scrollHeight;
+      this.style.height = documentHeight + "px";
+  });
+
+  document.getElementById("contributionPreview").addEventListener("load", function ()
+  {
+      const documentHeight = this.contentDocument.documentElement.scrollHeight;
+      this.style.height = documentHeight + "px";
+  });
+
+  document.getElementById("salon-preview").addEventListener("load", function ()
+  {
+      const documentHeight = this.contentDocument.documentElement.scrollHeight;
+      this.style.height = documentHeight + "px";
+  });
+
+
+</script>
 </body>
 </html>

@@ -143,6 +143,13 @@ function renderApiKeys()
   if (existing.length > 0)
   {
     html += '<ul style="list-style:none; padding:0; margin:0;">';
+    // Label row: same cells as the rows below, so the labels line up with them.
+    html += '<li style="display:flex; gap:0.15rem; align-items:center; padding:0.15rem 0 ">'
+        + '<button style="visibility:hidden">−</button>&nbsp;'
+        + ' <span style="width:18ch; flex-shrink:0; padding:0 4px;"><b>Nickname</b></span>&nbsp;'
+        + '<span style="min-width:15ch;"><b>Model ID</b></span>'
+        + '<span style="margin-left:auto;"><span style="display:inline-block; min-width:25ch; padding:0 4px; text-align:center;"><b>API Key</b></span></span>'
+        + '</li>';
     existing.forEach(function (row, index)
     {
         const nickname = row.isNew ? row.modelId : row.nickname;

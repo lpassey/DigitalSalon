@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Create a New Salon &mdash; preview</title>
+    <style>
+
+        .dialog div {
+          margin-bottom: 0.750rem;
+        }
+
+        .dialog input:not([type="radio"]):not([type="checkbox"]), .dialog textarea {
+          width: 100%;
+          box-sizing: border-box;
+          margin-top: 0.25rem;
+        }
+
+        .dialog label {
+          font-weight: bold;
+        }
+
+        #new-salon-dialog {
+            padding: 0;
+            resize: both;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+        }
+        #new-salon-titlebar {
+            background: #eee;
+            padding: 0.3rem 0.75rem;
+            cursor: move;
+            user-select: none;
+            flex-shrink: 0;
+            font-weight: bold;
+            margin-bottom: 0;
+        }
+        #new-salon-form {
+            flex: 1;
+            overflow-y: auto;
+            padding: 0.75rem 1.5rem 0rem 1.5rem;
+            box-sizing: border-box;
+        }
+
+        #salon-short-desc {
+          min-width: 100%;
+          max-width: 100%;
+          height: 4rem;
+          min-height: 4rem;
+          max-height: 4rem;
+        }
+
+        body { margin: 0; }
+        #new-salon-dialog
+        {
+            box-sizing: border-box;
+            background: #fff;
+            min-width: 100%;
+            max-width: 100%;
+        }
+    </style>
+</head>
+<body>
+<div class="dialog" id="new-salon-dialog">
+    <div id="new-salon-titlebar">Create a New Salon</div>
+    <div id="new-salon-form" onsubmit="return false">
+        <div>
+            <label for="salon-name">Salon name</label>
+            <input id="salon-name" name="salon_name" type="text" readonly value="Morphogenesis Review">
+        </div>
+        <div>
+            <label for="salon-short-desc">Short description</label><br/> <textarea
+            id="salon-short-desc" name="short_description" rows="3" readonly
+            style="width: 100%; box-sizing: border-box; resize: both;">Adversarial peer review of a draft paper on morphogenesis.</textarea>
+        </div>
+        <div>
+            <label>Salon Instructions:&nbsp;</label>
+            <button type="button" id="salon-instructions-btn">
+                 <span id="salon-instructions-btn-label">peer-review.md</span>
+            </button>
+        </div>
+        <div>
+            <h4 style="margin: 0 0 0.5rem 0;">File Store:</h4>
+            <label class="file-store-choice"><input type="radio" name="file_store_type" value="filesystem"> File System</label>
+            <label class="file-store-choice"><input type="radio" name="file_store_type" value="subversion" checked> Subversion</label>
+        </div>
+        <div id="file-store-password-panel">
+            <div>
+                <label for="salon-vcs-password">Password <span id="salon-password-optional">(optional)</span></label>
+                <input id="salon-vcs-password" name="vcs_password" >
+            </div>
+        </div>
+
+        <div>
+            <button type="submit" id="new-salon-create-btn">Create</button>
+            <button type="button">
+                Cancel
+            </button>
+        </div>
+    </div>
+</div>
+
+<script>
+    // Preview only: the radio buttons show and hide the Password panel, as
+    // updateFileStoreFields() does in salons.js, and clear the field.
+    document.querySelectorAll( 'input[name="file_store_type"]' ).forEach( function( radio )
+    {
+        radio.addEventListener( 'change', function()
+        {
+            document.getElementById( 'file-store-password-panel' ).hidden =
+                'subversion' !== document.querySelector( 'input[name="file_store_type"]:checked' ).value;
+            document.getElementById( 'salon-vcs-password' ).value = '';
+        } );
+    } );
+
+    const dialogBox = document.getElementById( 'new-salon-dialog' );
+    dialogBox.style.minHeight = dialogBox.style.maxHeight = dialogBox.offsetHeight + 'px';
+</script>
+</body>
+</html>

@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Edit User Profile preview</title>
+
+    <style>
+        /* --- Reset / Base --- */
+        body {
+            font-family: Georgia, serif;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+        }
+
+        div#api-key-dialog div { margin-bottom: 0.75rem; }
+        div#api-key-dialog input, dialog#api-key-dialog textarea {
+            width: 100%;
+            box-sizing: border-box;
+            margin-top: 0.25rem;
+        }
+        div#api-key-dialog label { font-weight: bold; }
+        div#api-key-dialog { position: static; width: 100%; max-width: 640px; box-sizing: border-box; }
+
+        /* Saved-key rows: header and data rows share one set of columns. */
+        .pv-row {
+            display: grid;
+            grid-template-columns: 1.6rem 12ch minmax(0, 1fr) minmax(0, 1.6fr);
+            gap: 0.35rem;
+            align-items: center;
+            padding: 0.15rem 0;
+        }
+        .pv-head b { padding: 0 4px; }
+        .pv-head b:nth-child(3) { padding: 0; }
+        .pv-row textarea { margin: 0; resize: none; overflow: hidden; }
+        .pv-row button, #available-models button { width: 1.6rem; padding: 1px 0; }
+    </style>
+</head>
+
+<body>
+<div style="zoom:0.85">
+    <div id="api-key-dialog" style="padding: 1rem;" >
+        <h2>Edit User Profile</h2>
+        <div id="api-key-list">
+            <h3>Your API Keys</h3>
+            <ul style="list-style:none; padding:0; margin:0;">
+                <li class="pv-row pv-head"><span></span><b>Nickname</b><b>Model ID</b><b>API Key</b>
+                </li>
+                <li class="pv-row">
+                    <button>−</button>
+                    <textarea rows="1" spellcheck="false" readonly>claude</textarea><span
+                    style="font-size:0.80em;">(claude-sonnet-4-6)</span><textarea rows="1"
+                        spellcheck="false" readonly>sk-ant-EXAMPLE-0001</textarea>
+                </li>
+                <li class="pv-row">
+                    <button>−</button>
+                    <textarea rows="1" spellcheck="false" readonly>gemini</textarea><span
+                    style="font-size:0.80em;">(gemini-2.5-flash)</span><textarea rows="1"
+                        spellcheck="false" readonly>AIza-EXAMPLE-0002</textarea>
+                </li>
+            </ul>
+        </div>
+        <hr style="margin: 1rem 0;">
+        <div id="available-models">
+            <h3>Add a Model Key</h3>
+            <ul style="list-style:none; padding:0; margin:0;">
+                <li style="display:flex; gap:0.5rem; align-items:center; padding:0.25rem 0; justify-content:flex-start;">
+                    <button>+</button>
+                    <span style="min-width:150px;">gemini-2.5-pro</span></li>
+                <li style="display:flex; gap:0.5rem; align-items:center; padding:0.25rem 0; justify-content:flex-start;">
+                    <button>+</button>
+                    <span style="min-width:150px;">deepseek-v4-pro</span></li>
+            </ul>
+        </div>
+        <hr style="margin: 1rem 0;">
+        <details>
+            <summary style="cursor:pointer; font-weight:bold;">Add a new model (advanced)</summary>
+            <form id="add-model-form" style="margin-top:0.5rem;">
+                <div><label>Model ID <input name="model_id" type="text" size="30"></label></div>
+                <div><label>Client class<br/> <select name="client_class">
+                    <option value="">-- Select --</option>
+                    <option>ChatCompletionsClient</option>
+                    <option>ClaudeClient</option>
+                    <option>DeepSeekClient</option>
+                    <option>GeminiClient</option>
+                    <option>OpenAIClient</option>
+                    <option>OpenAIChatClient</option>
+                </select> </label>
+                </div>
+
+                <div><label>Endpoint <input name="endpoint" type="text" size="40"></label></div>
+                <div><label>Files endpoint (optional) <input name="files_endpoint" type="text"
+                                                             size="40"> </label></div>
+                <div style="margin-top:0.5rem;">
+                    <button id="add-model-btn" type="submit" disabled>Add Model</button>
+                    <button type="button">Clear</button>
+                </div>
+            </form>
+        </details>
+        <div style="margin-top:1rem; display:flex; gap:1rem; justify-content:flex-end;">
+            <button id="save-btn" disabled>Save</button>
+            <button>Close</button>
+        </div>
+    </div>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Contribution dialog preview</title>
+
+    <style>
+        body { margin: 0; }
+
+        #contribute-dialog
+        {
+            padding: 0;
+            resize: both;
+            overflow: hidden;
+            border-radius: 4px;
+            display: flex;
+            height: 14rem; min-height: 14rem; max-height: 14rem;
+            flex-direction: column;
+            min-width: 100%; max-width: 100%;
+        }
+
+        #contrib-titlebar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: #eee;
+            padding: 0.3rem 1.5rem 0.3rem 0.75rem;
+            cursor: move;
+            user-select: none;
+            flex-shrink: 0;
+        }
+        #contrib-titlebar span { font-weight: bold; }
+        #contrib-titlebar button {
+            background: none;
+            border: 1px solid #999;
+            color: #333;
+            cursor: pointer;
+            padding: 0.1rem 0.5rem;
+            border-radius: 2px;
+        }
+        #contrib-titlebar button:hover { background: #ddd; }
+        #contrib-close:hover { background: #c00 !important; color: white !important; }
+
+        #contribute-dialog form
+        {
+            display: flex;
+            flex-direction: column;
+            flex: 1;
+            min-height: 0;
+        }
+
+        #contrib-utterance {
+            flex: 1;
+            padding: 0.5rem 1rem 0 1rem;
+            overflow-y: auto;
+            min-height: 0;
+        }
+        .selector-panel {
+            display: flex;
+            gap: 1rem;
+            padding: 0.5rem 1rem;
+            border-top: 1px solid #ccc;
+            flex-shrink: 0;
+            flex-wrap: wrap;
+            background: #f9f9f9;
+            margin-top: auto;
+        }
+        .selector-panel > div {
+            flex: 1;
+            min-width: 120px;
+        }
+        #tool-list label:has(input:disabled)
+        {
+            color: #999;
+        }
+        .selector-panel > div:has( #model-select )
+        {
+            flex-grow: 0.2;
+        }
+        .selector-panel > div:has( #tool-details )
+        {
+            flex-grow: 0.35;
+        }
+        .selector-panel > div:has( #file-details )
+        {
+            flex-grow: 0.45;
+        }
+        #contribute-dialog { position: static; margin: 0 auto; }
+    </style>
+</head>
+<body>
+
+<div id="contribute-dialog">
+    <form>
+        <div id="contrib-utterance">Please
+            review the methods section of the attached paper, and tell me
+            whether the sampling procedure supports the authors' conclusions.<br/><br/></div>
+
+        <div class="selector-panel">
+            <div>
+                <label for="model-select">Ask a model</label>
+                <select id="model-select" name="model_id" style="width:100%; margin-top:0.25rem;">
+                <option value="">None</option>
+                <option value="claude" selected>claude</option>
+                <option value="gemini">gemini</option>
+            </select>
+            </div>
+            <div>
+                <details id="tool-details">
+                    <summary style="cursor:pointer; font-weight:bold;">Available Tools<span
+                        id="selected-tools" style="font-weight:normal; font-size: 80%"></span>
+                    </summary>
+                    <div style="margin-top:0.5rem;">
+                        <label style='display:block;'>
+                            <details>
+                                <summary>
+                                    <input type='checkbox' name='tool_names' value='-1'
+                                           data-display-name='Web Search'/>Web Search
+                                </summary>
+                                <span style='color:black !important'>&nbsp;-&nbsp;Search the web for current information.</span>
+                            </details>
+                        </label> <label style='display:block;'>
+                        <details>
+                            <summary>
+                                <input type='checkbox' name='tool_names'
+                                       data-display-name='Read File' data-preselected='false'
+                                       />Read File
+                            </summary>
+                            <span style='color:black !important'>&nbsp;-&nbsp;Read the text content of a file from the Salon repository</span>
+                        </details>
+                    </label> <label style='display:block;'>
+                        <details>
+                            <summary>
+                                <input type='checkbox' name='tool_names'
+                                       data-display-name='Request Human Assistance'
+                                       data-preselected='True' checked/>Request Human Assistance
+                            </summary>
+                            <span style='color:black !important'>&nbsp;-&nbsp;Send a request by email to the
+                                Salon's human participants. </span>
+                        </details>
+                    </label>
+
+                    </div>
+                </details>
+            </div>
+            <div>
+                <details id="file-details">
+                    <summary style="cursor:pointer; font-weight:bold;">
+                        Files <span id="file-selection-label"
+                                    style="font-weight:normal">(paper.pdf)</span>
+                    </summary>
+                    <div id="file-list" style="margin-top:0.5rem;"><label
+                        title="2026-11-30T17:40:12Z, 482113 bytes"><input type="checkbox"
+                            name="file_names" value="paper.pdf" checked>
+                        paper.pdf</label><br/><label title="2026-11-30T17:41:03Z, 2048 bytes"><input
+                        type="checkbox" name="file_names" value="reviewer-notes.md">
+                        reviewer-notes.md</label></div>
+                </details>
+            </div>
+        </div>
+    </form>
+    <div id="contrib-titlebar">
+        <div style="display:flex; gap:0.5rem; align-items:center;">
+            <span>Contribute</span>
+            <button type="button" id="contrib-branch">Branch</button>
+        </div>
+            <div style="display:flex; gap:0.5rem; align-items:center;">
+                <button type="button">Submit</button>
+                <button type="button">Pause</button>
+                <button type="button" id="contrib-close">Cancel</button>
+            </div>
+    </div>
+</div>
+
+</body>
+</html>
