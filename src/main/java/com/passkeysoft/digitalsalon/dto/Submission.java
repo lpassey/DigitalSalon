@@ -66,7 +66,13 @@ public class Submission
     public final String customInstruction;
 
     public final List<Integer> toolIds;
-
+    
+    /**
+     * Record ids of the contributions this contribution supersedes. Empty
+     * for an ordinary contribution.
+     */
+    public List<Integer> supersededIds = List.of();
+    
     /**
      * Constructs a PendingSubmission with all parameters.
      *

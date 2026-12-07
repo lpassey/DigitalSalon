@@ -74,13 +74,22 @@ public class Acknowledgement
     public final String failureReason;
 
     /**
+     * Position of this contribution in the collapsed conversation, counting
+     * only displayed (non-tool) contributions. Used by the client for
+     * ordering; contribution_record_id is the label and dedup key.
+     * Valid only until the next supersession, which triggers a reload.
+     */
+
+    public final int displayPosition;
+
+    /**
      * Constructs an Acknowledgement from the given contribution.
      *
      * @param contribution    the ContributionRecord
      * @param displayName          the authoring participant's display name
      * @param salonId              the ID of the Salon
      */
-    public Acknowledgement(String salonId, String displayName, ContributionRecord contribution )
+    public Acknowledgement(String salonId, String displayName, int displayPosition, ContributionRecord contribution )
             throws IOException
     {
         StringBuilder content     = new StringBuilder();
@@ -90,6 +99,7 @@ public class Acknowledgement
         this.contributionRecordId = contribution.contributionId;
         this.participantId        = contribution.participantId;
         this.displayName          = displayName;
+        this.displayPosition      = displayPosition;
         this.timestamp            = contribution.timestamp;
         this.salonId              = salonId;
         this.modelParticipantId   = contribution.modelId;

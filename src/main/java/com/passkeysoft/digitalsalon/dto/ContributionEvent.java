@@ -48,6 +48,14 @@ public class ContributionEvent
     public final String failure_reason;
 
     /**
+     * Position of this contribution in the collapsed conversation, counting
+     * only displayed (non-tool) contributions. Used by the client for
+     * ordering; contribution_record_id is the label and dedup key.
+     * Valid only until the next supersession, which triggers a reload.
+     */
+    public final int display_position;
+
+    /**
      * Constructs a ContributionEvent from the given parameters.
      *
      * @param contributionRecordId the database record_id
@@ -57,6 +65,7 @@ public class ContributionEvent
      * @param modelId              model ID for AI contributions, or null
      */
     public ContributionEvent( int    contributionRecordId,
+            int iteration,
             String displayName,
             long   timestamp,
             String fullContent,
@@ -65,6 +74,7 @@ public class ContributionEvent
             String failureReason)
     {
         this.contribution_record_id = contributionRecordId;
+        this.display_position = iteration;
         this.display_name           = displayName;
         this.timestamp              = timestamp;
         this.full_content           = fullContent;
