@@ -137,7 +137,7 @@ public class ParticipantManager
      * {@code recordId} but not otherwise used. Updates are performed via
      * {@link #executeUpdate} directly.</p>
      */
-    private static class ParticipantModelRecord extends Record<ParticipantModelRecord>
+    public static class ParticipantModelRecord extends Record<ParticipantModelRecord>
     {
         public int  participantId;
         public int  modelId;
@@ -169,12 +169,13 @@ public class ParticipantManager
         {
             return """
                     CREATE TABLE IF NOT EXISTS participant_models (
+                        record_id      INTEGER PRIMARY KEY AUTOINCREMENT,
                         participant_id INTEGER NOT NULL,
                         model_id       INTEGER NOT NULL,
                         nickname       TEXT    NOT NULL DEFAULT '',
                         api_key        TEXT    NOT NULL,
                         is_default     INTEGER NOT NULL DEFAULT 0,
-                        PRIMARY KEY ( participant_id, nickname )
+                        UNIQUE ( participant_id, nickname )
                     )
                     """;
         }
@@ -218,6 +219,7 @@ public class ParticipantManager
                 throws SQLException
         {
             ParticipantModelRecord record = new ParticipantModelRecord( programDataDirectory );
+            record.recordId        = resultSet.getInt(    "record_id" );
             record.participantId   = resultSet.getInt(   "participant_id" );
             record.modelId         = resultSet.getInt(    "model_id" );
             record.nickname        = resultSet.getString( "nickname" );
@@ -236,7 +238,7 @@ public class ParticipantManager
      * @param apiKey        the API key (encryption TBD)
      * @throws SQLException if the insert fails
      */
-    private void insertParticipantModel( int participantId, int modelId, String nickname,
+    private int insertParticipantModel( int participantId, int modelId, String nickname,
             String apiKey )
             throws SQLException
     {
@@ -247,6 +249,7 @@ public class ParticipantManager
         record.encryptedApiKey = apiKey;   // TODO: encrypt before storing
         record.isDefault       = false;
         record.save();
+        return record.getRecordId();
     }
 
     /**
@@ -270,7 +273,7 @@ public class ParticipantManager
      * @throws SQLException if any database operation fails or if {@code modelId}
      *                      is not found in the models registry
      */
-    public void addParticipantModel( int participantId, String modelName, String nickname,
+    public int addParticipantModel( int participantId, String modelName, String nickname,
             String apiKey, boolean setAsDefault )
             throws SQLException
     {
@@ -281,9 +284,12 @@ public class ParticipantManager
                     "addParticipantModel: model_name '"
                    + modelName + "' is not registered in the models table" );
         }
-        insertParticipantModel( participantId, model.modelId, nickname, apiKey );
+        if (null == nickname || nickname.isBlank())
+            nickname = model.modelName;
+        int id = insertParticipantModel( participantId, model.modelId, nickname, apiKey );
         if (setAsDefault)
             setParticipantModelDefault( participantId, model.modelId, nickname );
+        return id;
     }
 
     /**
@@ -419,6 +425,17 @@ public boolean renameParticipantModelKey( int participantId,
         return nicknames;
     }
 
+    public int getParticipantModelId( int participantId, String nickname )
+            throws SQLException
+    {
+        ParticipantModelRecord dao = new ParticipantModelRecord( programDataDirectory );
+        List<ParticipantModelRecord> rows = dao.findWhere(
+                "SELECT * FROM participant_models "
+                        + " WHERE participant_id = ? AND nickname = ?"
+                , participantId, nickname );
+        return rows.isEmpty() ? 0 : rows.getFirst().getRecordId();
+    }
+
     // Inner class for the model key list
     public static class ModelKeyRecord
     {
@@ -439,7 +456,7 @@ public boolean renameParticipantModelKey( int participantId,
     {
         ParticipantModelRecord dao = new ParticipantModelRecord(programDataDirectory);
         List<ParticipantModelRecord> rows = dao.findWhere(
-                "SELECT pm.participant_id, pm.model_id, pm.nickname, pm.api_key, pm.is_default "
+                "SELECT pm.record_id, pm.participant_id, pm.model_id, pm.nickname, pm.api_key, pm.is_default "
                         + "FROM participant_models pm "
                         + "WHERE pm.participant_id = ? "
                         + "ORDER BY pm.is_default DESC, pm.model_id",
@@ -474,7 +491,7 @@ public boolean renameParticipantModelKey( int participantId,
      * {@code modelName} already exists, no insert is performed and
      * the existing model recordId is returned.
      *
-     * If an AI participant record with the {@code }modelName} as the
+     * If an AI participant record with the {@code modelName} as the
      * participant_id, that participant is used to create the new model
      * record, otherwise a new participant record is created for the model
      * first. The participant_id is the modelName itself (not sanitized).</p>
@@ -553,7 +570,7 @@ public boolean renameParticipantModelKey( int participantId,
      * file (e.g. {@code ClaudeClient.md}) and {@code default.md}.</p>
      *
      * <p>Passing {@code null} clears the column, restoring the class-name /
-     * default fallback behaviour for this model.</p>
+     * default fallback behavior for this model.</p>
      *
      * @param modelId             the {@code participant_id} of the model to
      *                            update; must exist in the {@code models} table
@@ -673,7 +690,7 @@ public boolean renameParticipantModelKey( int participantId,
             for ( ModelRecord row : dao.findAll() )
                 classNames.add( row.clientClass );
         }
-        catch (SQLException ignore) { /* any sql exceptions just returns an empty list. */ }
+        catch (SQLException ignore) { /* any SQL exceptions just returns an empty list. */ }
         return new ArrayList<>( classNames );
     }
 
@@ -718,7 +735,7 @@ public boolean renameParticipantModelKey( int participantId,
      *   <li>Inserts a new row into {@code participants}.</li>
      * </ol>
      *
-     * @param participantName The unique user name for this participant
+     * @param participantName The unique username for this participant
      * @param password      The login password for this user, stored unencrypted
      * @param displayName   the human-readable display name
      * @param email         the email address used for authentication
@@ -815,15 +832,6 @@ public boolean renameParticipantModelKey( int participantId,
 
     /**
      * Deletes a participant record outright.
-     *
-     * <p>Used by {@code AuthController.handlePostRegister()} to roll back a
-     * just-created human participant when the registration confirmation
-     * email is confirmed undeliverable ({@code SendFailedException} with no
-     * valid sent addresses) — the registration email exists precisely to
-     * establish that the registrant has a reachable online presence, so a
-     * definitively bad address means the registration itself is invalid.
-     * Not used for any other purpose: an established participant with a
-     * working email is never deleted through this path.</p>
      *
      * @param participantId the {@code record_id} of the participant to remove
      * @return {@code true} if a row was found and deleted;
@@ -1086,8 +1094,18 @@ public boolean renameParticipantModelKey( int participantId,
         {
             ParticipantRecord dao = new ParticipantRecord( programDataDirectory );
             Optional<ParticipantRecord> participant = dao.findById( participantId );
-            return new VcsUser( participant.get().displayName, vcsUsername, vcsPassword );
+
+            return new VcsUser( participant.isPresent() ? participant.get().displayName : "display_name",
+                    vcsUsername, vcsPassword );
         }
+    }
+
+    public ParticipantRecord getParticipant( int participantId )
+            throws SQLException
+    {
+        ParticipantRecord dao = new ParticipantRecord( programDataDirectory );
+        Optional<ParticipantRecord> participant = dao.findById( participantId );
+        return participant.orElse( null );
     }
 
     /**
@@ -1104,7 +1122,7 @@ public boolean renameParticipantModelKey( int participantId,
     {
         public final ModelRecord modelInfo;
 
-        /**
+        /* *
          * The AIClient implementation to use, as a string token matching
          * the value stored in the {@code models} table
          * (e.g. {@code "ClaudeClient"}). String rather than enum so that
@@ -1114,14 +1132,14 @@ public boolean renameParticipantModelKey( int participantId,
 
 //        public final String modelName;
 
-        /**
+        /* *
          * The provider API endpoint URL. May be the AIClient's hardcoded
          * default, or an override stored in the models table for proxy or
          * routing configurations.
          */
 //        public final String endpoint;
 
-        /**
+        /* *
          * The provider endpoint for remote file storage systems. May be null.
          */
 //        public final String filesEndpoint;
@@ -1135,10 +1153,6 @@ public boolean renameParticipantModelKey( int participantId,
 
         InvocationContext(ModelRecord modelInfo, String apiKey )
         {
-//            this.clientClass = clientClass;
-//            this.modelName   = modelName;
-//            this.endpoint    = endpoint;
-//            this.filesEndpoint = filesEndpoint;
             this.modelInfo = modelInfo;
             this.apiKey    = apiKey;
         }
@@ -1615,6 +1629,184 @@ public boolean renameParticipantModelKey( int participantId,
         return sb.toString();
     }
 
+    //=================================================
+    // TABLE participant_instructions
+    //=================================================
+    /**
+     * Data holder and DAO for the {@code participant_instructions} table.
+     *
+     * <p>Each row names the file holding one participant's personal
+     * instruction for one Salon. When {@code participantModelId} is 0 the
+     * instruction applies to every model the participant prompts in that
+     * Salon; otherwise it applies only to the {@code participant_models}
+     * row with that {@code record_id}. The file is in the Salon's
+     * {@code instructions} directory; {@code fileName} holds only its name.</p>
+     */
+    public static class ParticipantInstructionsRecord extends Record<ParticipantInstructionsRecord>
+    {
+        public String salonId;
+        public int    participantId;
+        public int    participantModelId;   // 0 = all of the participant's models in this Salon
+        public String fileName;
+
+        final Path programDataDirectory;
+
+        ParticipantInstructionsRecord( Path programDataDirectory )
+        {
+            this.programDataDirectory = programDataDirectory;
+        }
+
+        @Override
+        protected Path getDatabasePath()
+        {
+            return programDataDirectory.resolve( "participant.db" );
+        }
+
+        @Override
+        protected String getTableName()
+        {
+            return "participant_instructions";
+        }
+
+        @Override
+        protected String getCreateTableSql()
+        {
+            return """
+                    CREATE TABLE IF NOT EXISTS participant_instructions (
+                        record_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                        participant_id       INTEGER NOT NULL,
+                        participant_model_id INTEGER NOT NULL DEFAULT 0,
+                        salon_id             TEXT    NOT NULL,
+                        file_name            TEXT    NOT NULL,
+                        UNIQUE ( participant_id, participant_model_id, salon_id ),
+                        FOREIGN KEY ( participant_id )
+                            REFERENCES participants( record_id )
+                    )
+                    """;
+        }
+
+        @Override
+        protected String getInsertSql()
+        {
+            return """
+                    INSERT INTO participant_instructions
+                        ( participant_id, participant_model_id, salon_id, file_name)
+                    VALUES (?, ?, ?, ?)
+                    """;
+        }
+
+        @Override
+        protected void hydrateInsertStatement( PreparedStatement statement )
+                throws SQLException
+        {
+            statement.setInt(    1, participantId );
+            statement.setInt(    2, participantModelId );
+            statement.setString( 3, salonId );
+            statement.setString( 4, fileName );
+        }
+
+        @Override
+        protected String getUpdateSql()
+        {
+            // Mutable field: file_name only.
+            // The key columns (salon_id, participant_id, participant_model_id) never change.
+            return """
+                    UPDATE participant_instructions
+                    SET file_name = ?
+                    WHERE record_id = ?
+                    """;
+        }
+
+        @Override
+        protected void hydrateUpdateStatement( PreparedStatement statement )
+                throws SQLException
+        {
+            statement.setString( 1, fileName );
+            statement.setInt(    2, recordId );
+        }
+
+        @Override
+        protected ParticipantInstructionsRecord mapRow( ResultSet resultSet )
+                throws SQLException
+        {
+            ParticipantInstructionsRecord record = new ParticipantInstructionsRecord( programDataDirectory );
+            record.recordId           = resultSet.getInt(    "record_id" );
+            record.participantModelId = resultSet.getInt(    "participant_model_id" );
+            record.participantId      = resultSet.getInt(    "participant_id" );
+            record.salonId            = resultSet.getString( "salon_id" );
+            record.fileName           = resultSet.getString( "file_name" );
+            return record;
+        }
+    }
+
+    public List<ParticipantInstructionsRecord> getUserInstructions( int participantId, String salonId )
+            throws SQLException
+    {
+        ParticipantInstructionsRecord dao = new ParticipantInstructionsRecord( programDataDirectory );
+        List<ParticipantInstructionsRecord> filenames = dao.findWhere(
+                "SELECT * FROM participant_instructions" +
+                        " WHERE salon_id = ? AND participant_id = ?"
+                        + " ORDER BY participant_model_id ASC",
+                salonId, participantId );
+        return filenames;
+    }
+
+    public ParticipantInstructionsRecord getUserInstruction( int participantId, String salonId, String nickname )
+            throws SQLException
+    {
+        ParticipantModelRecord model = findParticipantModel( participantId, nickname );
+        if (null == model)
+            return null;
+        ParticipantInstructionsRecord pidao = new ParticipantInstructionsRecord( programDataDirectory );
+        List<ParticipantInstructionsRecord> filenames = pidao.findWhere(
+                "SELECT * FROM participant_instructions"
+                  + " WHERE salon_id = ? AND participant_id = ? AND participant_model_id = ?"
+                , salonId, participantId, model.getRecordId() );
+        if (filenames.isEmpty())
+            return null;
+        return filenames.getFirst();
+    }
+
+    public ParticipantModelRecord findParticipantModel( int participantId, String nickname )
+            throws SQLException
+    {
+        ParticipantModelRecord dao = new ParticipantModelRecord( programDataDirectory );
+        List<ParticipantModelRecord> rows = dao.findWhere(
+                "SELECT * FROM participant_models WHERE participant_id = ? AND nickname = ?",
+                participantId, nickname );
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    /**
+     * Writes an instruction file into the test Salon's instructions directory and
+     * inserts a participant_instructions row naming it. The file always goes into
+     * the test Salon's directory, even when {@code salonId} names another Salon, so
+     * that a lookup ignoring the Salon would find it.
+     */
+    public int addUserInstruction( int participantId, int participantModelId,
+            String salonId, String fileName )
+            throws SQLException
+    {
+        ParticipantInstructionsRecord dao = new ParticipantInstructionsRecord( programDataDirectory );
+        dao.participantId = participantId;
+        dao.participantModelId = participantModelId;
+        dao.salonId = salonId;
+        dao.fileName = fileName;
+        dao.save();
+        return dao.getRecordId();
+    }
+
+    public boolean removeUserInstruction( int recordId )
+            throws SQLException
+    {
+        ParticipantInstructionsRecord dao = new ParticipantInstructionsRecord( programDataDirectory );
+        return dao.executeUpdate(
+                "DELETE FROM participant_instructions"
+                        + " WHERE record_id = ? ",
+                recordId ) > 0;
+    }
+
+
     // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
     // =========================================================================
@@ -1674,6 +1866,7 @@ public boolean renameParticipantModelKey( int participantId,
         new ModelRecord( programDataDirectory ).ensureTableExists();
         new ParticipantModelRecord( programDataDirectory ).ensureTableExists();
         new SalonParticipantRecord( programDataDirectory ).ensureTableExists();
+        new ParticipantInstructionsRecord( programDataDirectory ).ensureTableExists();
     }
 
     /**
