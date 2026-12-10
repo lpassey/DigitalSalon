@@ -488,7 +488,7 @@ public class ContributionManager
                                         String salonId )
             throws IOException
     {
-        return new Acknowledgement( salonId, displayName, contribution );
+        return new Acknowledgement( salonId, displayName, -1, contribution );
     }
 
     public ContributionRecord findByContributionId( String salonId, int recordId )
@@ -498,7 +498,30 @@ public class ContributionManager
                 .findById( recordId )
                 .orElse( null );
     }
-
+    
+    /**
+     * Returns the record ids of every contribution in the Salon whose
+     * {@code superseded_by_id} equals {@code supersededById}, in
+     * record_id order.
+     *
+     * @param salonId        the Salon to query
+     * @param supersededById the superseded_by_id value to match
+     * @return the matching record ids; empty if none
+     * @throws SQLException if the query fails
+     */
+    public List<Integer> findIdsSupersededBy( String salonId, int supersededById )
+            throws SQLException
+    {
+        String sql = "SELECT * FROM contributions"
+                + " WHERE superseded_by_id = ?"
+                + " ORDER BY record_id";
+        return new ContributionRecord( salonsRootDirectory.resolve( salonId ) )
+                .findWhere( sql, supersededById )
+                .stream()
+                .map( contribution -> contribution.recordId )
+                .toList();
+    }
+    
     /**
      * Returns every contribution in the Salon, in {@code record_id} order,
      * with each superseded contribution's position in that ordering filled
@@ -525,26 +548,78 @@ public class ContributionManager
         List<ContributionRecord> all = findAll( salonId );
 
         // Just an easy way to look up a contribution by ID.
-        Map<Integer, ContributionRecord> mapByRecordId = all
+        Map<Integer, ContributionRecord> contributionById = all
                 .stream()
                 .collect( Collectors.toMap( c -> c.recordId, c -> c ) );
 
+        // This is the result list
         List<ContributionRecord> resolved = new ArrayList<>();
-
+        // Replacements already shown, so that each is shown only once.
+        Set<Integer> emitted = new HashSet<>();
+        
+        // contributions that should be hidden going forward.
+        Set<Integer> hidden = new HashSet<>();
+        
+        // a record of the replacement contributions which a list of all
+        // the contributions that it replaces
+        Map<Integer, List<Integer>> replacedPositions = new HashMap<>();
+        
         for (ContributionRecord contribution : all)
         {
-            if (contribution.supersededById == 0)
+            // use recordId instead of contributionId in the unlikely event that it was replaced.
+            int slotNumber = contribution.recordId;
+            
+            if (   contribution.supersededById == 0 // A hiddel contribution
+                || hidden.contains( contribution.recordId ))    // somebody thought this should be ignored too,
                 continue;
 
+            // run the chain of replacements until we hit the hidden replacement
+            // at the end of the chain.
             while (contribution.supersededById > 0)
             {
-                int replacement = contribution.supersededById;
-                contribution.supersededById = 0;
-                int recordId = contribution.contributionId;
-                contribution = mapByRecordId.get( replacement );
-                contribution.contributionId = recordId;
+                int replacementId = contribution.supersededById;
+                // remember that this contribution was replaced. Don't just set the replacement
+                // id to zero incase someone else relies on the same chain.
+                hidden.add( replacementId );
+                contribution = contributionById.get( replacementId );
             }
+            // if the eventual contribution is not where we started, then it
+            // must have been superseded.
+            if (contribution.recordId != slotNumber)
+            {
+                // This contribution got replaced. Add its contribution to the replaced
+                // contribution list.
+                List<Integer> positions = replacedPositions.get( contribution.recordId );
+                if (null == positions)
+                {
+                    positions = new ArrayList<>();
+                    replacedPositions.put( contribution.recordId, positions );
+                }
+                positions.add( slotNumber );
+            }
+            // If it's already in the output list, don't add it.
+            if (!emitted.add( contribution.recordId ))
+                continue;
+            
+            // This only replaces the contribution id if it is a replacement contribution
+//            contribution.contributionId = slotNumber;
             resolved.add( contribution );
+        }
+        
+        // Now go through the output list one more time to see if any replacement
+        // contributions need to be augmented
+        for (ContributionRecord contribution : resolved)
+        {
+            List<Integer> positions = replacedPositions.get( contribution.recordId );
+            if (null != positions && ! positions.isEmpty())     // This test will only rarely be satisfied
+            {
+                // We are replacing this contribution. Add a message telling the caller
+                // which contributions will be replaced.
+                String replacementNote = "\n\nContribution replaces " + positions.stream()
+                        .map( position -> "[" + position + "]" )
+                        .collect( Collectors.joining( ", " ) );
+                contribution.suffix = replacementNote;
+            }
         }
         return resolved;
     }
@@ -619,14 +694,16 @@ public class ContributionManager
         ArrayList<Acknowledgement> results = new ArrayList<>( count );
         List<ContributionRecord> contributions = collapseForward( salonId );
         Map<Integer, Integer> index = new HashMap<>();
+        int iteration = 0;
         for ( ContributionRecord contribution : contributions )
         {
             if (null == contribution.toolCallId)
             {
                 index.put( contribution.contributionId, results.size() );
                 Acknowledgement acknowledgement = new Acknowledgement( salonId, null,
-                        contribution );
+                        iteration, contribution );
                 results.add( acknowledgement );
+                iteration ++;
             }
         }
         int last;
@@ -694,11 +771,6 @@ public class ContributionManager
                                    int windowSize )
             throws SQLException, IOException
     {
-        List<ContributionRecord> contributions =  findAll( salonId );
-
-        Map<Integer, ContributionRecord> byRecordId = contributions
-                .stream()
-                .collect( Collectors.toMap( c -> c.recordId, c -> c ) );
         List<Exchange> exchanges = new ArrayList<>();
 
         // previousAiContribution tracks the last AI-generated contribution
@@ -706,7 +778,7 @@ public class ContributionManager
         // AI-generated contributions; reset to null for human turns, tool
         // results, and persisted scars.
         ContributionRecord previousAiContribution = null;
-
+        List<ContributionRecord> contributions = collapseForward( salonId );
         for ( ContributionRecord contribution : contributions )
         {
             // Consecutive AI response detection.
@@ -720,8 +792,6 @@ public class ContributionManager
             // role alternation for each of them individually. The scar
             // text is generic enough to be informative regardless of which
             // model pair is involved.
-            if (contribution.supersededById == 0)
-                continue;
             if (    null != previousAiContribution
                  && contribution.isAiGenerated()
                  && !contribution.isToolCall()
@@ -729,14 +799,7 @@ public class ContributionManager
             {
                 exchanges.add( buildTransientLostDataScar() );
             }
-            Exchange exchange;
-            while (contribution.supersededById > 0)
-            {
-                int replacement = contribution.supersededById;
-                contribution.supersededById = 0;
-                contribution = byRecordId.get( replacement );
-            }
-            exchange = compileContribution( contribution, salonId );
+            Exchange exchange = compileContribution( contribution, salonId );
             if ( null != exchange )
                 exchanges.add( exchange );
 

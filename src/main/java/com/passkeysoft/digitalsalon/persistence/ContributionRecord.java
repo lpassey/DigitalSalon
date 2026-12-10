@@ -239,7 +239,8 @@ public class ContributionRecord extends Record<ContributionRecord>
 
     public String getGroundingBlobFileName() { return groundingBlobFileName; }
 
-
+    String suffix;
+    
     // -------------------------------------------------------------------------
     // Path to this record's Salon directory
     // -------------------------------------------------------------------------
@@ -386,11 +387,14 @@ public class ContributionRecord extends Record<ContributionRecord>
      */
     public String getUtterance() throws IOException
     {
-        if ( blobFileName != null )
-            return Files.readString(
+        String tempText = utterance;
+        if (blobFileName != null)
+            tempText = Files.readString(
                     salonPath.resolve( blobFileName ),
                     StandardCharsets.UTF_8 );
-        return utterance;
+        if (null == tempText)
+            return suffix;
+        return tempText + ((null == suffix) ? "" : suffix);
     }
 
     /**
@@ -638,8 +642,7 @@ public class ContributionRecord extends Record<ContributionRecord>
     // -------------------------------------------------------------------------
 
     /**
-     * Marks this contribution as superseded by a newer version. May only
-     * be called once per contribution.
+     * Marks this contribution as superseded by a newer version.
      *
      * @param replacementRecordId the {@code record_id} of the replacement
      * @return the number of rows updated (1 if successful)
@@ -703,5 +706,10 @@ public class ContributionRecord extends Record<ContributionRecord>
         record.groundingBlobFileName = resultSet.getString( "grounding_blob_file_name" );
 
         return record;
+    }
+    
+    public void newText( String newText )
+    {
+        utterance = newText;
     }
 }
