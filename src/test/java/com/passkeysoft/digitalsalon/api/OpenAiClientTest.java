@@ -302,6 +302,7 @@ public class OpenAiClientTest
     @BeforeAll
     static void setup() throws Exception
     {
+        TestSalonFixtures.reset();
         TestSalonFixtures.initialize( TestSalonFixtures.PROVIDER.OPENAI, null );
     }
 

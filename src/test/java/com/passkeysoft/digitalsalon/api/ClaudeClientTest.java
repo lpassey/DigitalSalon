@@ -358,6 +358,7 @@ public class ClaudeClientTest
     static void setup() throws Exception
     {
         Files.createDirectories( TEST_DATA_DIR );
+        TestSalonFixtures.reset();
         TestSalonFixtures.initialize( TestSalonFixtures.PROVIDER.CLAUDE, SALON_ID );
         fileStore = IFileStore.build( SALONS_ROOT,  null );
     }

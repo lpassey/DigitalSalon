@@ -152,7 +152,7 @@ public class GeminiClientTest
     {
         Files.createDirectories( TEST_DATA_DIR );
         Files.deleteIfExists( TEST_DATA_DIR.resolve( "participant.db" ) );
-
+        TestSalonFixtures.reset();
         TestSalonFixtures.initialize( TestSalonFixtures.PROVIDER.GEMINI, SALON_ID );
         ToolDefinition readFile =
                 new ToolDefinition(

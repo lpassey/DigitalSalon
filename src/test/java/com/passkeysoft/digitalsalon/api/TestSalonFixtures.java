@@ -3,7 +3,6 @@ package com.passkeysoft.digitalsalon.api;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.passkeysoft.digitalsalon.persistence.ContributionManager;
-import com.passkeysoft.digitalsalon.persistence.ContributionManager.ContextWindowPolicy;
 import com.passkeysoft.digitalsalon.dto.AIRequest;
 import com.passkeysoft.digitalsalon.dto.FileReferencePart;  // for javadocs
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
@@ -331,11 +330,7 @@ public class TestSalonFixtures
 
     /**
      * Resets the fixture — forces re-initialization on the next call to
-     * {@link #initialize(PROVIDER, String)}. Useful for test isolation when running
-     * test classes independently.
-     *
-     * <p>In normal test suite execution this should not be needed — the
-     * shared salon is built once and reused.</p>
+     * {@link #initialize(PROVIDER, String)}.
      */
     public static synchronized void reset()
     {

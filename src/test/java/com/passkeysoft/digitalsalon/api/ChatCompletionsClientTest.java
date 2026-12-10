@@ -301,8 +301,8 @@ public class ChatCompletionsClientTest
     static void setup()
             throws Exception
     {
+        TestSalonFixtures.reset();
         TestSalonFixtures.initialize( TestSalonFixtures.PROVIDER.OPENAI, SALON_ID );
-//        client = new ChatCompletionsClient(
         client = new ChatCompletionsClient(
                 MockHttpClient.returning( 200, TEXT_RESPONSE_JSON ),
                 datapath,
