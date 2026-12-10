@@ -85,19 +85,22 @@ public final class ToolRegistrar
             tdm.removeToolsForClass( connection, classRecord.getRecordId() );
 
             List<ToolDefinition> tools = toolInstance.getTools();
+            int registrations = 0;
             for (ToolDefinition tool : tools)
             {
                 tool.classRecord = classRecord;
                 int inserted = tdm.addToolDefinition( connection, tool );
                 if (0 == inserted)
                 {
+                    // A duplicate declaration is a bug in the tool class: warn, keep the first.
                     System.out.println( className + " declares the tool name '"
                             + tool.toolName + "' more than once" );
-                    throw new RuntimeException();
                 }
+                else
+                    registrations++;
             }
             connection.commit();
-            return tools.size();
+            return registrations;
         }
         catch ( SQLException | RuntimeException e )
         {
