@@ -20,19 +20,10 @@ import java.util.List;
  *   <li>{@code tool_definitions} — the registry of named tools with their descriptions </li>
  * </ul>
  *
- * <p>This class is the sole entry point for all tool definition operations.
- * It is consumed by {@code MasterControlProgram}, which passes the enabled
- * tool list to {@link com.passkeysoft.digitalsalon.dto.GenerationConfig.Builder}
- * before each LLM invocation. It is also consumed by the UI (e.g. Tron) for
- * administrative management of tool definitions.</p>
- *
  * <p>Tool definitions are stored normalized — no JSON is written to or parsed
  * from the database. Each parameter is a discrete row in {@code tool_parameters}.
  * A complete {@link ToolDefinition} is reconstructed by joining the two tables
  * on {@code tool_name}.</p>
- *
- * <p>All database connections are opened per-operation and closed immediately,
- * consistent with the convention established in {@link Record}.</p>
  */
 public class ToolDefinitionManager
 {
@@ -155,7 +146,6 @@ public class ToolDefinitionManager
      */
     public static class ToolRecord extends Record<ToolRecord>
     {
-        //     protected int recordId = -1;
         public int     classId;
         public String  toolName;
         public String  displayName;
@@ -273,7 +263,6 @@ public class ToolDefinitionManager
         }
     }
 
-
     // =========================================================================
     // Instance fields
     // =========================================================================
@@ -283,7 +272,6 @@ public class ToolDefinitionManager
      * located here and contains both managed tables.
      */
     private final Path programDataDirectory;
-
 
     // =========================================================================
     // Constructor
@@ -381,11 +369,7 @@ public class ToolDefinitionManager
     /**
      * Adds a new tool definition to the registry.
      *
-     * // SYNC POINT: every field read/written here must match ToolRecord and
-     * // ToolDefinition exactly. Adding a field to one without this method is
-     * // the specific mistake this comment exists to prevent.
-     *
-     * <p>If a tool with the given name already exists, no insert is
+\    * <p>If a tool with the given name already exists, no insert is
      * performed and {@code 0} is returned. To update an existing tool,
      * use {@link #updateTool(ToolDefinition)}.</p>
      *
@@ -399,11 +383,11 @@ public class ToolDefinitionManager
     public int addToolDefinition( Connection connection, ToolDefinition tool ) throws SQLException
     {
         ToolRecord record = new ToolRecord( programDataDirectory );
-        if (!(record.findWhere(
-                        connection,
-                        "SELECT * FROM tool_definitions WHERE class_id = ? AND tool_name = ?",
-                        tool.classRecord.recordId, tool.toolName )
-                .isEmpty() ))
+        List<ToolRecord> result = record.findWhere(
+                connection,
+                "SELECT * FROM tool_definitions WHERE class_id = ? AND tool_name = ?",
+                tool.classRecord.recordId, tool.toolName );
+        if (!result.isEmpty() )
             return 0;
         record.classId      = tool.classRecord.recordId;
         record.toolName     = tool.toolName;
@@ -548,20 +532,6 @@ public class ToolDefinitionManager
         return new ToolDefinition( getClassRecord( toolRow.classId ), toolRow );
     }
 
-//    public ToolDefinition getToolx( String name ) throws SQLException
-//    {
-//        ToolRecord dao = new ToolRecord( programDataDirectory );
-//        List<ToolRecord> recList = dao.findWhere(
-//                "SELECT * FROM tool_definitions WHERE tool_name = ?", name );
-//        if (null == recList || recList.isEmpty())
-//            return null;
-//        dao = recList.getFirst();
-//    ToolClassRecord classRecord = new ToolClassRecord( programDataDirectory );
-//        classRecord = classRecord.findById( dao.classId ).orElse( null );
-//        return new ToolDefinition( classRecord, dao.recordId, dao.toolName, dao.displayName, dao.description, dao.inputSchema, dao.outputSchema, dao.isJit );
-//    }
-
-
     public List<ToolDefinition> getToolsForClass( int classId )
             throws SQLException
     {
@@ -582,13 +552,6 @@ public class ToolDefinitionManager
 
     /**
      * Removes every tool definition belonging to a given class.
-     *
-     * <p>Called by the registration process before re-inserting a class's
-     * current tool set, so a tool renamed or removed from the class's own
-     * {@code getTools()} output doesn't survive as an orphaned row — the
-     * gap that inserting-or-updating by name alone can't close, since a
-     * tool that no longer exists under any name is never touched by
-     * either path.</p>
      *
      * @param classId the {@code record_id} of the tool class whose
      *                definitions should be removed
@@ -623,32 +586,4 @@ public class ToolDefinitionManager
         }
         return result;
     }
-
-
-    // =========================================================================
-    // Private helpers
-    // =========================================================================
-
-    /**
-     * Reconstructs a {@link ToolDefinition} from a {@link ToolRecord} by
-     * fetching its owning class record.
-     *
-     *
-     * @param toolRow the ToolRecord to hydrate
-     * @return a fully constructed ToolDefinition
-     * @throws SQLException if the class-record query fails
-     */
-//    private ToolDefinition hydrateToolDefinition( ToolRecord toolRow )
-//            throws SQLException
-//    {
-//        return new ToolDefinition(
-//                getClassRecord( toolRow.classId ),
-//                toolRow.recordId,
-//                toolRow.toolName,
-//                toolRow.displayName,
-//                toolRow.description,
-//                toolRow.inputSchema,
-//                toolRow.outputSchema,
-//                toolRow.isJit );
-//    }
 }
