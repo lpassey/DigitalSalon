@@ -26,4 +26,11 @@ public interface Broadcaster
     void setDone( String connectionId );
 
     void setRedirect( String connectionId, String salonId, int waiter );
+    
+    /**
+     * Tells every open page of the Salon to rebuild its conversation view.
+     *
+     * @param salonId the Salon whose pages must reload
+     */
+     void reload( String salonId );
 }

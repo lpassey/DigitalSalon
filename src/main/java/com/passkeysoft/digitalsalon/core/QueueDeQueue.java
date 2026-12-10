@@ -101,7 +101,13 @@ public class QueueDeQueue implements Broadcaster
     {
         facade.setRedirect( connectionId, salonId, waiter );
     }
-
+    
+    @Override
+    public void reload( String salonId )
+    {
+        facade.reload( salonId );
+    }
+    
     // -------------------------------------------------------------------------
     // Submit
     // -------------------------------------------------------------------------
