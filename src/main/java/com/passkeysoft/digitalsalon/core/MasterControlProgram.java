@@ -6,6 +6,8 @@ import com.passkeysoft.digitalsalon.api.AIClient;
 import com.passkeysoft.digitalsalon.api.ClientInstantiationException;
 import com.passkeysoft.digitalsalon.dto.*;
 import com.passkeysoft.digitalsalon.persistence.ParticipantManager.SalonParticipantRecord;
+import com.passkeysoft.digitalsalon.persistence.ParticipantManager.ParticipantModelRecord;
+import com.passkeysoft.digitalsalon.persistence.ParticipantManager.ParticipantInstructionsRecord;
 import com.passkeysoft.digitalsalon.persistence.ModelRecord;
 import com.passkeysoft.digitalsalon.persistence.ContributionManager;
 import com.passkeysoft.digitalsalon.persistence.ContributionRecord;
@@ -135,7 +137,7 @@ public class MasterControlProgram implements Runnable
         this.toolDefinitionManager = new ToolDefinitionManager( programDataDirectory );
         this.httpClient = HttpClient.newBuilder()
                 .version( HttpClient.Version.HTTP_2 )
-                .connectTimeout( Duration.ofSeconds( 30 ) )
+                .connectTimeout( Duration.ofSeconds( 30 ))
                 .build();
     }
 
@@ -212,7 +214,7 @@ public class MasterControlProgram implements Runnable
                         "MasterControlProgram.run: unhandled exception", odd );
                 if (null != submission)
                 {
-                    queuer.sendError( submission.connectionId, String.valueOf( odd.getMessage() ) );
+                    queuer.sendError( submission.connectionId, String.valueOf( odd.getMessage() ));
                     setDone( submission );
                 }
             }
@@ -343,7 +345,7 @@ public class MasterControlProgram implements Runnable
                         return FileVisitResult.SKIP_SUBTREE;
                     }
                     Files.createDirectories( finalBranchDir.resolve(
-                            finalSalonDir.relativize( directory ) ) );
+                            finalSalonDir.relativize( directory )) );
                     return FileVisitResult.CONTINUE;
                 }
 
@@ -357,7 +359,7 @@ public class MasterControlProgram implements Runnable
                         || file.getFileName().toString().endsWith( ".new" ))
                         return FileVisitResult.CONTINUE;
                     Files.copy( file, finalBranchDir.resolve(
-                                    finalSalonDir.relativize( file ) ),
+                                    finalSalonDir.relativize( file )),
                                 StandardCopyOption.COPY_ATTRIBUTES );
                     return FileVisitResult.CONTINUE;
                 }
@@ -426,7 +428,7 @@ public class MasterControlProgram implements Runnable
                 salonId = branchDir.getFileName().toString();
                 deleteDirectoryTree( programDataDirectory
                         .resolve( "svn" )
-                        .resolve( salonId ) );
+                        .resolve( salonId ));
             }
         }
         if (!success)
@@ -493,12 +495,33 @@ public class MasterControlProgram implements Runnable
                 }
             }
             recordId = contribute( submission );
-
-            List<Acknowledgement> acks =
-                    contributionManager.acknowledge( submission.salonId, -1, 1 );
-            queuer.broadcast( acks );
-            if (null != submission.newBranch && !submission.newBranch.isBlank())
-                setRedirect( submission,  null == submission.modelId ? 0 : recordId  );  // submission will hold the old connectionId;
+            SalonParticipantRecord submitter  = participantManager.getSalonParticipant( submission.salonId,
+                    submission.participantId );
+            if (    null != submitter
+                && !submission.supersededIds.isEmpty()
+                && SalonParticipantRecord.ROLE_ADMIN.equals( submitter .role ))
+            {
+                for (int supersededId : submission.supersededIds)
+                {
+                    ContributionRecord replaced = contributionManager.findByContributionId(
+                            submission.salonId, supersededId );
+                    while (null != replaced && 0 < replaced.supersededById)
+                        replaced = contributionManager.findByContributionId(
+                                submission.salonId, replaced.supersededById );
+                    if (null != replaced )
+                        replaced.supersede( recordId );
+                }
+                queuer.reload( submission.salonId );
+            }
+            else
+            {
+                List<Acknowledgement> acks =
+                        contributionManager.acknowledge( submission.salonId, -1, 1 );
+                queuer.broadcast( acks );
+                if (null != submission.newBranch && !submission.newBranch.isBlank())
+                    setRedirect( submission,
+                            null == submission.modelId ? 0 : recordId );  // submission will hold the old connectionId;
+            }
         }
         catch ( Exception ex )
         {
@@ -561,18 +584,59 @@ public class MasterControlProgram implements Runnable
         String content = "";
         try
         {
-            content = Files.readString( salonDir.resolve(  className + ".md" ) );
+            content = Files.readString( salonDir.resolve(  className + ".md" ));
         } catch (IOException ignore ) {}    // couldn't read the file, just move on
         if ( content.isBlank() ) try
         {
-            content = Files.readString( salonDir.resolve( "default.md" ) );
+            content = Files.readString( salonDir.resolve( "default.md" ));
         } catch (IOException ignore ) {}    // ditto
         if (content.indexOf( '\r' ) >= 0)
                 content = content.replace( "\r\n\r\n", "\n" );
         return content;
     }
 
-
+    private String getUserInstructions( Submission submission )
+            throws SQLException
+    {
+        List<ParticipantInstructionsRecord> userInstructions =
+                participantManager.getUserInstructions(
+                submission.participantId, submission.salonId );
+        Path salonDir = programDataDirectory
+                .resolve( salonDirectory )
+                .resolve( submission.salonId )
+                .resolve( "instructions" );
+        
+        StringBuilder instructions = new StringBuilder();
+        for ( ParticipantInstructionsRecord ins : userInstructions)
+        {
+            String content = "";
+            if (ins.participantModelId == 0)
+            {
+                try
+                {
+                    content = Files.readString( salonDir.resolve(  ins.fileName ));
+                    if (null != content && !content.isBlank())
+                        instructions.append( content ).append( "\n\n" );
+                } catch (IOException ignore ) {}    // couldn't read the file, just move on
+            }
+            else
+            {
+                ParticipantManager.ParticipantModelRecord modelRecord =
+                        participantManager.findParticipantModel(
+                        submission.participantId, submission.modelId );
+                if (ins.participantModelId == modelRecord.getRecordId())
+                {
+                    try
+                    {
+                        content = Files.readString( salonDir.resolve(  ins.fileName ));
+                        if (null != content && !content.isBlank())
+                            instructions.append( content ).append( "\n\n" );
+                    } catch (IOException ignore ) {}    // couldn't read the file, just move on
+                }
+            }
+        }
+        return instructions.toString();
+    }
     /**
      * Returns the system instruction for the given model, resolved from the
      * repository using a three-level fallback:
@@ -702,7 +766,7 @@ public class MasterControlProgram implements Runnable
                 value = vars.get( name );
             else
                 value = System.getenv( name );
-            matcher.appendReplacement( result, Matcher.quoteReplacement( null == value ? "" : value ) );
+            matcher.appendReplacement( result, Matcher.quoteReplacement( null == value ? "" : value ));
         }
         matcher.appendTail( result );
         return result.toString();
@@ -892,22 +956,22 @@ public class MasterControlProgram implements Runnable
             }
         }
 
-        SalonParticipantRecord sp = participantManager
+        SalonParticipantRecord salonParticipant = participantManager
                 .getSalonParticipant( submission.salonId, submission.participantId );
 
         Path salonDir = programDataDirectory.resolve( salonDirectory )
                 .resolve( submission.salonId );
         try ( IFileStore fileReader = IFileStore.build(
-                salonDir, null == sp ? null : List.of( sp.getVcsDetails() )))
+                salonDir, null == salonParticipant ? null : List.of( salonParticipant.getVcsDetails() )))
         {
             // Build GenerationConfig: three instruction layers in order.
             // Builder.instruction() silently skips null and blank values.
             GenerationConfig.Builder builder = GenerationConfig.builder();
 
-            builder.instruction( getSystemInstruction( invocation.modelParticipantId(), sp ) );
-            builder.instruction( participantManager.buildRosterInstruction( submission.salonId ) );
-            builder.instruction( getSalonInstruction( sp, llm.getClass().getSimpleName() ) );
-            builder.instruction( submission.customInstruction );
+            builder.instruction( getSystemInstruction( invocation.modelParticipantId(), salonParticipant ));
+            builder.instruction( participantManager.buildRosterInstruction( submission.salonId ));
+            builder.instruction( getSalonInstruction( salonParticipant, llm.getClass().getSimpleName() ));
+            builder.instruction( getUserInstructions( submission ));
             for (int toolId : submission.toolIds)
             {
                 if (toolId > 0)
@@ -937,7 +1001,7 @@ public class MasterControlProgram implements Runnable
                 if (null != r.toolCallId && !r.toolCallId.isBlank())
                 {
                     // tool name has the db id appended.
-                    int toolId = Integer.parseInt( r.toolName.substring( r.toolName.lastIndexOf( '_' ) + 1 ) );
+                    int toolId = Integer.parseInt( r.toolName.substring( r.toolName.lastIndexOf( '_' ) + 1 ));
                     // TODO: bail on number format exception.
                     // ids less than zero are reserved for built in functions.
                     aiContribution = contributionManager.forToolCall(
